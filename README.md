@@ -1,0 +1,122 @@
+# Hockey Video Pipeline
+
+Automates your post-game workflow from `blackbearsports.tv` to YouTube:
+1. **Download** the game stream (replacing manual `cat-catch` sniffing and skipping pre-roll ads)
+2. **Edit & mark goals** (cuts warmups, intermissions, and trailing next-game footage; adds cross-dissolves, 8-second intro title, handshake-line end trim, end blur-out, and YouTube goal timestamps)
+3. **Upload to YouTube** (sets title, chapters in description, and `unlisted` privacy by default)
+
+---
+
+## Part 1: One-Time Setup
+
+### 1. Install dependencies
+Make sure **Node.js**, **`yt-dlp`**, and **`FFmpeg`** are installed:
+```powershell
+winget install yt-dlp.yt-dlp
+winget install Gyan.FFmpeg
+```
+*(Restart your terminal after `winget install` so `yt-dlp` and `ffmpeg` are on `PATH`.)*
+
+Then in this project folder, install Node packages and Playwright's Chromium browser:
+```powershell
+npm install
+npx playwright install chromium
+```
+
+### 2. Log in to `blackbearsports.tv` (once)
+```powershell
+npm run login
+```
+A browser window opens to `blackbearsports.tv`. Sign in normally, then press **Enter** in the terminal (or close the browser). Your session is saved in `.auth/browser-profile/`.
+
+### 3. Set up YouTube Uploader (once)
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create/select a project.
+2. Enable **YouTube Data API v3** (**APIs & Services → Library**).
+3. Configure **Google Auth Platform** (click **Get started** if prompted):
+   - **App Information:** any App name (e.g. `Hockey Uploader`) + your email
+   - **Audience:** **External**
+   - **Contact Information:** your email → **Create**
+4. Under **Google Auth Platform → Audience → Test users**, click **+ Add users** and add the Google/YouTube email you upload with.
+5. Under **Google Auth Platform → Clients → + Create client**:
+   - Application type: **Desktop app**
+   - Click **Create → Download JSON** and save the file as:
+     ```text
+     .auth/youtube-client.json
+     ```
+6. Authorize your YouTube account once:
+   ```powershell
+   npm run yt-auth
+   ```
+   Sign in with your Google account (click **Continue** on the *"Google hasn't verified this app"* screen). Your refresh token is saved to `.auth/youtube-token.json`.
+
+---
+
+## Part 2: Per-Game Workflow
+
+### Step 1: Download the game
+Pass the watch URL or numeric ID:
+```powershell
+npm run download -- https://blackbearsports.tv/watch/110406
+```
+- Saves to `downloads/110406.mp4` (override with `--out <path>`).
+- Automatically waits past the 15-second pre-roll ad and downloads the main `.m3u8` stream.
+- Useful flags: `--headed` (watch the browser), `--sniff-only` (print stream URL without downloading), `--timeout 60`.
+
+---
+
+### Step 2: Cut, title, and detect goals
+You can run analysis and rendering in **one command**, or **preview first** (`--analyze-only`) before rendering.
+
+**Option A — Preview timestamps first (~45s), then render:**
+```powershell
+npm run process -- downloads/110406.mp4 --date "2026.11.09" --teams "Sk8balls vs Kodiaks" --left-team "Kodiaks" --right-team "Sk8balls" --analyze-only
+```
+Check the printed timestamps (and optionally tweak `downloads/110406.plan.json`), then render:
+```powershell
+npm run process -- downloads/110406.mp4 --plan downloads/110406.plan.json
+```
+
+**Option B — Analyze and render in one command:**
+```powershell
+npm run process -- downloads/110406.mp4 --date "2026.11.09" --teams "Sk8balls vs Kodiaks" --left-team "Kodiaks" --right-team "Sk8balls"
+```
+
+> **Tip:** `--left-team` and `--right-team` should match the left and right sides of the on-screen scoreboard so goal chapters credit the right team.
+
+#### Generated files in `downloads/`
+| File | Purpose |
+| --- | --- |
+| `<id>.plan.json` | Detected period cut points, title metadata, and goal timestamps |
+| `<id>.chapters.txt` | Ready-to-paste YouTube chapters (shifted `-5s` before each goal) |
+| `<id>.edited.mp4` | Final edited video with intro title, cross-dissolves, and end blur |
+
+#### Common `process` flags
+- `--transition <sec>` — cross-dissolve duration between periods (default: `1.0`, use `0` for hard cuts)
+- `--post-game <sec>` — seconds kept after the `00:00` final buzzer for the handshake line (default: `60`)
+- `--end-blur <sec>` — progressive blur-out + audio fade at the end (default: `1.5`, use `0` to disable)
+- `--chapter-lead <sec>` — seconds before each detected goal for YouTube chapter links (default: `5`)
+- `--out <path>` — custom output `.mp4` path
+
+---
+
+### Step 3: Upload to YouTube
+```powershell
+npm run upload -- downloads/110406.edited.mp4
+```
+- Automatically sets the **Title** from `<id>.plan.json` (`<date> <teams>`), pastes `<id>.chapters.txt` into the **Description**, sets Category to **Sports**, and uploads as **`unlisted`** so you can review before publishing.
+- Optional flags:
+  - `--privacy public|private|unlisted`
+  - `--title "Custom Title"`
+  - `--description "Extra notes above chapters"`
+  - `--chapters path/to/chapters.txt`
+
+---
+
+## Troubleshooting
+
+- **Download finds no stream / login expired:** Run `npm run login` again to refresh your `blackbearsports.tv` session, or run `npm run download -- <url> --headed` to see what the player is doing.
+- **YouTube `Error 403: access_denied`:** Make sure your Google account is listed under **Google Auth Platform → Audience → Test users** in Google Cloud Console.
+- **Need to adjust a cut or goal timestamp:** Edit `downloads/<id>.plan.json`, then re-run:
+  ```powershell
+  npm run process -- --plan downloads/<id>.plan.json
+  ```

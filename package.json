@@ -1,0 +1,19 @@
+{
+  "name": "hockey-video-pipeline",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "login": "node src/download.mjs --login",
+    "download": "node src/download.mjs",
+    "process": "node src/process.mjs",
+    "yt-auth": "node src/upload.mjs --auth",
+    "upload": "node src/upload.mjs"
+  },
+  "dependencies": {
+    "googleapis": "^144.0.0",
+    "playwright": "^1.50.0",
+    "pngjs": "^7.0.0",
+    "tesseract.js": "^6.0.0"
+  }
+}

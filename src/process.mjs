@@ -1,0 +1,745 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { PNG } from 'pngjs';
+import { createWorker } from 'tesseract.js';
+import { probeVideo, resolveBinary, runCommand } from './ffmpeg.mjs';
+
+const SAMPLE_INTERVAL_SEC = 5;
+
+function parseArgs(argv) {
+  const args = {
+    input: null,
+    out: null,
+    date: null,
+    teams: null,
+    leftTeam: null,
+    rightTeam: null,
+    goalLeadSec: 10,
+    chapterLeadSec: 5,
+    transitionSec: 1.0,
+    postGameSec: 60,
+    endBlurSec: 1.5,
+    analyzeOnly: false,
+    planPath: null,
+    keepTemp: false,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--out' && argv[i + 1]) args.out = argv[++i];
+    else if (a === '--date' && argv[i + 1]) args.date = argv[++i];
+    else if (a === '--teams' && argv[i + 1]) args.teams = argv[++i];
+    else if (a === '--left-team' && argv[i + 1]) args.leftTeam = argv[++i];
+    else if (a === '--right-team' && argv[i + 1]) args.rightTeam = argv[++i];
+    else if (a === '--goal-lead' && argv[i + 1]) args.goalLeadSec = Number(argv[++i]) || 10;
+    else if (a === '--chapter-lead' && argv[i + 1]) args.chapterLeadSec = Math.max(0, Number(argv[++i]) || 0);
+    else if (a === '--transition' && argv[i + 1]) args.transitionSec = Math.max(0, Number(argv[++i]) || 0);
+    else if (a === '--post-game' && argv[i + 1]) args.postGameSec = Math.max(0, Number(argv[++i]) || 60);
+    else if (a === '--end-blur' && argv[i + 1]) args.endBlurSec = Math.max(0, Number(argv[++i]) || 0);
+    else if (a === '--plan' && argv[i + 1]) args.planPath = argv[++i];
+    else if (a === '--analyze-only') args.analyzeOnly = true;
+    else if (a === '--keep-temp') args.keepTemp = true;
+    else if (!a.startsWith('-') && !args.input) args.input = a;
+  }
+  return args;
+}
+
+function formatTimestamp(totalSec) {
+  const s = Math.max(0, Math.round(totalSec));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function readPng(filePath) {
+  return PNG.sync.read(fs.readFileSync(filePath));
+}
+
+function boxStats(png, x0, y0, x1, y1, predicate) {
+  let match = 0;
+  let total = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const idx = (y * png.width + x) * 4;
+      const r = png.data[idx];
+      const g = png.data[idx + 1];
+      const b = png.data[idx + 2];
+      total++;
+      if (predicate(r, g, b)) match++;
+    }
+  }
+  return total > 0 ? match / total : 0;
+}
+
+/**
+ * Checks whether the Black Bear TV scoreboard overlay is visible in the 280x95 crop.
+ */
+function hasScoreboardOverlay(png) {
+  // Blue period bar at top-center (x: 108..172, y: 6..18)
+  const blueRatio = boxStats(png, 108, 6, 172, 18, (r, g, b) => b > 150 && b - r > 70);
+  if (blueRatio < 0.55) return false;
+
+  // Black score box in center (x: 102..178, y: 24..54)
+  const darkRatio = boxStats(png, 102, 24, 178, 54, (r, g, b) => r < 45 && g < 45 && b < 45);
+  if (darkRatio < 0.55) return false;
+
+  // White clock box below score (x: 108..172, y: 60..80)
+  const whiteRatio = boxStats(png, 108, 60, 172, 80, (r, g, b) => r > 180 && g > 180 && b > 180);
+  return whiteRatio >= 0.5;
+}
+
+/**
+ * Extracts a binarized, 3x upscaled PNG buffer of the score box (black text on white bg)
+ * plus a bit-array for fast pixel-change detection.
+ */
+function extractScoreBox(png) {
+  const x0 = 104;
+  const y0 = 24;
+  const w = 72;
+  const h = 30;
+  const scale = 3;
+  const pad = 12;
+
+  const bits = new Uint8Array(w * h);
+  const out = new PNG({ width: w * scale + pad * 2, height: h * scale + pad * 2 });
+  // Fill white background
+  out.data.fill(255);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = ((y0 + y) * png.width + (x0 + x)) * 4;
+      const lum = (png.data[idx] + png.data[idx + 1] + png.data[idx + 2]) / 3;
+      // Score digits are white on black; invert to black text (1) on white (0)
+      const isInk = lum > 135 ? 1 : 0;
+      bits[y * w + x] = isInk;
+
+      const val = isInk ? 0 : 255;
+      for (let sy = 0; sy < scale; sy++) {
+        for (let sx = 0; sx < scale; sx++) {
+          const ox = pad + x * scale + sx;
+          const oy = pad + y * scale + sy;
+          const oidx = (oy * out.width + ox) * 4;
+          out.data[oidx] = val;
+          out.data[oidx + 1] = val;
+          out.data[oidx + 2] = val;
+          out.data[oidx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  return { bits, buffer: PNG.sync.write(out) };
+}
+
+function diffRatio(a, b) {
+  if (!a || !b || a.length !== b.length) return 1;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) diff++;
+  }
+  return diff / a.length;
+}
+
+function parseScoreText(text) {
+  const cleaned = text.replace(/[^\d\-–—: ]/g, '').trim();
+  const match = cleaned.match(/(\d{1,2})\s*[-–—:]\s*(\d{1,2})/);
+  if (!match) return null;
+  const left = Number(match[1]);
+  const right = Number(match[2]);
+  if (left > 30 || right > 30) return null;
+  return { left, right };
+}
+
+/**
+ * Extracts a binarized bit-array of both team-name boxes for cross-period game matching.
+ */
+function extractTeamBoxesBits(png) {
+  const boxes = [
+    [20, 26, 78, 26],
+    [182, 26, 78, 26],
+  ];
+  const bits = new Uint8Array(78 * 26 * 2);
+  let k = 0;
+  for (const [x0, y0, w, h] of boxes) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = ((y0 + y) * png.width + (x0 + x)) * 4;
+        const lum = (png.data[idx] + png.data[idx + 1] + png.data[idx + 2]) / 3;
+        bits[k++] = lum < 140 ? 1 : 0;
+      }
+    }
+  }
+  return bits;
+}
+
+/**
+ * Extracts a binarized bit-array of the clock box for fast frozen-clock detection.
+ */
+function extractClockBits(png) {
+  const x0 = 112;
+  const y0 = 61;
+  const w = 56;
+  const h = 18;
+  const bits = new Uint8Array(w * h);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = ((y0 + y) * png.width + (x0 + x)) * 4;
+      const lum = (png.data[idx] + png.data[idx + 1] + png.data[idx + 2]) / 3;
+      bits[y * w + x] = lum < 125 ? 1 : 0;
+    }
+  }
+
+  return bits;
+}
+
+function extractSegments(presence, intervalSec, duration) {
+  // Bridge tiny 1-frame (5s) or 2-frame (10s) gaps inside an active period
+  const smoothed = [...presence];
+  for (let i = 1; i < smoothed.length - 1; i++) {
+    if (!smoothed[i] && smoothed[i - 1] && smoothed[i + 1]) smoothed[i] = true;
+  }
+
+  const rawSegments = [];
+  let startIdx = null;
+  for (let i = 0; i < smoothed.length; i++) {
+    if (smoothed[i] && startIdx === null) startIdx = i;
+    else if (!smoothed[i] && startIdx !== null) {
+      rawSegments.push([startIdx * intervalSec, i * intervalSec]);
+      startIdx = null;
+    }
+  }
+  if (startIdx !== null) {
+    rawSegments.push([startIdx * intervalSec, duration]);
+  }
+
+  // Filter out accidental blips shorter than 45 seconds and pad by 2s/3s
+  return rawSegments
+    .filter(([s, e]) => e - s >= 45)
+    .map(([s, e]) => ({
+      start: Math.max(0, Number((s - 2).toFixed(2))),
+      end: Math.min(duration, Number((e + 3).toFixed(2))),
+    }));
+}
+
+function mapRawTimeToEdited(rawTime, segments, transitionSec = 0) {
+  let offset = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const overlap = i > 0 ? transitionSec : 0;
+    if (rawTime < seg.start) return Math.max(0, offset - overlap);
+    if (rawTime <= seg.end) return Math.max(0, offset - overlap + (rawTime - seg.start));
+    offset += seg.end - seg.start - overlap;
+  }
+  return offset;
+}
+
+/**
+ * Searches before scoreboardUpdatedAt for the goal's audio spike (whistle/cheer).
+ * Prefers [-18s, -5s] when active; only expands back to [-45s, -18s] if [-18s, -5s]
+ * is a quiet stoppage (indicating a slow scoreboard update).
+ */
+function refineGoalTimeWithAudio(ffmpegBin, inputPath, scoreboardUpdatedAt, defaultLeadSec) {
+  const windowStart = Math.max(0, scoreboardUpdatedAt - 45);
+  const windowEnd = Math.max(windowStart + 1, scoreboardUpdatedAt - 4);
+  const duration = windowEnd - windowStart;
+
+  const res = spawnSync(
+    ffmpegBin,
+    ['-ss', String(windowStart), '-t', String(duration), '-i', inputPath, '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', '-'],
+    { maxBuffer: 10 * 1024 * 1024 }
+  );
+
+  if (res.status !== 0 || !res.stdout || res.stdout.length < 16000) {
+    return { rawTime: Math.max(0, scoreboardUpdatedAt - defaultLeadSec), method: 'lead-fallback' };
+  }
+
+  const buf = res.stdout;
+  const step = 8000; // 1.0s @ 8kHz
+  const buckets = [];
+
+  for (let i = 0; i < Math.floor(buf.length / (step * 2)); i++) {
+    let sumSq = 0;
+    for (let j = 0; j < step; j++) {
+      const s = buf.readInt16LE((i * step + j) * 2) / 32768;
+      sumSq += s * s;
+    }
+    const time = windowStart + i;
+    buckets.push({
+      time,
+      offset: time - scoreboardUpdatedAt,
+      rms: Math.sqrt(sumSq / step),
+    });
+  }
+
+  if (buckets.length === 0) {
+    return { rawTime: Math.max(0, scoreboardUpdatedAt - defaultLeadSec), method: 'lead-fallback' };
+  }
+
+  const sortedRms = [...buckets].map((b) => b.rms).sort((a, b) => a - b);
+  const baselineRms = sortedRms[Math.floor(sortedRms.length * 0.25)] || 0.003;
+
+  const nearWindow = buckets.filter((b) => b.offset >= -18 && b.offset <= -5);
+  const nearMean = nearWindow.reduce((s, b) => s + b.rms, 0) / Math.max(1, nearWindow.length);
+  const nearMax = nearWindow.reduce((m, b) => (b.rms > m.rms ? b : m), { rms: 0, time: scoreboardUpdatedAt - defaultLeadSec });
+
+  // Dead-quiet stoppage in [-18s, -5s]: scorekeeper was slow -> find the last active spike in [-45s, -18s]
+  if (nearMean < 0.0045 && nearMax.rms < 0.0058) {
+    const farWindow = buckets.filter((b) => b.offset >= -45 && b.offset < -18);
+    const threshold = Math.max(0.0065, baselineRms * 1.8);
+    for (let i = farWindow.length - 1; i >= 0; i--) {
+      if (farWindow[i].rms >= threshold) {
+        return { rawTime: Math.max(0, Math.round(farWindow[i].time - 1)), method: 'audio-late-board' };
+      }
+    }
+  }
+
+  // Normal case: pick the loudest spike tightly inside [-13s, -7s], or fall back to -defaultLeadSec
+  const tightWindow = buckets.filter((b) => b.offset >= -13 && b.offset <= -7);
+  const tightMax = tightWindow.reduce((m, b) => (b.rms > m.rms ? b : m), { rms: 0, time: scoreboardUpdatedAt - defaultLeadSec });
+  if (tightMax.rms >= Math.max(0.007, baselineRms * 1.6)) {
+    return { rawTime: Math.max(0, Math.round(tightMax.time - 1)), method: 'audio-tight' };
+  }
+
+  return { rawTime: Math.max(0, scoreboardUpdatedAt - defaultLeadSec), method: 'lead-default' };
+}
+
+/**
+ * Samples 1fps clock-box frames in [scoreboardUpdatedAt - 55s, scoreboardUpdatedAt]
+ * to find the most recent frozen-clock plateau (>= 5s), which marks when play stopped
+ * for the goal regardless of how long the scorekeeper took to update the board.
+ */
+async function refineGoalTimeWithClockFreeze(ffmpegBin, inputPath, scoreboardUpdatedAt, tempDir) {
+  const start = Math.max(0, scoreboardUpdatedAt - 55);
+  const dur = scoreboardUpdatedAt - start + 1;
+  const clkDir = path.join(tempDir, `clk-${scoreboardUpdatedAt}`);
+  fs.mkdirSync(clkDir, { recursive: true });
+
+  try {
+    await runCommand(ffmpegBin, [
+      '-y',
+      '-ss',
+      String(start),
+      '-t',
+      String(dur),
+      '-i',
+      inputPath,
+      '-vf',
+      'fps=1,scale=1280:720,crop=280:95:50:12',
+      path.join(clkDir, 'c_%03d.png'),
+    ]);
+
+    const files = fs
+      .readdirSync(clkDir)
+      .filter((f) => f.endsWith('.png'))
+      .sort();
+    if (files.length < 6) return null;
+
+    const bits = files.map((f) => extractClockBits(readPng(path.join(clkDir, f))));
+    const plateaus = [];
+    let pStart = 0;
+
+    for (let i = 1; i < bits.length; i++) {
+      if (diffRatio(bits[i], bits[pStart]) > 0.025) {
+        if (i - pStart >= 5) {
+          plateaus.push({ startSec: start + pStart, len: i - pStart });
+        }
+        pStart = i;
+      }
+    }
+    if (bits.length - pStart >= 5) {
+      plateaus.push({ startSec: start + pStart, len: bits.length - pStart });
+    }
+
+    if (plateaus.length === 0) return null;
+    const latest = plateaus[plateaus.length - 1];
+    return { rawTime: Math.max(0, Math.round(latest.startSec)), method: 'clock-freeze' };
+  } finally {
+    fs.rmSync(clkDir, { recursive: true, force: true });
+  }
+}
+
+async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
+  const info = probeVideo(ffprobeBin, inputPath);
+  console.log(`Video: ${info.width}x${info.height}, duration ${formatTimestamp(info.duration)} (${info.duration.toFixed(1)}s)`);
+
+  const framesDir = path.join(tempDir, 'crops');
+  fs.mkdirSync(framesDir, { recursive: true });
+
+  console.log(`Sampling scoreboard crops every ${SAMPLE_INTERVAL_SEC}s ...`);
+  // Scale to 1280x720 first so crop coordinates work for 720p, 1080p, or 540p sources
+  await runCommand(ffmpegBin, [
+    '-y',
+    '-i',
+    inputPath,
+    '-vf',
+    `fps=1/${SAMPLE_INTERVAL_SEC},scale=1280:720,crop=280:95:50:12`,
+    path.join(framesDir, 'f_%05d.png'),
+  ]);
+
+  const files = fs
+    .readdirSync(framesDir)
+    .filter((f) => f.endsWith('.png'))
+    .sort();
+
+  const frames = files.map((file, idx) => {
+    const png = readPng(path.join(framesDir, file));
+    return {
+      idx,
+      time: idx * SAMPLE_INTERVAL_SEC,
+      filePath: path.join(framesDir, file),
+      hasScoreboard: hasScoreboardOverlay(png),
+    };
+  });
+
+  let segments = extractSegments(
+    frames.map((f) => f.hasScoreboard),
+    SAMPLE_INTERVAL_SEC,
+    info.duration
+  );
+
+  // Drop trailing segments where the scoreboard team names changed (a different game on the same rink)
+  if (segments.length > 1) {
+    const getSegMidBits = (seg) => {
+      const segFrames = frames.filter((f) => f.hasScoreboard && f.time >= seg.start && f.time <= seg.end);
+      if (segFrames.length === 0) return null;
+      const mid = segFrames[Math.floor(segFrames.length / 2)];
+      return extractTeamBoxesBits(readPng(mid.filePath));
+    };
+
+    const p1Bits = getSegMidBits(segments[0]);
+    if (p1Bits) {
+      const sameGameSegments = [segments[0]];
+      for (let i = 1; i < segments.length; i++) {
+        const segBits = getSegMidBits(segments[i]);
+        if (segBits && diffRatio(p1Bits, segBits) > 0.06) {
+          console.log(
+            `\nScoreboard team names changed at Period ${i + 1} (${formatTimestamp(segments[i].start)}) -> dropping subsequent game.`
+          );
+          break;
+        }
+        sameGameSegments.push(segments[i]);
+      }
+      segments = sameGameSegments;
+    }
+  }
+
+  console.log(`\nDetected ${segments.length} active period(s):`);
+  segments.forEach((seg, i) => {
+    console.log(`  Period ${i + 1}: ${formatTimestamp(seg.start)} -> ${formatTimestamp(seg.end)} (${formatTimestamp(seg.end - seg.start)})`);
+  });
+
+  // OCR score changes on active frames belonging to this game
+  const gameEndLimit = segments.length > 0 ? segments[segments.length - 1].end : info.duration;
+  console.log('\nScanning scoreboard for goal events ...');
+  const worker = await createWorker('eng');
+  await worker.setParameters({
+    tessedit_char_whitelist: '0123456789-',
+    tessedit_pageseg_mode: '7', // Single text line
+  });
+
+  let prevBits = null;
+  let lastOcrTime = -999;
+  const readings = [];
+
+  for (const frame of frames) {
+    if (!frame.hasScoreboard || frame.time > gameEndLimit) {
+      prevBits = null;
+      continue;
+    }
+
+    const png = readPng(frame.filePath);
+    const { bits, buffer } = extractScoreBox(png);
+    const changed = diffRatio(prevBits, bits);
+
+    // OCR whenever score box pixels shift >= 0.6%, or every 30s as a safety check
+    if (changed >= 0.006 || frame.time - lastOcrTime >= 30) {
+      const { data } = await worker.recognize(buffer);
+      const parsed = parseScoreText(data.text);
+      if (parsed) {
+        readings.push({ time: frame.time, ...parsed });
+      }
+      lastOcrTime = frame.time;
+    }
+    prevBits = bits;
+  }
+
+  await worker.terminate();
+
+  // Trim trailing post-game footage after the final buzzer (frozen 00:00 clock) + postGameSec (e.g. handshake line)
+  if (segments.length > 0 && args.postGameSec > 0) {
+    const lastSeg = segments[segments.length - 1];
+    const activeTailFrames = frames.filter(
+      (f) => f.hasScoreboard && f.time >= lastSeg.start && f.time <= lastSeg.end
+    );
+
+    if (activeTailFrames.length > 2) {
+      const endBits = extractClockBits(readPng(activeTailFrames[activeTailFrames.length - 1].filePath));
+      let buzzerTime = activeTailFrames[activeTailFrames.length - 1].time;
+
+      for (let i = activeTailFrames.length - 2; i >= 0; i--) {
+        const f = activeTailFrames[i];
+        const bits = extractClockBits(readPng(f.filePath));
+        if (diffRatio(bits, endBits) <= 0.025) {
+          buzzerTime = f.time;
+        } else {
+          break;
+        }
+        if (lastSeg.end - f.time > 420) break;
+      }
+
+      // Only trim if the clock was frozen for longer than postGameSec
+      if (lastSeg.end - buzzerTime > args.postGameSec + 5) {
+        const trimmedEnd = Math.min(lastSeg.end, buzzerTime + args.postGameSec);
+        console.log(
+          `\nFinal buzzer (clock frozen) at ${formatTimestamp(buzzerTime)} -> trimming end to ${formatTimestamp(trimmedEnd)} (+${args.postGameSec}s for handshake line)`
+        );
+        lastSeg.end = Number(trimmedEnd.toFixed(2));
+      }
+    }
+  }
+
+  // Confirm score changes across consecutive readings to eliminate single-frame OCR noise
+  const goals = [];
+  let confirmed = readings[0] || { left: 0, right: 0 };
+
+  for (let i = 1; i < readings.length; i++) {
+    const cur = readings[i];
+    const next = readings[i + 1];
+
+    const leftDiff = cur.left - confirmed.left;
+    const rightDiff = cur.right - confirmed.right;
+    const validStep =
+      (leftDiff === 1 && rightDiff === 0) ||
+      (rightDiff === 1 && leftDiff === 0) ||
+      (leftDiff >= 0 && rightDiff >= 0 && leftDiff + rightDiff === 1);
+
+    if (!validStep) continue;
+
+    // Require next reading (if any) to agree or advance further, not revert
+    const nextAgrees = !next || (next.left >= cur.left && next.right >= cur.right);
+    if (!nextAgrees) continue;
+
+    const { rawTime: rawGoalTime, method } =
+      (await refineGoalTimeWithClockFreeze(ffmpegBin, inputPath, cur.time, tempDir)) ||
+      refineGoalTimeWithAudio(ffmpegBin, inputPath, cur.time, args.goalLeadSec);
+    const editedTime = mapRawTimeToEdited(rawGoalTime, segments, args.transitionSec);
+    const scoringSide = leftDiff > 0 ? 'left' : 'right';
+    const teamLabel =
+      scoringSide === 'left'
+        ? args.leftTeam || 'Home'
+        : args.rightTeam || 'Away';
+
+    goals.push({
+      score: `${cur.left}-${cur.right}`,
+      scoringSide,
+      team: teamLabel,
+      scoreboardUpdatedAt: cur.time,
+      rawTime: rawGoalTime,
+      detectionMethod: method,
+      editedTime,
+      editedTimestamp: formatTimestamp(editedTime),
+    });
+
+    confirmed = cur;
+  }
+
+  return {
+    input: path.resolve(inputPath),
+    date: args.date || '',
+    teams: args.teams || '',
+    transitionSec: args.transitionSec,
+    endBlurSec: args.endBlurSec,
+    duration: info.duration,
+    segments,
+    goals,
+  };
+}
+
+function writeChapters(plan, chaptersPath, chapterLeadSec = 5) {
+  const lines = ['00:00 Game Start'];
+  for (const g of plan.goals) {
+    const ts = formatTimestamp(Math.max(0, g.editedTime - chapterLeadSec));
+    lines.push(`${ts} Goal - ${g.team} (${g.score})`);
+  }
+  const content = lines.join('\n') + '\n';
+  fs.writeFileSync(chaptersPath, content, 'utf8');
+  return content;
+}
+
+function escapeDrawtext(text) {
+  return text.replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "\\'");
+}
+
+async function renderEditedVideo(ffmpegBin, plan, outPath) {
+  const { segments, date, teams } = plan;
+  const fadeSec = plan.transitionSec ?? 1.0;
+  const endBlurSec = plan.endBlurSec ?? 1.5;
+  if (segments.length === 0) {
+    throw new Error('No active periods found to render.');
+  }
+
+  const filterParts = [];
+
+  segments.forEach((seg, idx) => {
+    filterParts.push(
+      `[0:v]trim=start=${seg.start}:end=${seg.end},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[v${idx}]`,
+      `[0:a]atrim=start=${seg.start}:end=${seg.end},asetpts=PTS-STARTPTS[a${idx}]`
+    );
+  });
+
+  let joinedVideoLabel = '[v0]';
+  let joinedAudioLabel = '[a0]';
+  let totalDuration = segments[0].end - segments[0].start;
+
+  if (segments.length > 1 && fadeSec > 0) {
+    for (let i = 1; i < segments.length; i++) {
+      const offset = Math.max(0, Number((totalDuration - fadeSec).toFixed(3)));
+      const nextV = i === segments.length - 1 ? '[vcat]' : `[vx${i}]`;
+      const nextA = i === segments.length - 1 ? '[acat]' : `[ax${i}]`;
+      filterParts.push(
+        `${joinedVideoLabel}[v${i}]xfade=transition=fade:duration=${fadeSec}:offset=${offset}${nextV}`,
+        `${joinedAudioLabel}[a${i}]acrossfade=d=${fadeSec}:c1=tri:c2=tri${nextA}`
+      );
+      joinedVideoLabel = nextV;
+      joinedAudioLabel = nextA;
+      totalDuration = offset + (segments[i].end - segments[i].start);
+    }
+  } else if (segments.length > 1) {
+    const concatInputs = segments.map((_, idx) => `[v${idx}][a${idx}]`).join('');
+    filterParts.push(`${concatInputs}concat=n=${segments.length}:v=1:a=1[vcat][acat]`);
+    joinedVideoLabel = '[vcat]';
+    joinedAudioLabel = '[acat]';
+    totalDuration = segments.reduce((sum, s) => sum + (s.end - s.start), 0);
+  } else {
+    filterParts.push(`[v0]copy[vcat]`, `[a0]acopy[acat]`);
+    joinedVideoLabel = '[vcat]';
+    joinedAudioLabel = '[acat]';
+  }
+
+  let currentVideoLabel = joinedVideoLabel;
+  const fontPath = 'C\\:/Windows/Fonts/segoeui.ttf';
+
+  if (date || teams) {
+    const drawFilters = [];
+    if (date) {
+      drawFilters.push(
+        `drawtext=fontfile='${fontPath}':text='${escapeDrawtext(date)}':fontsize=34:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=2:x=w*0.09:y=h*0.74:enable='between(t,0,8)'`
+      );
+    }
+    if (teams) {
+      drawFilters.push(
+        `drawtext=fontfile='${fontPath}':text='${escapeDrawtext(teams)}':fontsize=50:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=2:x=w*0.09:y=h*0.80:enable='between(t,0,8)'`
+      );
+    }
+    filterParts.push(`${currentVideoLabel}${drawFilters.join(',')}[vtitled]`);
+    currentVideoLabel = '[vtitled]';
+  }
+
+  let finalAudioLabel = joinedAudioLabel;
+  if (endBlurSec > 0 && totalDuration > endBlurSec) {
+    const blurStart = Number((totalDuration - endBlurSec).toFixed(3));
+    filterParts.push(
+      `${currentVideoLabel}split[vsharp][vblursrc]`,
+      `[vblursrc]gblur=sigma=22,format=yuva420p,fade=t=in:st=${blurStart}:d=${endBlurSec}:alpha=1[vblur]`,
+      `[vsharp][vblur]overlay=0:0:eof_action=pass[vout]`,
+      `${joinedAudioLabel}afade=t=out:st=${blurStart}:d=${endBlurSec}[aout]`
+    );
+    currentVideoLabel = '[vout]';
+    finalAudioLabel = '[aout]';
+  }
+
+  console.log(`\nRendering edited video (${fadeSec > 0 ? `${fadeSec}s cross-dissolve` : 'hard cuts'}, ${endBlurSec}s end blur) -> ${outPath}`);
+  await runCommand(
+    ffmpegBin,
+    [
+      '-y',
+      '-i',
+      plan.input,
+      '-filter_complex',
+      filterParts.join(';'),
+      '-map',
+      currentVideoLabel,
+      '-map',
+      finalAudioLabel,
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '19',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-movflags',
+      '+faststart',
+      outPath,
+    ],
+    { inheritStdio: true }
+  );
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (!args.input && !args.planPath) {
+    console.error(
+      'Usage: npm run process -- <video.mp4> [--date "2026.11.09"] [--teams "Sk8balls vs Kodiaks"] [--left-team "Kodiaks"] [--right-team "Sk8balls"] [--analyze-only] [--plan plan.json] [--out edited.mp4]'
+    );
+    process.exit(1);
+  }
+
+  const ffmpegBin = resolveBinary('ffmpeg');
+  const ffprobeBin = resolveBinary('ffprobe');
+
+  let plan;
+  const basePath = args.input ? path.resolve(args.input) : path.resolve(args.planPath);
+  const stem = basePath.replace(/(\.plan)?\.[^.]+$/, '');
+  const planFile = args.planPath ? path.resolve(args.planPath) : `${stem}.plan.json`;
+  const chaptersFile = `${stem}.chapters.txt`;
+  const outPath = args.out ? path.resolve(args.out) : `${stem}.edited.mp4`;
+
+  const tempDir = path.join(path.dirname(basePath), `.tmp-process-${Date.now()}`);
+
+  try {
+    if (args.planPath && fs.existsSync(planFile)) {
+      plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+      if (args.date) plan.date = args.date;
+      if (args.teams) plan.teams = args.teams;
+      if (plan.transitionSec === undefined) plan.transitionSec = args.transitionSec;
+      if (plan.endBlurSec === undefined) plan.endBlurSec = args.endBlurSec;
+      for (const g of plan.goals || []) {
+        g.editedTime = mapRawTimeToEdited(g.rawTime, plan.segments, plan.transitionSec);
+        g.editedTimestamp = formatTimestamp(g.editedTime);
+      }
+      console.log(`Loaded existing plan from ${planFile}`);
+    } else {
+      plan = await analyzeVideo(ffmpegBin, ffprobeBin, args.input, args, tempDir);
+      fs.writeFileSync(planFile, JSON.stringify(plan, null, 2), 'utf8');
+      console.log(`\nSaved analysis plan -> ${planFile}`);
+    }
+
+    const chapters = writeChapters(plan, chaptersFile, args.chapterLeadSec);
+    console.log(`Saved YouTube chapters -> ${chaptersFile}\n`);
+    console.log('--- YouTube Timestamps ---');
+    console.log(chapters.trimEnd());
+    console.log('--------------------------');
+
+    if (args.analyzeOnly) return;
+
+    await renderEditedVideo(ffmpegBin, plan, outPath);
+    console.log(`\nDone! Edited video saved to: ${outPath}`);
+  } finally {
+    if (!args.keepTemp && fs.existsSync(tempDir)) {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -1,0 +1,12 @@
+node_modules/
+.auth/
+downloads/
+.env
+.tmp*
+*.traineddata
+*.plan.json
+*.chapters.txt
+*.mp4
+*.mkv
+*.ts
+.ori

@@ -1,0 +1,337 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn, spawnSync } from 'node:child_process';
+import { chromium } from 'playwright';
+
+const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+const AUTH_DIR = path.join(ROOT_DIR, '.auth', 'browser-profile');
+const DOWNLOADS_DIR = path.join(ROOT_DIR, 'downloads');
+const BASE_URL = 'https://blackbearsports.tv';
+
+function parseArgs(argv) {
+  const args = {
+    login: false,
+    headed: false,
+    sniffOnly: false,
+    timeoutSec: 45,
+    out: null,
+    target: null,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--login') args.login = true;
+    else if (arg === '--headed') args.headed = true;
+    else if (arg === '--sniff-only') args.sniffOnly = true;
+    else if (arg === '--out' && argv[i + 1]) args.out = argv[++i];
+    else if (arg === '--timeout' && argv[i + 1]) args.timeoutSec = Number(argv[++i]) || 30;
+    else if (!arg.startsWith('-') && !args.target) args.target = arg;
+  }
+  return args;
+}
+
+function normalizeWatchUrl(target) {
+  if (!target) return null;
+  if (/^\d+$/.test(target)) return `${BASE_URL}/watch/${target}`;
+  return target;
+}
+
+function extractWatchId(url) {
+  const match = url.match(/\/watch\/(\d+)/);
+  return match ? match[1] : `game-${Date.now()}`;
+}
+
+function commandExists(cmd) {
+  const res = spawnSync('where.exe', [cmd], { stdio: 'ignore' });
+  return res.status === 0;
+}
+
+function waitForEnter(promptText) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(promptText, () => {
+      rl.close();
+      resolve();
+    });
+  });
+}
+
+function isPreRoll(url) {
+  const lowerUrl = url.toLowerCase();
+  return /\/pre-?rolls?\//.test(lowerUrl) || lowerUrl.includes('preroll');
+}
+
+function isCandidateStream(url, contentType = '') {
+  const lowerUrl = url.toLowerCase();
+  const lowerType = contentType.toLowerCase();
+
+  // Ignore individual media segments and pre-roll ads
+  if (/\.(ts|m4s|aac|vtt)(\?|$)/.test(lowerUrl)) return false;
+  if (isPreRoll(lowerUrl)) return false;
+
+  if (
+    lowerUrl.includes('.m3u8') ||
+    lowerUrl.includes('.mpd') ||
+    lowerType.includes('application/vnd.apple.mpegurl') ||
+    lowerType.includes('application/x-mpegurl') ||
+    lowerType.includes('application/dash+xml')
+  ) {
+    return true;
+  }
+
+  if (/\.mp4(\?|$)/.test(lowerUrl) || lowerType.includes('video/mp4')) {
+    return true;
+  }
+
+  return false;
+}
+
+function scoreStream(candidate) {
+  const u = candidate.url.toLowerCase();
+  let score = 0;
+  if (u.includes('master') || u.includes('playlist') || u.includes('index')) score += 20;
+  if (u.includes('.m3u8')) score += 15;
+  if (u.includes('.mpd')) score += 10;
+  if (u.includes('.mp4')) score += 5;
+  if (u.includes('1080')) score += 4;
+  if (u.includes('720')) score += 2;
+  if (u.includes('preview') || u.includes('trailer') || u.includes('promo')) score -= 50;
+  return score;
+}
+
+async function writeNetscapeCookies(context, filePath) {
+  const cookies = await context.cookies();
+  const lines = ['# Netscape HTTP Cookie File'];
+  for (const c of cookies) {
+    const domain = c.domain;
+    const includeSubdomains = domain.startsWith('.') ? 'TRUE' : 'FALSE';
+    const secure = c.secure ? 'TRUE' : 'FALSE';
+    const expires = c.expires && c.expires > 0 ? Math.floor(c.expires) : 0;
+    lines.push([domain, includeSubdomains, c.path || '/', secure, expires, c.name, c.value].join('\t'));
+  }
+  fs.writeFileSync(filePath, lines.join('\n'), 'utf8');
+}
+
+async function runLogin() {
+  fs.mkdirSync(AUTH_DIR, { recursive: true });
+  console.log(`Opening browser with persistent profile at:\n  ${AUTH_DIR}`);
+  const context = await chromium.launchPersistentContext(AUTH_DIR, {
+    headless: false,
+    viewport: { width: 1280, height: 800 },
+  });
+
+  const page = context.pages()[0] || (await context.newPage());
+  await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+
+  console.log('\nLog in to blackbearsports.tv in the browser window.');
+  await Promise.race([
+    waitForEnter('Press Enter here once you are logged in (or close the browser)...\n'),
+    new Promise((resolve) => context.on('close', resolve)),
+  ]);
+
+  await context.close().catch(() => {});
+  console.log('Session saved.');
+}
+
+async function sniffStream(watchUrl, { headed, timeoutSec }) {
+  fs.mkdirSync(AUTH_DIR, { recursive: true });
+  const context = await chromium.launchPersistentContext(AUTH_DIR, {
+    headless: !headed,
+    viewport: { width: 1280, height: 800 },
+  });
+
+  const candidates = new Map();
+  const ignoredPreRolls = new Set();
+  const page = context.pages()[0] || (await context.newPage());
+
+  const recordCandidate = async (url, headers, contentType = '') => {
+    if (isPreRoll(url)) {
+      if (!ignoredPreRolls.has(url)) {
+        ignoredPreRolls.add(url);
+        console.log(`  [*] Ignoring pre-roll (waiting for main video): ${url}`);
+      }
+      return;
+    }
+    if (!isCandidateStream(url, contentType)) return;
+    if (!candidates.has(url)) {
+      candidates.set(url, {
+        url,
+        contentType,
+        referer: headers.referer || watchUrl,
+        origin: headers.origin || BASE_URL,
+        userAgent: headers['user-agent'] || '',
+      });
+      console.log(`  [+] Detected stream: ${url}`);
+    }
+  };
+
+  page.on('request', (req) => {
+    const url = req.url();
+    if (isPreRoll(url) || isCandidateStream(url)) {
+      recordCandidate(url, req.headers());
+    }
+  });
+
+  page.on('response', async (res) => {
+    const url = res.url();
+    const ct = res.headers()['content-type'] || '';
+    if (isCandidateStream(url, ct)) {
+      await recordCandidate(url, res.request().headers(), ct);
+    }
+  });
+
+  console.log(`Navigating to ${watchUrl} ...`);
+  await page.goto(watchUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+
+  // Try clicking common play buttons if the player doesn't autoplay
+  const playSelectors = [
+    'button[aria-label*="Play" i]',
+    '.vjs-big-play-button',
+    '.plyr__control--overlaid',
+    'video',
+  ];
+
+  const deadline = Date.now() + timeoutSec * 1000;
+  let triedClick = false;
+
+  while (Date.now() < deadline) {
+    if (candidates.size > 0) {
+      // Give it 2 extra seconds to catch any master/variant playlist
+      await page.waitForTimeout(2000);
+      break;
+    }
+
+    if (!triedClick) {
+      triedClick = true;
+      for (const sel of playSelectors) {
+        const el = page.locator(sel).first();
+        if (await el.isVisible().catch(() => false)) {
+          await el.click({ timeout: 1500 }).catch(() => {});
+          break;
+        }
+      }
+    }
+
+    await page.waitForTimeout(500);
+  }
+
+  const cookieFile = path.join(ROOT_DIR, '.auth', `cookies-${Date.now()}.txt`);
+  await writeNetscapeCookies(context, cookieFile);
+  await context.close();
+
+  const sorted = [...candidates.values()].sort((a, b) => scoreStream(b) - scoreStream(a));
+  return { streams: sorted, cookieFile };
+}
+
+function downloadWithYtDlp(stream, outPath, cookieFile) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      '--cookies',
+      cookieFile,
+      '--referer',
+      stream.referer,
+      '--add-header',
+      `Origin:${stream.origin}`,
+      ...(stream.userAgent ? ['--user-agent', stream.userAgent] : []),
+      '--concurrent-fragments',
+      '8',
+      '--merge-output-format',
+      'mp4',
+      '-o',
+      outPath,
+      stream.url,
+    ];
+
+    console.log(`\nRunning yt-dlp -> ${outPath}`);
+    const proc = spawn('yt-dlp', args, { stdio: 'inherit' });
+    proc.on('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`yt-dlp exited with code ${code}`));
+    });
+    proc.on('error', reject);
+  });
+}
+
+function downloadWithFfmpeg(stream, outPath) {
+  return new Promise((resolve, reject) => {
+    const headers = [
+      `Referer: ${stream.referer}`,
+      `Origin: ${stream.origin}`,
+    ].join('\r\n');
+
+    const args = [
+      '-y',
+      '-headers',
+      headers,
+      ...(stream.userAgent ? ['-user_agent', stream.userAgent] : []),
+      '-i',
+      stream.url,
+      '-c',
+      'copy',
+      '-bsf:a',
+      'aac_adtstoasc',
+      outPath,
+    ];
+
+    console.log(`\nRunning ffmpeg -> ${outPath}`);
+    const proc = spawn('ffmpeg', args, { stdio: 'inherit' });
+    proc.on('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg exited with code ${code}`));
+    });
+    proc.on('error', reject);
+  });
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+
+  if (args.login) {
+    await runLogin();
+    return;
+  }
+
+  const watchUrl = normalizeWatchUrl(args.target);
+  if (!watchUrl) {
+    console.error('Usage:\n  npm run login\n  npm run download -- <watch-url-or-id> [--out file.mp4] [--headed] [--sniff-only]');
+    process.exit(1);
+  }
+
+  const { streams, cookieFile } = await sniffStream(watchUrl, args);
+
+  try {
+    if (streams.length === 0) {
+      console.error('\nNo stream URLs detected. Try running with --headed to see if login expired or a player button needs clicking.');
+      process.exit(1);
+    }
+
+    const best = streams[0];
+    console.log(`\nSelected best stream:\n  ${best.url}`);
+
+    if (args.sniffOnly) return;
+
+    const watchId = extractWatchId(watchUrl);
+    const outPath = path.resolve(args.out || path.join(DOWNLOADS_DIR, `${watchId}.mp4`));
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+
+    if (commandExists('yt-dlp')) {
+      await downloadWithYtDlp(best, outPath, cookieFile);
+    } else if (commandExists('ffmpeg')) {
+      await downloadWithFfmpeg(best, outPath);
+    } else {
+      console.error('\nNeither yt-dlp nor ffmpeg was found on PATH.');
+      console.error('Install them with:\n  winget install yt-dlp.yt-dlp\n  winget install Gyan.FFmpeg');
+      process.exit(1);
+    }
+
+    console.log(`\nDone! Saved to: ${outPath}`);
+  } finally {
+    fs.rmSync(cookieFile, { force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

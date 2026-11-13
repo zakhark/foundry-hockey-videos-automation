@@ -1,0 +1,224 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { google } from 'googleapis';
+
+const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+const AUTH_DIR = path.join(ROOT_DIR, '.auth');
+const CLIENT_SECRET_PATH = path.join(AUTH_DIR, 'youtube-client.json');
+const TOKEN_PATH = path.join(AUTH_DIR, 'youtube-token.json');
+const REDIRECT_PORT = 42813;
+const REDIRECT_URI = `http://localhost:${REDIRECT_PORT}/oauth2callback`;
+const SCOPES = ['https://www.googleapis.com/auth/youtube.upload'];
+
+function parseArgs(argv) {
+  const args = {
+    auth: false,
+    video: null,
+    title: null,
+    description: null,
+    chapters: null,
+    privacy: 'unlisted',
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--auth') args.auth = true;
+    else if (a === '--title' && argv[i + 1]) args.title = argv[++i];
+    else if (a === '--description' && argv[i + 1]) args.description = argv[++i];
+    else if (a === '--chapters' && argv[i + 1]) args.chapters = argv[++i];
+    else if (a === '--privacy' && argv[i + 1]) args.privacy = argv[++i];
+    else if (!a.startsWith('-') && !args.video) args.video = a;
+  }
+  return args;
+}
+
+function loadOAuthClient() {
+  if (!fs.existsSync(CLIENT_SECRET_PATH)) {
+    throw new Error(
+      `Missing OAuth client file at:\n  ${CLIENT_SECRET_PATH}\n\n` +
+        'Create a Desktop App OAuth 2.0 Client ID in Google Cloud Console (with YouTube Data API v3 enabled), ' +
+        'download the JSON, and save it as .auth/youtube-client.json.'
+    );
+  }
+  const raw = JSON.parse(fs.readFileSync(CLIENT_SECRET_PATH, 'utf8'));
+  const creds = raw.installed || raw.web;
+  if (!creds?.client_id || !creds?.client_secret) {
+    throw new Error(`Invalid OAuth client JSON in ${CLIENT_SECRET_PATH}`);
+  }
+  return new google.auth.OAuth2(creds.client_id, creds.client_secret, REDIRECT_URI);
+}
+
+function openBrowser(url) {
+  if (process.platform === 'win32') {
+    const safeUrl = url.replace(/'/g, "''");
+    spawn('powershell.exe', ['-NoProfile', '-Command', `Start-Process '${safeUrl}'`], {
+      detached: true,
+      stdio: 'ignore',
+    }).unref();
+  } else if (process.platform === 'darwin') {
+    spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+  } else {
+    spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+  }
+}
+
+async function runAuth() {
+  fs.mkdirSync(AUTH_DIR, { recursive: true });
+  const oauth2Client = loadOAuthClient();
+
+  const authUrl = oauth2Client.generateAuthUrl({
+    access_type: 'offline',
+    prompt: 'consent',
+    scope: SCOPES,
+  });
+
+  const code = await new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url, REDIRECT_URI);
+      if (reqUrl.pathname !== '/oauth2callback') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const authCode = reqUrl.searchParams.get('code');
+      const err = reqUrl.searchParams.get('error');
+      if (err) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        res.end(`Authorization failed: ${err}`);
+        server.close();
+        reject(new Error(`Google OAuth error: ${err}`));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<h2>YouTube authorization complete!</h2><p>You can close this tab and return to the terminal.</p>');
+      server.close();
+      resolve(authCode);
+    });
+
+    server.listen(REDIRECT_PORT, 'localhost', () => {
+      console.log('Opening browser for Google YouTube authorization...');
+      console.log(`If it does not open automatically, visit:\n  ${authUrl}\n`);
+      openBrowser(authUrl);
+    });
+    server.on('error', reject);
+  });
+
+  const { tokens } = await oauth2Client.getToken(code);
+  fs.writeFileSync(TOKEN_PATH, JSON.stringify(tokens, null, 2), 'utf8');
+  console.log(`Saved YouTube OAuth token -> ${TOKEN_PATH}`);
+}
+
+function getAuthenticatedClient() {
+  const oauth2Client = loadOAuthClient();
+  if (!fs.existsSync(TOKEN_PATH)) {
+    throw new Error('Not authorized yet. Run: npm run yt-auth');
+  }
+  const tokens = JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8'));
+  oauth2Client.setCredentials(tokens);
+  oauth2Client.on('tokens', (newTokens) => {
+    const merged = { ...tokens, ...newTokens };
+    fs.writeFileSync(TOKEN_PATH, JSON.stringify(merged, null, 2), 'utf8');
+  });
+  return oauth2Client;
+}
+
+function resolveMetadata(videoPath, args) {
+  const absVideo = path.resolve(videoPath);
+  const baseStem = absVideo.replace(/(\.edited)?\.[^.]+$/, '');
+  const planPath = `${baseStem}.plan.json`;
+  const chaptersPath = args.chapters ? path.resolve(args.chapters) : `${baseStem}.chapters.txt`;
+
+  const plan = fs.existsSync(planPath) ? JSON.parse(fs.readFileSync(planPath, 'utf8')) : null;
+
+  let title = args.title;
+  if (!title) {
+    if (plan?.date && plan?.teams) title = `${plan.date} ${plan.teams}`;
+    else if (plan?.teams) title = plan.teams;
+    else title = path.basename(baseStem);
+  }
+
+  const descParts = [];
+  if (args.description) descParts.push(args.description);
+  if (fs.existsSync(chaptersPath)) {
+    descParts.push(fs.readFileSync(chaptersPath, 'utf8').trim());
+  }
+
+  return {
+    absVideo,
+    title,
+    description: descParts.join('\n\n'),
+  };
+}
+
+async function uploadVideo(args) {
+  const auth = getAuthenticatedClient();
+  const youtube = google.youtube({ version: 'v3', auth });
+  const { absVideo, title, description } = resolveMetadata(args.video, args);
+
+  if (!fs.existsSync(absVideo)) {
+    throw new Error(`Video file not found: ${absVideo}`);
+  }
+
+  const fileSize = fs.statSync(absVideo).size;
+  console.log(`Uploading: ${absVideo} (${(fileSize / 1024 / 1024).toFixed(1)} MB)`);
+  console.log(`Title:     ${title}`);
+  console.log(`Privacy:   ${args.privacy}`);
+  if (description) {
+    console.log(`\nDescription:\n${description}\n`);
+  }
+
+  let lastPct = -1;
+  const res = await youtube.videos.insert(
+    {
+      part: ['snippet', 'status'],
+      notifySubscribers: false,
+      requestBody: {
+        snippet: {
+          title,
+          description,
+          categoryId: '17', // Sports
+        },
+        status: {
+          privacyStatus: args.privacy,
+          selfDeclaredMadeForKids: false,
+        },
+      },
+      media: {
+        body: fs.createReadStream(absVideo),
+      },
+    },
+    {
+      onUploadProgress: (evt) => {
+        const pct = Math.floor((evt.bytesRead / fileSize) * 100);
+        if (pct >= lastPct + 5 || pct === 100) {
+          lastPct = pct;
+          process.stdout.write(`\rUploading: ${pct}% (${(evt.bytesRead / 1024 / 1024).toFixed(1)} / ${(fileSize / 1024 / 1024).toFixed(1)} MB)`);
+        }
+      },
+    }
+  );
+
+  console.log(`\n\nDone! Video URL: https://youtu.be/${res.data.id}`);
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.auth) {
+    await runAuth();
+    return;
+  }
+  if (!args.video) {
+    console.error(
+      'Usage:\n  npm run yt-auth\n  npm run upload -- <video.edited.mp4> [--title "..."] [--privacy unlisted|private|public] [--chapters file.txt]'
+    );
+    process.exit(1);
+  }
+  await uploadVideo(args);
+}
+
+main().catch((err) => {
+  console.error(err.message || err);
+  process.exit(1);
+});

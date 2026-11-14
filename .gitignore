@@ -5,6 +5,7 @@ downloads/
 .tmp*
 *.traineddata
 *.plan.json
+*.meta.json
 *.chapters.txt
 *.mp4
 *.mkv

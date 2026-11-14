@@ -53,35 +53,42 @@ A browser window opens to `blackbearsports.tv`. Sign in normally, then press **E
 
 ## Part 2: Per-Game Workflow
 
+### All-in-one command (Download → Edit → Upload)
+```powershell
+npm run game -- https://blackbearsports.tv/watch/110406
+```
+*(Or pass just the numeric ID: `npm run game -- 110406`)*
+
+Optional flags: `--privacy public|private|unlisted`, `--skip-download`, `--skip-upload`, plus any `process` flags (`--date`, `--teams`, `--transition`, `--post-game`, `--end-blur`, `--chapter-lead`).
+
+---
+
+### Or run each step individually
+
 ### Step 1: Download the game
 Pass the watch URL or numeric ID:
 ```powershell
 npm run download -- https://blackbearsports.tv/watch/110406
 ```
-- Saves to `downloads/110406.mp4` (override with `--out <path>`).
+- Saves to `downloads/110406.mp4` (override with `--out <path>`) and extracts game metadata (`date`, `teams`, `leftTeam`, `rightTeam`) to `downloads/110406.meta.json`.
 - Automatically waits past the 15-second pre-roll ad and downloads the main `.m3u8` stream.
 - Useful flags: `--headed` (watch the browser), `--sniff-only` (print stream URL without downloading), `--timeout 60`.
 
 ---
 
 ### Step 2: Cut, title, and detect goals
-You can run analysis and rendering in **one command**, or **preview first** (`--analyze-only`) before rendering.
+You can run analysis and rendering in **one command**, or **preview first** (`--analyze-only`) before rendering. Date and team names are loaded automatically from `downloads/<id>.meta.json` (any explicit `--date`, `--teams`, `--left-team`, or `--right-team` flag overrides them).
 
 **Option A — Preview timestamps first (~45s), then render:**
 ```powershell
-npm run process -- downloads/110406.mp4 --date "2026.11.09" --teams "Sk8balls vs Kodiaks" --left-team "Kodiaks" --right-team "Sk8balls" --analyze-only
-```
-Check the printed timestamps (and optionally tweak `downloads/110406.plan.json`), then render:
-```powershell
+npm run process -- downloads/110406.mp4 --analyze-only
 npm run process -- downloads/110406.mp4 --plan downloads/110406.plan.json
 ```
 
 **Option B — Analyze and render in one command:**
 ```powershell
-npm run process -- downloads/110406.mp4 --date "2026.11.09" --teams "Sk8balls vs Kodiaks" --left-team "Kodiaks" --right-team "Sk8balls"
+npm run process -- downloads/110406.mp4
 ```
-
-> **Tip:** `--left-team` and `--right-team` should match the left and right sides of the on-screen scoreboard so goal chapters credit the right team.
 
 #### Generated files in `downloads/`
 | File | Purpose |

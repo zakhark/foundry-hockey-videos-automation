@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "start": "node src/run.mjs",
+    "game": "node src/run.mjs",
     "login": "node src/download.mjs --login",
     "download": "node src/download.mjs",
     "process": "node src/process.mjs",

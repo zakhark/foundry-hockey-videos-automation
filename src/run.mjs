@@ -1,0 +1,78 @@
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+
+function extractWatchId(target) {
+  if (/^\d+$/.test(target)) return target;
+  const match = target.match(/\/watch\/(\d+)/);
+  return match ? match[1] : null;
+}
+
+function parseArgs(argv) {
+  const args = {
+    target: null,
+    skipDownload: false,
+    skipUpload: false,
+    processFlags: [],
+    uploadFlags: [],
+    downloadFlags: [],
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--skip-download') args.skipDownload = true;
+    else if (a === '--skip-upload') args.skipUpload = true;
+    else if (a === '--headed' || a === '--timeout') {
+      args.downloadFlags.push(a);
+      if (a === '--timeout' && argv[i + 1]) args.downloadFlags.push(argv[++i]);
+    } else if (
+      ['--date', '--teams', '--left-team', '--right-team', '--transition', '--post-game', '--end-blur', '--chapter-lead', '--goal-lead'].includes(a) &&
+      argv[i + 1]
+    ) {
+      args.processFlags.push(a, argv[++i]);
+    } else if (['--privacy', '--title', '--description'].includes(a) && argv[i + 1]) {
+      args.uploadFlags.push(a, argv[++i]);
+    } else if (!a.startsWith('-') && !args.target) {
+      args.target = a;
+    }
+  }
+  return args;
+}
+
+function runStep(label, scriptRelPath, stepArgs) {
+  console.log(`\n=== ${label} ===`);
+  const res = spawnSync(process.execPath, [path.join(ROOT_DIR, scriptRelPath), ...stepArgs], {
+    stdio: 'inherit',
+  });
+  if (res.status !== 0) {
+    process.exit(res.status || 1);
+  }
+}
+
+const args = parseArgs(process.argv.slice(2));
+if (!args.target) {
+  console.error(
+    'Usage: npm run game -- <watch-url-or-id> [--privacy unlisted|private|public] [--skip-download] [--skip-upload]'
+  );
+  process.exit(1);
+}
+
+const watchId = extractWatchId(args.target);
+if (!watchId) {
+  console.error(`Could not determine watch ID from: ${args.target}`);
+  process.exit(1);
+}
+
+const rawVideo = path.join(ROOT_DIR, 'downloads', `${watchId}.mp4`);
+const editedVideo = path.join(ROOT_DIR, 'downloads', `${watchId}.edited.mp4`);
+
+if (!args.skipDownload) {
+  runStep('Step 1/3: Download', 'src/download.mjs', [args.target, '--out', rawVideo, ...args.downloadFlags]);
+}
+
+runStep('Step 2/3: Process & Edit', 'src/process.mjs', [rawVideo, '--out', editedVideo, ...args.processFlags]);
+
+if (!args.skipUpload) {
+  runStep('Step 3/3: Upload to YouTube', 'src/upload.mjs', [editedVideo, ...args.uploadFlags]);
+}

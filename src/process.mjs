@@ -555,15 +555,37 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
     endBlurSec: args.endBlurSec,
     duration: info.duration,
     segments,
-    goals,
+    goals: attachScorers(goals, args.scoringSummary),
   };
+}
+
+function attachScorers(goals, scoringSummary) {
+  if (!Array.isArray(scoringSummary) || scoringSummary.length === 0) return goals;
+  const bySide = { left: [], right: [] };
+  for (const s of scoringSummary) {
+    if (s.scoringSide === 'left' || s.scoringSide === 'right') {
+      bySide[s.scoringSide].push(s);
+    }
+  }
+  const idxBySide = { left: 0, right: 0 };
+  return goals.map((g) => {
+    const list = bySide[g.scoringSide] || [];
+    const match = list[idxBySide[g.scoringSide]++];
+    if (!match?.scorer) return g;
+    return {
+      ...g,
+      scorer: match.scorer,
+      ...(match.goalType && match.goalType !== 'EV' ? { goalType: match.goalType } : {}),
+    };
+  });
 }
 
 function writeChapters(plan, chaptersPath, chapterLeadSec = 5) {
   const lines = ['00:00 Game Start'];
   for (const g of plan.goals) {
     const ts = formatTimestamp(Math.max(0, g.editedTime - chapterLeadSec));
-    lines.push(`${ts} Goal - ${g.team} (${g.score})`);
+    const scorerSuffix = g.scorer ? ` - ${g.scorer}` : '';
+    lines.push(`${ts} Goal - ${g.team} (${g.score})${scorerSuffix}`);
   }
   const content = lines.join('\n') + '\n';
   fs.writeFileSync(chaptersPath, content, 'utf8');
@@ -698,9 +720,20 @@ async function main() {
   let plan;
   const basePath = args.input ? path.resolve(args.input) : path.resolve(args.planPath);
   const stem = basePath.replace(/(\.plan)?\.[^.]+$/, '');
+  const metaFile = `${stem}.meta.json`;
   const planFile = args.planPath ? path.resolve(args.planPath) : `${stem}.plan.json`;
   const chaptersFile = `${stem}.chapters.txt`;
   const outPath = args.out ? path.resolve(args.out) : `${stem}.edited.mp4`;
+
+  if (fs.existsSync(metaFile)) {
+    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    if (!args.date && meta.date) args.date = meta.date;
+    if (!args.teams && meta.teams) args.teams = meta.teams;
+    if (!args.leftTeam && meta.leftTeam) args.leftTeam = meta.leftTeam;
+    if (!args.rightTeam && meta.rightTeam) args.rightTeam = meta.rightTeam;
+    if (Array.isArray(meta.scoringSummary)) args.scoringSummary = meta.scoringSummary;
+    console.log(`Loaded game metadata from ${metaFile}`);
+  }
 
   const tempDir = path.join(path.dirname(basePath), `.tmp-process-${Date.now()}`);
 

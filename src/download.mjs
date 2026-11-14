@@ -134,6 +134,74 @@ async function runLogin() {
   console.log('Session saved.');
 }
 
+function normalizeTeamName(name) {
+  return (name || '').trim().replace(/\bSk8\s+Balls\b/gi, 'Sk8Balls');
+}
+
+function extractMetadata(eventJson, gameCenterJson, watchUrl) {
+  const gc = gameCenterJson?.game_center;
+  const gi = gc?.game_info;
+  if (gi?.isodate && gi?.home_name && gi?.away_name) {
+    const home = normalizeTeamName(gi.home_name);
+    const away = normalizeTeamName(gi.away_name);
+    const rawEvents = gc?.live?.events
+      ? (Array.isArray(gc.live.events) ? gc.live.events : Object.values(gc.live.events).flat())
+      : [];
+    const scoringSummary = rawEvents
+      .filter((e) => e?.type === 'goal')
+      .map((g, idx) => {
+        const isHome = String(g.team_id) === String(gi.home_id);
+        return {
+          goalNum: idx + 1,
+          period: String(g.period || ''),
+          clockTime: (g.time || '').trim(),
+          scoringSide: isHome ? 'left' : 'right',
+          team: isHome ? home : away,
+          goalType: (g.goal_type_name || '').trim(),
+          scorer: (g.goal_player_name || '').trim(),
+          jersey: g.goal_player_jersey ? String(g.goal_player_jersey).trim() : '',
+        };
+      });
+
+    return {
+      date: gi.isodate.replace(/-/g, '.'),
+      teams: `${away} vs ${home}`,
+      leftTeam: home,
+      rightTeam: away,
+      location: gi.location || '',
+      boxscoreUrl: gi.boxscore_url || '',
+      scoresheetUrl: gi.scoresheet_url || '',
+      watchUrl,
+      scoringSummary,
+    };
+  }
+
+  const ev = eventJson?.data;
+  if (ev) {
+    let date = '';
+    if (ev.event_utc_ts) {
+      const d = new Date(ev.event_utc_ts * 1000);
+      const pad = (n) => String(n).padStart(2, '0');
+      date = `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}`;
+    }
+    const participants = ev.participants || [];
+    const homeObj = participants.find((p) => p.id === ev.home_team_id) || participants[0];
+    const awayObj = participants.find((p) => p.id !== homeObj?.id) || participants[1];
+    const home = normalizeTeamName(homeObj?.name);
+    const away = normalizeTeamName(awayObj?.name);
+    const teams = away && home ? `${away} vs ${home}` : normalizeTeamName((ev.name || '').replace(' @ ', ' vs '));
+    return {
+      date,
+      teams,
+      leftTeam: home || 'Home',
+      rightTeam: away || 'Away',
+      watchUrl,
+    };
+  }
+
+  return null;
+}
+
 async function sniffStream(watchUrl, { headed, timeoutSec }) {
   fs.mkdirSync(AUTH_DIR, { recursive: true });
   const context = await chromium.launchPersistentContext(AUTH_DIR, {
@@ -143,6 +211,8 @@ async function sniffStream(watchUrl, { headed, timeoutSec }) {
 
   const candidates = new Map();
   const ignoredPreRolls = new Set();
+  let eventJson = null;
+  let gameCenterJson = null;
   const page = context.pages()[0] || (await context.newPage());
 
   const recordCandidate = async (url, headers, contentType = '') => {
@@ -176,6 +246,13 @@ async function sniffStream(watchUrl, { headed, timeoutSec }) {
   page.on('response', async (res) => {
     const url = res.url();
     const ct = res.headers()['content-type'] || '';
+    if (ct.includes('json')) {
+      if (url.includes('/api/events/')) {
+        eventJson = await res.json().catch(() => null);
+      } else if (url.includes('get_game_center')) {
+        gameCenterJson = await res.json().catch(() => null);
+      }
+    }
     if (isCandidateStream(url, ct)) {
       await recordCandidate(url, res.request().headers(), ct);
     }
@@ -221,7 +298,8 @@ async function sniffStream(watchUrl, { headed, timeoutSec }) {
   await context.close();
 
   const sorted = [...candidates.values()].sort((a, b) => scoreStream(b) - scoreStream(a));
-  return { streams: sorted, cookieFile };
+  const metadata = extractMetadata(eventJson, gameCenterJson, watchUrl);
+  return { streams: sorted, cookieFile, metadata };
 }
 
 function downloadWithYtDlp(stream, outPath, cookieFile) {
@@ -298,7 +376,7 @@ async function main() {
     process.exit(1);
   }
 
-  const { streams, cookieFile } = await sniffStream(watchUrl, args);
+  const { streams, cookieFile, metadata } = await sniffStream(watchUrl, args);
 
   try {
     if (streams.length === 0) {
@@ -308,12 +386,24 @@ async function main() {
 
     const best = streams[0];
     console.log(`\nSelected best stream:\n  ${best.url}`);
+    if (metadata) {
+      console.log(`Detected game info: ${metadata.date} | ${metadata.teams} (left: ${metadata.leftTeam}, right: ${metadata.rightTeam})`);
+      if (metadata.scoringSummary?.length) {
+        console.log(`Found ${metadata.scoringSummary.length} goal(s) with scorer names.`);
+      }
+    }
 
     if (args.sniffOnly) return;
 
     const watchId = extractWatchId(watchUrl);
     const outPath = path.resolve(args.out || path.join(DOWNLOADS_DIR, `${watchId}.mp4`));
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
+
+    if (metadata) {
+      const metaPath = outPath.replace(/\.[^.]+$/, '.meta.json');
+      fs.writeFileSync(metaPath, JSON.stringify(metadata, null, 2), 'utf8');
+      console.log(`Saved game metadata -> ${metaPath}`);
+    }
 
     if (commandExists('yt-dlp')) {
       await downloadWithYtDlp(best, outPath, cookieFile);

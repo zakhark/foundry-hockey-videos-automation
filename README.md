@@ -49,6 +49,49 @@ A browser window opens to `blackbearsports.tv`. Sign in normally, then press **E
    ```
    Sign in with your Google account (click **Continue** on the *"Google hasn't verified this app"* screen). Your refresh token is saved to `.auth/youtube-token.json`.
 
+### 4. Set up AI Fallback (optional, for games without an on-screen scoreboard)
+When a video has no digital scoreboard overlay, `src/process.mjs` automatically switches to `src/fallback.mjs`, which combines vision models with arena-horn and whistle/cheer audio analysis.
+
+Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest number runs first; if all models on a higher-priority provider fail or hit quota, it automatically falls through to the next provider):
+
+```json
+{
+  "providers": [
+    {
+      "provider": "google_ai_studio",
+      "apiKey": "YOUR_GOOGLE_AI_STUDIO_KEY",
+      "priority": 1,
+      "models": [
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-4-hydrogen",
+        "gemini-2.5-pro",
+        "gemini-flash-latest"
+      ],
+      "retryModels": [
+        "gemini-2.5-pro",
+        "gemini-4-hydrogen"
+      ]
+    },
+    {
+      "provider": "openrouter",
+      "apiKey": "YOUR_OPENROUTER_KEY",
+      "priority": 2,
+      "models": [
+        "google/gemini-2.5-flash",
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free"
+      ]
+    }
+  ]
+}
+```
+
+- **Supported `provider` values:** `"google_ai_studio"` (aliases: `"gemini"`, `"google"`) and `"openrouter"`.
+- **Recommended `google_ai_studio` order:** `gemini-3.8-flash` (fastest and most consistent on contact sheets) → `gemini-3.7-flash` → `gemini-4-hydrogen` → `gemini-2.5-pro` → `gemini-flash-latest`. Use `retryModels` (`gemini-2.5-pro` → `gemini-4-hydrogen`) for coarse-period count retries.
+- **Recommended `openrouter` order:** `google/gemini-2.5-flash` (paid, low cost) → `google/gemma-4-31b-it:free` → `google/gemma-4-26b-a4b-it:free`.
+- **Optional fields:** Set `"enabled": false` to temporarily disable a provider without deleting it. Top-level array syntax `[{ "provider": ... }]` is also supported, and `GEMINI_MODEL` / `OPENROUTER_MODEL` in `.env` override the model list when set.
+
 ---
 
 ## Part 2: Per-Game Workflow

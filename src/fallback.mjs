@@ -6,6 +6,19 @@ import { runCommand } from './ffmpeg.mjs';
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const FONT_PATH = 'C\\:/Windows/Fonts/segoeui.ttf';
 
+const DEFAULT_GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-4-hydrogen', 'gemini-2.5-pro', 'gemini-flash-latest'];
+const DEFAULT_GEMINI_RETRY_MODELS = ['gemini-2.5-pro', 'gemini-4-hydrogen'];
+const DEFAULT_OPENROUTER_MODELS = ['google/gemini-2.5-flash', 'google/gemma-4-31b-it:free', 'google/gemma-4-26b-a4b-it:free'];
+
+let cachedAiProviders = null;
+
+function normalizeProviderName(name) {
+  const s = String(name || '').trim().toLowerCase();
+  if (s === 'google_ai_studio' || s === 'gemini' || s === 'google') return 'google_ai_studio';
+  if (s === 'openrouter') return 'openrouter';
+  return s;
+}
+
 export function loadDotEnv() {
   for (const envPath of [path.join(ROOT_DIR, '.auth', '.env'), path.join(ROOT_DIR, '.env')]) {
     if (!fs.existsSync(envPath)) continue;
@@ -23,30 +36,51 @@ export function loadDotEnv() {
     }
   }
 
-  for (const jsonPath of [
-    path.join(ROOT_DIR, '.auth', 'gemini.json'),
-    path.join(ROOT_DIR, '.auth', 'openrouter.json'),
-    path.join(ROOT_DIR, '.auth', 'ai.json'),
-  ]) {
-    if (!fs.existsSync(jsonPath)) continue;
-    const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-    const isGeminiFile = path.basename(jsonPath) === 'gemini.json';
-    if (isGeminiFile && !process.env.GEMINI_API_KEY && (data.geminiApiKey || data.apiKey)) {
-      process.env.GEMINI_API_KEY = data.geminiApiKey || data.apiKey;
-    }
-    if (!isGeminiFile && !process.env.OPENROUTER_API_KEY && (data.openrouterApiKey || data.apiKey)) {
-      process.env.OPENROUTER_API_KEY = data.openrouterApiKey || data.apiKey;
-    }
-    if (!process.env.OPENROUTER_MODEL && data.model && !isGeminiFile) {
-      process.env.OPENROUTER_MODEL = data.model;
-    }
-    if (!process.env.GEMINI_MODEL && data.model && isGeminiFile) {
-      process.env.GEMINI_MODEL = data.model;
-    }
-    if (!process.env.GEMINI_API_KEY && data.geminiApiKey) {
-      process.env.GEMINI_API_KEY = data.geminiApiKey;
-    }
+  const aiPath = path.join(ROOT_DIR, '.auth', 'ai.json');
+  const providers = [];
+  if (fs.existsSync(aiPath)) {
+    const raw = JSON.parse(fs.readFileSync(aiPath, 'utf8'));
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw.providers) ? raw.providers : [];
+    list.forEach((entry, idx) => {
+      if (!entry || entry.enabled === false || !entry.apiKey) return;
+      const provider = normalizeProviderName(entry.provider);
+      if (!provider) return;
+      providers.push({
+        provider,
+        apiKey: entry.apiKey,
+        priority: Number.isFinite(Number(entry.priority)) ? Number(entry.priority) : idx + 1,
+        models: Array.isArray(entry.models) && entry.models.length > 0 ? entry.models : null,
+        retryModels: Array.isArray(entry.retryModels) && entry.retryModels.length > 0 ? entry.retryModels : null,
+      });
+    });
   }
+
+  if (process.env.GEMINI_API_KEY && !providers.some((p) => p.provider === 'google_ai_studio')) {
+    providers.push({
+      provider: 'google_ai_studio',
+      apiKey: process.env.GEMINI_API_KEY,
+      priority: providers.length + 1,
+      models: process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : null,
+      retryModels: null,
+    });
+  }
+  if (process.env.OPENROUTER_API_KEY && !providers.some((p) => p.provider === 'openrouter')) {
+    providers.push({
+      provider: 'openrouter',
+      apiKey: process.env.OPENROUTER_API_KEY,
+      priority: providers.length + 1,
+      models: process.env.OPENROUTER_MODEL ? [process.env.OPENROUTER_MODEL] : null,
+      retryModels: null,
+    });
+  }
+
+  providers.sort((a, b) => a.priority - b.priority);
+  cachedAiProviders = providers;
+  return providers;
+}
+
+function getAiProviders() {
+  return cachedAiProviders ?? loadDotEnv();
 }
 
 function parseMmSs(str) {
@@ -76,91 +110,97 @@ function estimateGoalRawTime(item, seg, periodLenSec) {
 }
 
 function hasVisionKey() {
-  return Boolean(process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY);
+  return getAiProviders().length > 0;
 }
 
-async function callVisionModel(prompt, imagePaths, label = 'vision', modelsOverride = null) {
-  if (process.env.GEMINI_API_KEY) {
-    const models = process.env.GEMINI_MODEL
-      ? [process.env.GEMINI_MODEL]
-      : modelsOverride || ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-4-hydrogen', 'gemini-2.5-pro', 'gemini-flash-latest'];
+async function callVisionModel(prompt, imagePaths, label = 'vision', opts = {}) {
+  const providers = getAiProviders();
+  if (providers.length === 0) return null;
 
-    const parts = [
-      { text: prompt },
-      ...imagePaths.map((p) => ({
-        inline_data: { mime_type: 'image/jpeg', data: fs.readFileSync(p).toString('base64') },
-      })),
-    ];
+  const { useRetryModels = false, modelsOverride = null } = typeof opts === 'object' && opts ? opts : {};
+  let lastErr = 'No AI providers configured.';
 
-    let lastErr = '';
-    for (const model of models) {
-      console.log(`Calling Gemini (${model}) for ${label} (${imagePaths.length} image(s))...`);
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts }],
-              generationConfig: { temperature: 0 },
-            }),
+  for (const p of providers) {
+    if (p.provider === 'google_ai_studio') {
+      const models = process.env.GEMINI_MODEL
+        ? [process.env.GEMINI_MODEL]
+        : modelsOverride ||
+          (useRetryModels ? p.retryModels || DEFAULT_GEMINI_RETRY_MODELS : p.models || DEFAULT_GEMINI_MODELS);
+
+      const parts = [
+        { text: prompt },
+        ...imagePaths.map((img) => ({
+          inline_data: { mime_type: 'image/jpeg', data: fs.readFileSync(img).toString('base64') },
+        })),
+      ];
+
+      for (const model of models) {
+        console.log(`Calling Gemini (${model}) for ${label} (${imagePaths.length} image(s))...`);
+        try {
+          const res = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${p.apiKey}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts }],
+                generationConfig: { temperature: 0 },
+              }),
+            }
+          );
+
+          if (res.ok) {
+            const json = await res.json();
+            return json.candidates?.[0]?.content?.parts?.[0]?.text || '';
           }
-        );
-
-        if (res.ok) {
-          const json = await res.json();
-          return json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          lastErr = `Gemini API error ${res.status}: ${await res.text()}`;
+          if (res.status !== 404 && res.status !== 429 && res.status !== 503) break;
+        } catch (err) {
+          lastErr = err.message || String(err);
         }
-        lastErr = `Gemini API error ${res.status}: ${await res.text()}`;
-        if (res.status !== 404 && res.status !== 429 && res.status !== 503) break;
-      } catch (err) {
-        lastErr = err.message || String(err);
       }
+    } else if (p.provider === 'openrouter') {
+      const models = process.env.OPENROUTER_MODEL ? [process.env.OPENROUTER_MODEL] : p.models || DEFAULT_OPENROUTER_MODELS;
+      const content = [
+        { type: 'text', text: prompt },
+        ...imagePaths.map((img) => ({
+          type: 'image_url',
+          image_url: { url: `data:image/jpeg;base64,${fs.readFileSync(img).toString('base64')}` },
+        })),
+      ];
+
+      for (const model of models) {
+        console.log(`Calling OpenRouter (${model}) for ${label} (${imagePaths.length} image(s))...`);
+        try {
+          const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${p.apiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model,
+              messages: [{ role: 'user', content }],
+              temperature: 0,
+            }),
+          });
+
+          if (res.ok) {
+            const json = await res.json();
+            return json.choices?.[0]?.message?.content || '';
+          }
+          lastErr = `OpenRouter API error ${res.status}: ${await res.text()}`;
+          if (res.status !== 404 && res.status !== 429 && res.status !== 503) break;
+        } catch (err) {
+          lastErr = err.message || String(err);
+        }
+      }
+    } else {
+      lastErr = `Unsupported AI provider "${p.provider}" in .auth/ai.json`;
     }
-    throw new Error(lastErr);
   }
 
-  if (process.env.OPENROUTER_API_KEY) {
-    const models = process.env.OPENROUTER_MODEL
-      ? [process.env.OPENROUTER_MODEL]
-      : ['google/gemma-4-31b-it:free', 'google/gemma-4-26b-a4b-it:free', 'nvidia/nemotron-3.5-super-vl:free'];
-
-    const content = [
-      { type: 'text', text: prompt },
-      ...imagePaths.map((p) => ({
-        type: 'image_url',
-        image_url: { url: `data:image/jpeg;base64,${fs.readFileSync(p).toString('base64')}` },
-      })),
-    ];
-
-    let lastErr = '';
-    for (const model of models) {
-      console.log(`Calling OpenRouter (${model}) for ${label} (${imagePaths.length} image(s))...`);
-      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model,
-          messages: [{ role: 'user', content }],
-          temperature: 0.1,
-        }),
-      });
-
-      if (res.ok) {
-        const json = await res.json();
-        return json.choices?.[0]?.message?.content || '';
-      }
-      lastErr = `OpenRouter API error ${res.status}: ${await res.text()}`;
-      if (res.status !== 404 && res.status !== 429) break;
-    }
-    throw new Error(lastErr);
-  }
-
-  return null;
+  throw new Error(lastErr);
 }
 
 async function generateContactSheets(ffmpegBin, inputPath, tempDir, intervalSec = 15) {
@@ -767,7 +807,7 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
       let rawText = await callVisionModel(prompt, sheets, 'coarse period detection');
       let parsed = parseVisionJson(rawText, duration);
       if (!parsed?.periods || parsed.periods.length < expectedPeriods) {
-        rawText = await callVisionModel(prompt, sheets, 'coarse period detection (retry)', ['gemini-2.5-pro', 'gemini-4-hydrogen']);
+        rawText = await callVisionModel(prompt, sheets, 'coarse period detection (retry)', { useRetryModels: true });
         const retryParsed = parseVisionJson(rawText, duration);
         if (retryParsed?.periods?.length > (parsed?.periods?.length || 0)) parsed = retryParsed;
       }

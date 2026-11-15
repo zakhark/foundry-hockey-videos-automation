@@ -10,7 +10,8 @@
     "download": "node src/download.mjs",
     "process": "node src/process.mjs",
     "yt-auth": "node src/upload.mjs --auth",
-    "upload": "node src/upload.mjs"
+    "upload": "node src/upload.mjs",
+    "benchmark": "node src/benchmark.mjs"
   },
   "dependencies": {
     "googleapis": "^144.0.0",

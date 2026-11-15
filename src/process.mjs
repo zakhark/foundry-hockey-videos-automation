@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { PNG } from 'pngjs';
 import { createWorker } from 'tesseract.js';
 import { probeVideo, resolveBinary, runCommand } from './ffmpeg.mjs';
+import { analyzeWithoutScoreboard } from './fallback.mjs';
 
 const SAMPLE_INTERVAL_SEC = 5;
 
@@ -400,6 +401,29 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
     SAMPLE_INTERVAL_SEC,
     info.duration
   );
+
+  if (segments.length === 0) {
+    console.log('\nNo on-screen scoreboard overlay detected -> switching to fallback analyzer.');
+    const fb = await analyzeWithoutScoreboard(
+      ffmpegBin,
+      inputPath,
+      info.duration,
+      args,
+      tempDir,
+      mapRawTimeToEdited,
+      formatTimestamp
+    );
+    return {
+      input: path.resolve(inputPath),
+      date: args.date || '',
+      teams: args.teams || '',
+      transitionSec: args.transitionSec,
+      endBlurSec: args.endBlurSec,
+      duration: info.duration,
+      segments: fb.segments,
+      goals: fb.goals,
+    };
+  }
 
   // Drop trailing segments where the scoreboard team names changed (a different game on the same rink)
   if (segments.length > 1) {

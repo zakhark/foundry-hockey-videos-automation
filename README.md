@@ -88,6 +88,9 @@ Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest 
 ```
 
 - **Supported `provider` values:** `"google_ai_studio"` (aliases: `"gemini"`, `"google"`) and `"openrouter"`.
+- **Setup guides:**
+  - [Google AI Studio setup (create project & API key)](docs/google-ai-studio.md)
+  - [OpenRouter setup (create account & API key)](docs/openrouter.md)
 - **Recommended `google_ai_studio` order:** `gemini-3.8-flash` (fastest and most consistent on contact sheets) → `gemini-3.7-flash` → `gemini-4-hydrogen` → `gemini-2.5-pro` → `gemini-flash-latest`. Use `retryModels` (`gemini-2.5-pro` → `gemini-4-hydrogen`) for coarse-period count retries.
 - **Recommended `openrouter` order:** `google/gemini-2.5-flash` (paid, low cost) → `google/gemma-4-31b-it:free` → `google/gemma-4-26b-a4b-it:free`.
 - **Optional fields:** Set `"enabled": false` to temporarily disable a provider without deleting it. Top-level array syntax `[{ "provider": ... }]` is also supported, and `GEMINI_MODEL` / `OPENROUTER_MODEL` in `.env` override the model list when set.
@@ -140,11 +143,20 @@ npm run process -- downloads/110406.mp4
 | `<id>.chapters.txt` | Ready-to-paste YouTube chapters (shifted `-5s` before each goal) |
 | `<id>.edited.mp4` | Final edited video with intro title, cross-dissolves, and end blur |
 
+#### Scoreboard-less fallback behavior
+If a video has no on-screen scoreboard overlay, `process` displays a notification banner:
+- **AI configured (`.auth/ai.json`):** Runs AI + audio detection (including `10s` safety padding before Period 1 starts), shows the video link and **raw** period/goal timestamps, and asks you to **[P]roceed**, **[O]verride** (edit `.plan.json` or enter inline overrides), or **[C]ancel** before rendering.
+- **No AI configured:** Asks whether to **skip editing and upload the raw video as-is** (`npm run game` handles this automatically).
+
 #### Common `process` flags
 - `--transition <sec>` — cross-dissolve duration between periods (default: `1.0`, use `0` for hard cuts)
 - `--post-game <sec>` — seconds kept after the `00:00` final buzzer for the handshake line (default: `60`)
 - `--end-blur <sec>` — progressive blur-out + audio fade at the end (default: `1.5`, use `0` to disable)
 - `--chapter-lead <sec>` — seconds before each detected goal for YouTube chapter links (default: `5`)
+- `--analyze-only` — generate `.plan.json` and `.chapters.txt` without rendering
+- `--plan <path>` — render from an existing/edited `.plan.json`
+- `--yes`, `-y` — skip interactive fallback timestamp review prompts
+- `--keep-temp` — keep intermediate `.tmp-process-*` files for debugging
 - `--out <path>` — custom output `.mp4` path
 
 ---
@@ -154,11 +166,13 @@ npm run process -- downloads/110406.mp4
 npm run upload -- downloads/110406.edited.mp4
 ```
 - Automatically sets the **Title** from `<id>.plan.json` (`<date> <teams>`), pastes `<id>.chapters.txt` into the **Description**, sets Category to **Sports**, and uploads as **`unlisted`** so you can review before publishing.
+- Before uploading, displays the video link and YouTube timestamps and lets you **[U]pload**, **[O]verride timestamps**, or **[C]ancel**.
 - Optional flags:
   - `--privacy public|private|unlisted`
   - `--title "Custom Title"`
   - `--description "Extra notes above chapters"`
   - `--chapters path/to/chapters.txt`
+  - `--yes`, `-y` — skip the interactive YouTube timestamp confirmation prompt
 
 ---
 

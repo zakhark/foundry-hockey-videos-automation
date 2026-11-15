@@ -109,7 +109,7 @@ function estimateGoalRawTime(item, seg, periodLenSec) {
   return seg.start + frac * (seg.end - seg.start);
 }
 
-function hasVisionKey() {
+export function hasVisionKey() {
   return getAiProviders().length > 0;
 }
 
@@ -819,7 +819,10 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
           return { start: seg.start, end: Math.max(seg.start + 60, chosenEnd) };
         });
         segments = await refinePeriodStartsWithVision(ffmpegBin, inputPath, refined, tempDir);
-        console.log(`\nVision + horn + start-zoom detected ${segments.length} period(s).`);
+        if (segments.length > 0 && segments[0].start > 0) {
+          segments[0].start = Math.max(0, segments[0].start - 10);
+        }
+        console.log(`\nVision + horn + start-zoom detected ${segments.length} period(s) (with 10s pre-P1 padding).`);
       }
     } catch (err) {
       console.warn(`\nVision API fallback failed (${err.message}); using full video as single segment.`);

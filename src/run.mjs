@@ -40,14 +40,15 @@ function parseArgs(argv) {
   return args;
 }
 
-function runStep(label, scriptRelPath, stepArgs) {
+function runStep(label, scriptRelPath, stepArgs, allowedExitCodes = [0]) {
   console.log(`\n=== ${label} ===`);
   const res = spawnSync(process.execPath, [path.join(ROOT_DIR, scriptRelPath), ...stepArgs], {
     stdio: 'inherit',
   });
-  if (res.status !== 0) {
+  if (!allowedExitCodes.includes(res.status)) {
     process.exit(res.status || 1);
   }
+  return res.status;
 }
 
 const args = parseArgs(process.argv.slice(2));
@@ -71,8 +72,12 @@ if (!args.skipDownload) {
   runStep('Step 1/3: Download', 'src/download.mjs', [args.target, '--out', rawVideo, ...args.downloadFlags]);
 }
 
-runStep('Step 2/3: Process & Edit', 'src/process.mjs', [rawVideo, '--out', editedVideo, ...args.processFlags]);
+const processStatus = runStep('Step 2/3: Process & Edit', 'src/process.mjs', [rawVideo, '--out', editedVideo, ...args.processFlags], [0, 2]);
+const uploadTarget = processStatus === 2 ? rawVideo : editedVideo;
+if (processStatus === 2) {
+  console.log('\nSkipping editing; proceeding to upload raw video as-is.');
+}
 
 if (!args.skipUpload) {
-  runStep('Step 3/3: Upload to YouTube', 'src/upload.mjs', [editedVideo, ...args.uploadFlags]);
+  runStep('Step 3/3: Upload to YouTube', 'src/upload.mjs', [uploadTarget, ...args.uploadFlags]);
 }

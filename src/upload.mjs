@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import readline from 'node:readline/promises';
 import { spawn } from 'node:child_process';
 import { google } from 'googleapis';
 
@@ -20,11 +21,13 @@ function parseArgs(argv) {
     description: null,
     chapters: null,
     privacy: 'unlisted',
+    yes: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--auth') args.auth = true;
+    else if (a === '--yes' || a === '-y') args.yes = true;
     else if (a === '--title' && argv[i + 1]) args.title = argv[++i];
     else if (a === '--description' && argv[i + 1]) args.description = argv[++i];
     else if (a === '--chapters' && argv[i + 1]) args.chapters = argv[++i];
@@ -148,17 +151,71 @@ function resolveMetadata(videoPath, args) {
   return {
     absVideo,
     title,
+    chaptersPath,
     description: descParts.join('\n\n'),
   };
+}
+
+async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentDescription) {
+  const fileUri = `file:///${absVideo.replace(/\\/g, '/')}`;
+  console.log('\n=== Review YouTube Upload Timestamps ===');
+  console.log(`Video: ${absVideo}`);
+  console.log(`Link:  ${fileUri}`);
+  if (fs.existsSync(chaptersPath)) {
+    const lines = fs.readFileSync(chaptersPath, 'utf8').trim().split(/\r?\n/);
+    lines.forEach((line, i) => console.log(`  ${i + 1}. ${line}`));
+  } else {
+    console.log('  (No chapters file found)');
+  }
+
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const choice = (
+      await rl.question('\nConfirm YouTube timestamps & upload? [U]pload / [O]verride timestamps / [C]ancel (U/o/c): ')
+    )
+      .trim()
+      .toLowerCase();
+
+    if (choice === 'c' || choice === 'cancel') {
+      throw new Error('Upload cancelled by user.');
+    }
+
+    if (choice === 'o' || choice === 'override') {
+      console.log(`\nEdit ${chaptersPath} directly and type "reload", or enter line overrides (e.g. "2=07:30, 3=15:40"):`);
+      const input = (await rl.question('Overrides ("reload", "line#=MM:SS", or Enter to keep): ')).trim();
+      if (input && input.toLowerCase() !== 'reload' && fs.existsSync(chaptersPath)) {
+        const lines = fs.readFileSync(chaptersPath, 'utf8').trim().split(/\r?\n/);
+        for (const entry of input.split(',')) {
+          const [idxStr, timeStr] = entry.split('=').map((s) => s.trim());
+          const idx = Number(idxStr) - 1;
+          if (Number.isInteger(idx) && idx >= 0 && idx < lines.length && /^\d{1,2}:\d{2}(:\d{2})?$/.test(timeStr || '')) {
+            lines[idx] = lines[idx].replace(/^\S+/, timeStr);
+          }
+        }
+        fs.writeFileSync(chaptersPath, lines.join('\n') + '\n', 'utf8');
+      }
+      const descParts = [];
+      if (args.description) descParts.push(args.description);
+      if (fs.existsSync(chaptersPath)) descParts.push(fs.readFileSync(chaptersPath, 'utf8').trim());
+      return descParts.join('\n\n');
+    }
+    return currentDescription;
+  } finally {
+    rl.close();
+  }
 }
 
 async function uploadVideo(args) {
   const auth = getAuthenticatedClient();
   const youtube = google.youtube({ version: 'v3', auth });
-  const { absVideo, title, description } = resolveMetadata(args.video, args);
+  let { absVideo, title, chaptersPath, description } = resolveMetadata(args.video, args);
 
   if (!fs.existsSync(absVideo)) {
     throw new Error(`Video file not found: ${absVideo}`);
+  }
+
+  if (!args.yes && process.stdin.isTTY) {
+    description = await confirmAndOverrideChapters(absVideo, chaptersPath, args, description);
   }
 
   const fileSize = fs.statSync(absVideo).size;

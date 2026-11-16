@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
 import { PNG } from 'pngjs';
 import { createWorker } from 'tesseract.js';
 import { probeVideo, resolveBinary, runCommand } from './ffmpeg.mjs';
+import { analyzeWithoutScoreboard, hasVisionKey } from './fallback.mjs';
 
 const SAMPLE_INTERVAL_SEC = 5;
+const SKIP_EDIT_EXIT_CODE = 2;
 
 function parseArgs(argv) {
   const args = {
@@ -21,6 +24,7 @@ function parseArgs(argv) {
     postGameSec: 60,
     endBlurSec: 1.5,
     analyzeOnly: false,
+    yes: false,
     planPath: null,
     keepTemp: false,
   };
@@ -39,6 +43,7 @@ function parseArgs(argv) {
     else if (a === '--end-blur' && argv[i + 1]) args.endBlurSec = Math.max(0, Number(argv[++i]) || 0);
     else if (a === '--plan' && argv[i + 1]) args.planPath = argv[++i];
     else if (a === '--analyze-only') args.analyzeOnly = true;
+    else if (a === '--yes' || a === '-y') args.yes = true;
     else if (a === '--keep-temp') args.keepTemp = true;
     else if (!a.startsWith('-') && !args.input) args.input = a;
   }
@@ -401,6 +406,52 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
     info.duration
   );
 
+  if (segments.length === 0) {
+    console.log('\n============================================================');
+    console.log('[NOTIFICATION] No on-screen scoreboard overlay detected!');
+    console.log('============================================================');
+
+    const aiAvailable = hasVisionKey();
+    if (!aiAvailable) {
+      console.warn('No AI fallback credentials configured in .auth/ai.json (or .env).');
+      if (!args.analyzeOnly && !args.yes && process.stdin.isTTY) {
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          const ans = (await rl.question('Skip editing and proceed to upload raw video as-is? (y/N): ')).trim().toLowerCase();
+          if (ans === 'y' || ans === 'yes') {
+            return { skipEdit: true };
+          }
+          throw new Error('Aborted by user (no scoreboard and no AI fallback configured).');
+        } finally {
+          rl.close();
+        }
+      }
+    } else {
+      console.log('AI fallback is available -> running AI + audio timestamp detection...');
+    }
+
+    const fb = await analyzeWithoutScoreboard(
+      ffmpegBin,
+      inputPath,
+      info.duration,
+      args,
+      tempDir,
+      mapRawTimeToEdited,
+      formatTimestamp
+    );
+    return {
+      input: path.resolve(inputPath),
+      date: args.date || '',
+      teams: args.teams || '',
+      transitionSec: args.transitionSec,
+      endBlurSec: args.endBlurSec,
+      duration: info.duration,
+      usedFallback: true,
+      segments: fb.segments,
+      goals: fb.goals,
+    };
+  }
+
   // Drop trailing segments where the scoreboard team names changed (a different game on the same rink)
   if (segments.length > 1) {
     const getSegMidBits = (seg) => {
@@ -705,6 +756,99 @@ async function renderEditedVideo(ffmpegBin, plan, outPath) {
   );
 }
 
+function parseTimestampInput(str) {
+  if (!str) return null;
+  const trimmed = String(str).trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  const parts = trimmed.split(':').map(Number);
+  if (parts.some(Number.isNaN)) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+async function reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, chapterLeadSec) {
+  const fileUri = `file:///${plan.input.replace(/\\/g, '/')}`;
+  console.log('\n=== Review Fallback Timestamps (Raw Video Time) ===');
+  console.log(`Video: ${plan.input}`);
+  console.log(`Link:  ${fileUri}`);
+  plan.segments.forEach((s, i) => {
+    console.log(`  Period ${i + 1}: ${formatTimestamp(s.start)} -> ${formatTimestamp(s.end)}`);
+  });
+  if (plan.goals?.length) {
+    console.log('Goals (raw video time):');
+    plan.goals.forEach((g, i) => {
+      const scorer = g.scorer ? ` - ${g.scorer}` : '';
+      console.log(`  ${i + 1}. ${g.team} (${g.score})${scorer}: ${formatTimestamp(g.rawTime)}`);
+    });
+  }
+
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const choice = (
+      await rl.question('\nProceed to edit video? [P]roceed / [O]verride timestamps / [C]ancel (P/o/c): ')
+    )
+      .trim()
+      .toLowerCase();
+
+    if (choice === 'c' || choice === 'cancel') {
+      throw new Error('Cancelled by user during timestamp review.');
+    }
+
+    if (choice === 'o' || choice === 'override') {
+      console.log(`\nYou can edit ${planFile} directly and type "reload", or enter overrides below:`);
+      const segInput = (
+        await rl.question('Period ranges (e.g. "04:05-24:06, 25:39-46:10, 49:40-1:13:05"), "reload", or Enter to keep: ')
+      ).trim();
+
+      let reloaded = false;
+      if (segInput.toLowerCase() === 'reload') {
+        const updated = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+        plan.segments = updated.segments || plan.segments;
+        plan.goals = updated.goals || plan.goals;
+        reloaded = true;
+      } else if (segInput) {
+        const parsedSegs = segInput
+          .split(',')
+          .map((part) => part.trim().split('-').map((t) => parseTimestampInput(t)))
+          .filter((pair) => pair.length === 2 && pair[0] !== null && pair[1] !== null && pair[1] > pair[0]);
+        if (parsedSegs.length > 0) {
+          plan.segments = parsedSegs.map(([start, end]) => ({ start, end }));
+        } else {
+          console.warn('Could not parse period ranges; keeping existing periods.');
+        }
+      }
+
+      if (!reloaded && plan.goals?.length) {
+        const goalInput = (
+          await rl.question('Goal raw overrides (e.g. "1=11:55, 8=44:46"), or Enter to keep: ')
+        ).trim();
+        if (goalInput) {
+          for (const entry of goalInput.split(',')) {
+            const [idxStr, timeStr] = entry.split('=').map((s) => s.trim());
+            const gIdx = Number(idxStr) - 1;
+            const rawSec = parseTimestampInput(timeStr);
+            if (Number.isInteger(gIdx) && gIdx >= 0 && gIdx < plan.goals.length && rawSec !== null) {
+              plan.goals[gIdx].rawTime = rawSec;
+              plan.goals[gIdx].detectionMethod = 'manual-override';
+            }
+          }
+        }
+      }
+
+      for (const g of plan.goals || []) {
+        g.editedTime = mapRawTimeToEdited(g.rawTime, plan.segments, plan.transitionSec);
+        g.editedTimestamp = formatTimestamp(g.editedTime);
+      }
+      fs.writeFileSync(planFile, JSON.stringify(plan, null, 2), 'utf8');
+      writeChapters(plan, chaptersFile, chapterLeadSec);
+      console.log(`\nUpdated timestamps saved -> ${planFile}`);
+    }
+  } finally {
+    rl.close();
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.input && !args.planPath) {
@@ -751,17 +895,31 @@ async function main() {
       console.log(`Loaded existing plan from ${planFile}`);
     } else {
       plan = await analyzeVideo(ffmpegBin, ffprobeBin, args.input, args, tempDir);
+      if (plan?.skipEdit) {
+        process.exitCode = SKIP_EDIT_EXIT_CODE;
+        return;
+      }
       fs.writeFileSync(planFile, JSON.stringify(plan, null, 2), 'utf8');
       console.log(`\nSaved analysis plan -> ${planFile}`);
     }
 
     const chapters = writeChapters(plan, chaptersFile, args.chapterLeadSec);
     console.log(`Saved YouTube chapters -> ${chaptersFile}\n`);
-    console.log('--- YouTube Timestamps ---');
-    console.log(chapters.trimEnd());
-    console.log('--------------------------');
 
-    if (args.analyzeOnly) return;
+    if (args.analyzeOnly) {
+      console.log('--- YouTube Timestamps ---');
+      console.log(chapters.trimEnd());
+      console.log('--------------------------');
+      return;
+    }
+
+    if (plan.usedFallback && !args.yes && process.stdin.isTTY) {
+      await reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, args.chapterLeadSec);
+    } else {
+      console.log('--- YouTube Timestamps ---');
+      console.log(chapters.trimEnd());
+      console.log('--------------------------');
+    }
 
     await renderEditedVideo(ffmpegBin, plan, outPath);
     console.log(`\nDone! Edited video saved to: ${outPath}`);

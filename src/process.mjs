@@ -6,6 +6,7 @@ import { PNG } from 'pngjs';
 import { createWorker } from 'tesseract.js';
 import { probeVideo, resolveBinary, runCommand } from './ffmpeg.mjs';
 import { analyzeWithoutScoreboard, hasVisionKey } from './fallback.mjs';
+import { openReviewUI } from './review-ui.mjs';
 
 const SAMPLE_INTERVAL_SEC = 5;
 const SKIP_EDIT_EXIT_CODE = 2;
@@ -25,6 +26,8 @@ function parseArgs(argv) {
     endBlurSec: 1.5,
     analyzeOnly: false,
     yes: false,
+    review: false,
+    useUi: true,
     planPath: null,
     keepTemp: false,
   };
@@ -44,6 +47,8 @@ function parseArgs(argv) {
     else if (a === '--plan' && argv[i + 1]) args.planPath = argv[++i];
     else if (a === '--analyze-only') args.analyzeOnly = true;
     else if (a === '--yes' || a === '-y') args.yes = true;
+    else if (a === '--review') args.review = true;
+    else if (a === '--no-ui') args.useUi = false;
     else if (a === '--keep-temp') args.keepTemp = true;
     else if (!a.startsWith('-') && !args.input) args.input = a;
   }
@@ -767,7 +772,42 @@ function parseTimestampInput(str) {
   return null;
 }
 
-async function reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, chapterLeadSec) {
+async function reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, chapterLeadSec, useUi = true) {
+  if (useUi) {
+    const res = await openReviewUI({
+      mode: 'process',
+      videoPath: plan.input,
+      headerTitle: `${plan.date || ''} ${plan.teams || ''}`.trim() || path.basename(plan.input),
+      duration: plan.duration,
+      segments: plan.segments,
+      goals: plan.goals || [],
+    });
+    if (res.action !== 'confirm') {
+      throw new Error('Cancelled by user during timestamp review.');
+    }
+    if (Array.isArray(res.segments) && res.segments.length > 0) {
+      plan.segments = res.segments
+        .map((s) => ({ start: Number(s.start), end: Number(s.end) }))
+        .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start);
+    }
+    if (Array.isArray(res.goals) && plan.goals?.length) {
+      res.goals.forEach((g, i) => {
+        if (plan.goals[i] && Number.isFinite(Number(g.rawTime))) {
+          plan.goals[i].rawTime = Number(g.rawTime);
+          if (g.detectionMethod) plan.goals[i].detectionMethod = g.detectionMethod;
+        }
+      });
+    }
+    for (const g of plan.goals || []) {
+      g.editedTime = mapRawTimeToEdited(g.rawTime, plan.segments, plan.transitionSec);
+      g.editedTimestamp = formatTimestamp(g.editedTime);
+    }
+    fs.writeFileSync(planFile, JSON.stringify(plan, null, 2), 'utf8');
+    writeChapters(plan, chaptersFile, chapterLeadSec);
+    console.log(`Confirmed timestamps saved -> ${planFile}`);
+    return;
+  }
+
   const fileUri = `file:///${plan.input.replace(/\\/g, '/')}`;
   console.log('\n=== Review Fallback Timestamps (Raw Video Time) ===');
   console.log(`Video: ${plan.input}`);
@@ -785,8 +825,11 @@ async function reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, chapt
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
+    console.log(
+      '\nNote: Period times are used to crop out warmups and intermissions and are baked into the edited video (changing them later requires re-processing).'
+    );
     const choice = (
-      await rl.question('\nProceed to edit video? [P]roceed / [O]verride timestamps / [C]ancel (P/o/c): ')
+      await rl.question('Proceed to edit video? [P]roceed / [O]verride timestamps / [C]ancel (P/o/c): ')
     )
       .trim()
       .toLowerCase();
@@ -913,8 +956,8 @@ async function main() {
       return;
     }
 
-    if (plan.usedFallback && !args.yes && process.stdin.isTTY) {
-      await reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, args.chapterLeadSec);
+    if ((plan.usedFallback || args.review) && !args.yes && process.stdin.isTTY) {
+      await reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, args.chapterLeadSec, args.useUi);
     } else {
       console.log('--- YouTube Timestamps ---');
       console.log(chapters.trimEnd());

@@ -1,0 +1,374 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+
+export function openBrowser(url) {
+  if (process.platform === 'win32') {
+    const safeUrl = url.replace(/'/g, "''");
+    spawn('powershell.exe', ['-NoProfile', '-Command', `Start-Process '${safeUrl}'`], {
+      detached: true,
+      stdio: 'ignore',
+    }).unref();
+  } else if (process.platform === 'darwin') {
+    spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+  } else {
+    spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+  }
+}
+
+function streamVideoWithRanges(req, res, videoPath) {
+  let stat;
+  try {
+    stat = fs.statSync(videoPath);
+  } catch {
+    res.writeHead(404);
+    res.end('Video not found');
+    return;
+  }
+
+  const total = stat.size;
+  const range = req.headers.range;
+  if (!range) {
+    res.writeHead(200, {
+      'Content-Length': total,
+      'Content-Type': 'video/mp4',
+      'Accept-Ranges': 'bytes',
+    });
+    const stream = fs.createReadStream(videoPath);
+    stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+    return;
+  }
+
+  const match = range.match(/bytes=(\d+)-(\d*)/);
+  if (!match) {
+    res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+    res.end();
+    return;
+  }
+
+  const start = Number(match[1]);
+  const end = match[2] ? Math.min(total - 1, Number(match[2])) : Math.min(total - 1, start + 4 * 1024 * 1024 - 1);
+  if (start >= total || end < start) {
+    res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+    res.end();
+    return;
+  }
+
+  res.writeHead(206, {
+    'Content-Range': `bytes ${start}-${end}/${total}`,
+    'Accept-Ranges': 'bytes',
+    'Content-Length': end - start + 1,
+    'Content-Type': 'video/mp4',
+  });
+  const stream = fs.createReadStream(videoPath, { start, end });
+  stream.on('error', () => res.destroy());
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
+
+function buildHtml(state) {
+  const safeJson = JSON.stringify(state).replace(/</g, '\\u003c');
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${state.mode === 'process' ? 'Review Video Cuts & Goals' : 'Review YouTube Upload'}</title>
+<style>
+  :root { color-scheme: dark; --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8; --green: #22c55e; --amber: #f59e0b; --red: #ef4444; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  .wrap { max-width: 1640px; margin: 0 auto; padding: 14px 20px 36px; }
+  h1 { margin: 0 0 6px; font-size: 20px; }
+  .note { background: #172554; border: 1px solid #1d4ed8; color: #dbeafe; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: 1.65fr 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 1024px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  video { width: 100%; border-radius: 8px; background: #000; display: block; max-height: 76vh; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  .time-readout { font-family: ui-monospace, Consolas, monospace; font-size: 16px; font-weight: 700; color: var(--accent); margin-right: auto; }
+  .timeline { position: relative; height: 22px; background: #0b1220; border: 1px solid var(--border); border-radius: 6px; margin-top: 10px; cursor: pointer; overflow: hidden; }
+  .tl-seg { position: absolute; top: 0; bottom: 0; background: rgba(34, 197, 94, 0.35); border-left: 2px solid var(--green); border-right: 2px solid var(--green); }
+  .tl-goal { position: absolute; top: 2px; bottom: 2px; width: 4px; margin-left: -2px; background: var(--amber); border-radius: 2px; }
+  .tl-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; pointer-events: none; }
+  button { background: #334155; color: var(--text); border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; font-weight: 600; }
+  button:hover { background: #475569; }
+  button.primary { background: var(--green); border-color: #16a34a; color: #052e16; padding: 9px 16px; font-size: 14px; }
+  button.primary:hover { background: #4ade80; }
+  button.danger { background: #7f1d1d; border-color: #991b1b; color: #fecaca; }
+  button.set-btn { background: #0369a1; border-color: #0284c7; }
+  button.set-btn:hover { background: #0284c7; }
+  .section-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
+  .row { display: grid; gap: 6px; align-items: center; padding: 6px 0; border-bottom: 1px solid #293548; font-size: 13px; }
+  .row:last-child { border-bottom: none; }
+  .row-period { grid-template-columns: 60px 72px auto 72px auto auto; }
+  .row-goal { grid-template-columns: 1fr 76px auto auto; }
+  .row-chap { grid-template-columns: 74px 1fr auto auto auto; }
+  .btn-group { display: inline-flex; gap: 4px; align-items: center; }
+  input, select, textarea { background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 13px; font-family: inherit; }
+  input.ts { font-family: ui-monospace, Consolas, monospace; width: 100%; text-align: center; }
+  .field { margin-bottom: 10px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .field input, .field select, .field textarea { width: 100%; }
+  .footer { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .done-overlay { position: fixed; inset: 0; background: rgba(15,23,42,0.92); display: none; place-items: center; font-size: 18px; text-align: center; z-index: 50; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>${state.mode === 'process' ? 'Review Raw Video Timestamps' : 'Review YouTube Upload'} — <span id="titleLabel"></span></h1>
+  <div class="note" id="bannerNote"></div>
+  <div class="grid">
+    <div class="card">
+      <video id="vid" controls preload="metadata" src="/video"></video>
+      <div class="timeline" id="timeline" title="Click anywhere to seek"></div>
+      <div class="controls">
+        <span class="time-readout" id="curTime">00:00</span>
+        <button type="button" onclick="nudge(-10)">-10s</button>
+        <button type="button" onclick="nudge(-5)">-5s</button>
+        <button type="button" onclick="nudge(-1)">-1s</button>
+        <button type="button" onclick="nudge(1)">+1s</button>
+        <button type="button" onclick="nudge(5)">+5s</button>
+        <button type="button" onclick="nudge(10)">+10s</button>
+        <select id="speedSel" onchange="vid.playbackRate = Number(this.value)" title="Playback speed">
+          <option value="1">1x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2x</option>
+          <option value="3">3x</option>
+        </select>
+      </div>
+      <div class="hint">Shortcuts: <b>Space</b> play/pause, <b>Left/Right</b> -/+5s, <b>Shift+Left/Right</b> -/+1s. File: <code id="filePath"></code></div>
+    </div>
+    <div class="card" id="editorCard"></div>
+  </div>
+</div>
+<div class="done-overlay" id="doneOverlay"><div id="doneMsg"></div></div>
+
+<script>
+const STATE = ${safeJson};
+const vid = document.getElementById('vid');
+const curTimeEl = document.getElementById('curTime');
+const timelineEl = document.getElementById('timeline');
+const editorCard = document.getElementById('editorCard');
+
+document.getElementById('titleLabel').textContent = STATE.headerTitle || '';
+document.getElementById('filePath').textContent = STATE.videoPath || '';
+document.getElementById('bannerNote').textContent = STATE.mode === 'process'
+  ? 'Period times crop out warmups and intermissions and are baked into the edited video (changing them later requires re-processing). Scrub to any moment and click "Set" to update.'
+  : 'These chapters go into the YouTube video description and can also be edited later in YouTube Studio (Video details).';
+
+function fmt(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  return h > 0 ? h + ':' + p(m) + ':' + p(r) : p(m) + ':' + p(r);
+}
+
+function parseTs(str) {
+  const s = String(str || '').trim();
+  if (/^\\d+(\\.\\d+)?$/.test(s)) return Number(s);
+  const parts = s.split(':').map(Number);
+  if (parts.some(Number.isNaN)) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+function seek(sec) {
+  vid.currentTime = Math.max(0, Math.min(vid.duration || 1e9, Number(sec) || 0));
+}
+
+function nudge(delta) {
+  seek(vid.currentTime + delta);
+}
+
+function renderTimeline() {
+  const dur = vid.duration || STATE.duration || 1;
+  timelineEl.innerHTML = '';
+  if (STATE.mode === 'process') {
+    for (const seg of STATE.segments) {
+      const div = document.createElement('div');
+      div.className = 'tl-seg';
+      div.style.left = (seg.start / dur * 100) + '%';
+      div.style.width = (Math.max(0, seg.end - seg.start) / dur * 100) + '%';
+      timelineEl.appendChild(div);
+    }
+    for (const g of STATE.goals) {
+      const pin = document.createElement('div');
+      pin.className = 'tl-goal';
+      pin.style.left = (g.rawTime / dur * 100) + '%';
+      timelineEl.appendChild(pin);
+    }
+  } else {
+    for (const ch of STATE.chapters) {
+      const sec = parseTs(ch.time);
+      if (sec === null) continue;
+      const pin = document.createElement('div');
+      pin.className = 'tl-goal';
+      pin.style.left = (sec / dur * 100) + '%';
+      timelineEl.appendChild(pin);
+    }
+  }
+  const ph = document.createElement('div');
+  ph.className = 'tl-playhead';
+  ph.id = 'playhead';
+  ph.style.left = (vid.currentTime / dur * 100) + '%';
+  timelineEl.appendChild(ph);
+}
+
+timelineEl.addEventListener('click', (e) => {
+  const rect = timelineEl.getBoundingClientRect();
+  const dur = vid.duration || STATE.duration || 1;
+  seek(((e.clientX - rect.left) / rect.width) * dur);
+});
+
+vid.addEventListener('timeupdate', () => {
+  curTimeEl.textContent = fmt(vid.currentTime);
+  const ph = document.getElementById('playhead');
+  const dur = vid.duration || STATE.duration || 1;
+  if (ph) ph.style.left = (vid.currentTime / dur * 100) + '%';
+});
+vid.addEventListener('loadedmetadata', renderTimeline);
+
+document.addEventListener('keydown', (e) => {
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+  if (e.code === 'Space') { e.preventDefault(); vid.paused ? vid.play() : vid.pause(); }
+  else if (e.code === 'ArrowLeft') { e.preventDefault(); nudge(e.shiftKey ? -1 : -5); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); nudge(e.shiftKey ? 1 : 5); }
+});
+
+function renderEditor() {
+  if (STATE.mode === 'process') {
+    let html = '<div class="section-title"><span>Periods (Raw Video Time)</span><button type="button" onclick="addPeriod()">+ Add Period</button></div>';
+    STATE.segments.forEach((s, i) => {
+      html += '<div class="row row-period">' +
+        '<strong>Period ' + (i + 1) + '</strong>' +
+        '<input class="ts" id="seg_start_' + i + '" value="' + fmt(s.start) + '" oninput="applySeg(' + i + ',\\'start\\')" />' +
+        '<span class="btn-group"><button type="button" onclick="goInput(\\'seg_start_' + i + '\\')">Go</button><button type="button" class="set-btn" onclick="fillCurrent(\\'seg_start_' + i + '\\', ()=>applySeg(' + i + ',\\'start\\'))">Current Time</button></span>' +
+        '<input class="ts" id="seg_end_' + i + '" value="' + fmt(s.end) + '" oninput="applySeg(' + i + ',\\'end\\')" />' +
+        '<span class="btn-group"><button type="button" onclick="goInput(\\'seg_end_' + i + '\\')">Go</button><button type="button" class="set-btn" onclick="fillCurrent(\\'seg_end_' + i + '\\', ()=>applySeg(' + i + ',\\'end\\'))">Current Time</button></span>' +
+        '<button type="button" class="danger" onclick="removePeriod(' + i + ')" title="Remove">×</button>' +
+      '</div>';
+    });
+
+    if (STATE.goals.length > 0) {
+      html += '<div class="section-title" style="margin-top:14px"><span>Goals (Raw Video Time)</span></div>';
+      STATE.goals.forEach((g, i) => {
+        const label = (i + 1) + '. ' + g.team + ' (' + g.score + ')' + (g.scorer ? ' - ' + g.scorer : '');
+        html += '<div class="row row-goal">' +
+          '<span>' + label + '</span>' +
+          '<input class="ts" id="goal_' + i + '" value="' + fmt(g.rawTime) + '" oninput="applyGoal(' + i + ', true)" />' +
+          '<button type="button" onclick="goInput(\\'goal_' + i + '\\', -3)">Go</button>' +
+          '<button type="button" class="set-btn" onclick="fillCurrent(\\'goal_' + i + '\\', ()=>applyGoal(' + i + ', true))">Current Time</button>' +
+        '</div>';
+      });
+    }
+
+    html += '<div class="footer">' +
+      '<button type="button" class="danger" onclick="submitAction(\\'cancel\\')">Cancel</button>' +
+      '<button type="button" class="primary" onclick="submitAction(\\'confirm\\')">Confirm &amp; Render Video</button>' +
+    '</div>';
+    editorCard.innerHTML = html;
+  } else {
+    let html = '<div class="field"><label>YouTube Title</label><input id="ytTitle" value="' + escapeAttr(STATE.title) + '" oninput="STATE.title=this.value" /></div>' +
+      '<div class="field"><label>Privacy</label><select id="ytPrivacy" onchange="STATE.privacy=this.value">' +
+      ['unlisted', 'private', 'public'].map((p) => '<option value="' + p + '"' + (STATE.privacy === p ? ' selected' : '') + '>' + p + '</option>').join('') +
+      '</select></div>' +
+      '<div class="field"><label>Extra Description (above chapters)</label><textarea rows="2" oninput="STATE.extraDescription=this.value">' + escapeHtml(STATE.extraDescription || '') + '</textarea></div>' +
+      '<div class="section-title"><span>YouTube Chapters</span><button type="button" onclick="addChapter()">+ Add</button></div>';
+
+    STATE.chapters.forEach((ch, i) => {
+      html += '<div class="row row-chap">' +
+        '<input class="ts" id="chap_' + i + '" value="' + escapeAttr(ch.time) + '" oninput="applyChap(' + i + ')" />' +
+        '<input value="' + escapeAttr(ch.label) + '" oninput="STATE.chapters[' + i + '].label=this.value" />' +
+        '<button type="button" onclick="goInput(\\'chap_' + i + '\\')">Go</button>' +
+        '<button type="button" class="set-btn" onclick="fillCurrent(\\'chap_' + i + '\\', ()=>applyChap(' + i + '))">Current Time</button>' +
+        '<button type="button" class="danger" onclick="STATE.chapters.splice(' + i + ',1);renderEditor()">×</button>' +
+      '</div>';
+    });
+
+    html += '<div class="footer">' +
+      '<button type="button" class="danger" onclick="submitAction(\\'cancel\\')">Cancel</button>' +
+      '<button type="button" class="primary" onclick="submitAction(\\'confirm\\')">Confirm &amp; Upload to YouTube</button>' +
+    '</div>';
+    editorCard.innerHTML = html;
+  }
+  renderTimeline();
+}
+
+function escapeAttr(s) { return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+function escapeHtml(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+function goInput(id, offset = 0) { const el = document.getElementById(id); const n = parseTs(el && el.value); if (n !== null) seek(Math.max(0, n + offset)); }
+function fillCurrent(id, cb) { const el = document.getElementById(id); if (el) { el.value = fmt(vid.currentTime); if (cb) cb(); } }
+function applySeg(i, key) { const el = document.getElementById('seg_' + key + '_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.segments[i][key] = n; renderTimeline(); } }
+function applyGoal(i, manual) { const el = document.getElementById('goal_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.goals[i].rawTime = n; if (manual) STATE.goals[i].detectionMethod = 'manual-ui'; renderTimeline(); } }
+function applyChap(i) { const el = document.getElementById('chap_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.chapters[i].time = fmt(n); renderTimeline(); } }
+function addPeriod() { const last = STATE.segments[STATE.segments.length - 1]; const s = last ? Math.min((vid.duration || 5000) - 60, last.end + 60) : 0; STATE.segments.push({ start: Math.round(s), end: Math.round(s + 1200) }); renderEditor(); }
+function removePeriod(i) { if (STATE.segments.length > 1) { STATE.segments.splice(i, 1); renderEditor(); } }
+function addChapter() { STATE.chapters.push({ time: fmt(vid.currentTime), label: 'Goal' }); renderEditor(); }
+
+async function submitAction(action) {
+  vid.pause();
+  const payload = { action, ...STATE };
+  await fetch('/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const ov = document.getElementById('doneOverlay');
+  document.getElementById('doneMsg').innerHTML = action === 'confirm'
+    ? 'Confirmed! Returning to terminal — you can close this tab.'
+    : 'Cancelled. Returning to terminal — you can close this tab.';
+  ov.style.display = 'grid';
+}
+
+renderEditor();
+</script>
+</body>
+</html>`;
+}
+
+export async function openReviewUI(state) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url, 'http://127.0.0.1');
+      if (req.method === 'GET' && reqUrl.pathname === '/') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(buildHtml(state));
+        return;
+      }
+      if (req.method === 'GET' && reqUrl.pathname === '/video') {
+        streamVideoWithRanges(req, res, state.videoPath);
+        return;
+      }
+      if (req.method === 'POST' && reqUrl.pathname === '/confirm') {
+        let body = '';
+        req.on('data', (chunk) => {
+          body += chunk;
+        });
+        req.on('end', () => {
+          try {
+            const parsed = JSON.parse(body || '{}');
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end('{"ok":true}');
+            server.close(() => resolve(parsed));
+          } catch (err) {
+            res.writeHead(400);
+            res.end(err.message);
+          }
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      const url = `http://127.0.0.1:${port}/`;
+      console.log(`\nOpened review UI in browser: ${url}`);
+      console.log('Waiting for confirmation in browser (or press Ctrl+C to cancel)...');
+      openBrowser(url);
+    });
+  });
+}

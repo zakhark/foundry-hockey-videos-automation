@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { spawn } from 'node:child_process';
 import { google } from 'googleapis';
+import { openBrowser, openReviewUI } from './review-ui.mjs';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const AUTH_DIR = path.join(ROOT_DIR, '.auth');
@@ -22,12 +22,14 @@ function parseArgs(argv) {
     chapters: null,
     privacy: 'unlisted',
     yes: false,
+    useUi: true,
   };
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--auth') args.auth = true;
     else if (a === '--yes' || a === '-y') args.yes = true;
+    else if (a === '--no-ui') args.useUi = false;
     else if (a === '--title' && argv[i + 1]) args.title = argv[++i];
     else if (a === '--description' && argv[i + 1]) args.description = argv[++i];
     else if (a === '--chapters' && argv[i + 1]) args.chapters = argv[++i];
@@ -51,20 +53,6 @@ function loadOAuthClient() {
     throw new Error(`Invalid OAuth client JSON in ${CLIENT_SECRET_PATH}`);
   }
   return new google.auth.OAuth2(creds.client_id, creds.client_secret, REDIRECT_URI);
-}
-
-function openBrowser(url) {
-  if (process.platform === 'win32') {
-    const safeUrl = url.replace(/'/g, "''");
-    spawn('powershell.exe', ['-NoProfile', '-Command', `Start-Process '${safeUrl}'`], {
-      detached: true,
-      stdio: 'ignore',
-    }).unref();
-  } else if (process.platform === 'darwin') {
-    spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
-  } else {
-    spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
-  }
 }
 
 async function runAuth() {
@@ -156,7 +144,53 @@ function resolveMetadata(videoPath, args) {
   };
 }
 
-async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentDescription) {
+async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentMeta) {
+  if (args.useUi) {
+    const chapters = fs.existsSync(chaptersPath)
+      ? fs
+          .readFileSync(chaptersPath, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => {
+            const idx = line.indexOf(' ');
+            return idx === -1 ? { time: '00:00', label: line } : { time: line.slice(0, idx), label: line.slice(idx + 1) };
+          })
+      : [];
+
+    const res = await openReviewUI({
+      mode: 'upload',
+      videoPath: absVideo,
+      headerTitle: currentMeta.title,
+      title: currentMeta.title,
+      privacy: args.privacy,
+      extraDescription: args.description || '',
+      chapters,
+    });
+
+    if (res.action !== 'confirm') {
+      throw new Error('Upload cancelled by user.');
+    }
+
+    const updatedTitle = (res.title || currentMeta.title).trim();
+    const updatedPrivacy = res.privacy || args.privacy;
+    const chapterLines = (res.chapters || [])
+      .map((c) => `${String(c.time || '00:00').trim()} ${String(c.label || '').trim()}`.trim())
+      .filter(Boolean);
+    if (chapterLines.length > 0) {
+      fs.writeFileSync(chaptersPath, chapterLines.join('\n') + '\n', 'utf8');
+    }
+    const descParts = [];
+    if (res.extraDescription && res.extraDescription.trim()) descParts.push(res.extraDescription.trim());
+    if (chapterLines.length > 0) descParts.push(chapterLines.join('\n'));
+
+    return {
+      title: updatedTitle,
+      privacy: updatedPrivacy,
+      description: descParts.join('\n\n'),
+    };
+  }
+
   const fileUri = `file:///${absVideo.replace(/\\/g, '/')}`;
   console.log('\n=== Review YouTube Upload Timestamps ===');
   console.log(`Video: ${absVideo}`);
@@ -170,8 +204,11 @@ async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentD
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
+    console.log(
+      '\nNote: These chapters go into the YouTube video description and can also be edited later in YouTube Studio (Video details).'
+    );
     const choice = (
-      await rl.question('\nConfirm YouTube timestamps & upload? [U]pload / [O]verride timestamps / [C]ancel (U/o/c): ')
+      await rl.question('Confirm YouTube timestamps & upload? [U]pload / [O]verride timestamps / [C]ancel (U/o/c): ')
     )
       .trim()
       .toLowerCase();
@@ -197,9 +234,17 @@ async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentD
       const descParts = [];
       if (args.description) descParts.push(args.description);
       if (fs.existsSync(chaptersPath)) descParts.push(fs.readFileSync(chaptersPath, 'utf8').trim());
-      return descParts.join('\n\n');
+      return {
+        title: currentMeta.title,
+        privacy: args.privacy,
+        description: descParts.join('\n\n'),
+      };
     }
-    return currentDescription;
+    return {
+      title: currentMeta.title,
+      privacy: args.privacy,
+      description: currentMeta.description,
+    };
   } finally {
     rl.close();
   }
@@ -215,7 +260,10 @@ async function uploadVideo(args) {
   }
 
   if (!args.yes && process.stdin.isTTY) {
-    description = await confirmAndOverrideChapters(absVideo, chaptersPath, args, description);
+    const confirmed = await confirmAndOverrideChapters(absVideo, chaptersPath, args, { title, description });
+    title = confirmed.title;
+    args.privacy = confirmed.privacy;
+    description = confirmed.description;
   }
 
   const fileSize = fs.statSync(absVideo).size;

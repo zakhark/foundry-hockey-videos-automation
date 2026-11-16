@@ -177,8 +177,8 @@ async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentM
     const chapterLines = (res.chapters || [])
       .map((c) => `${String(c.time || '00:00').trim()} ${String(c.label || '').trim()}`.trim())
       .filter(Boolean);
-    if (chapterLines.length > 0) {
-      fs.writeFileSync(chaptersPath, chapterLines.join('\n') + '\n', 'utf8');
+    if (chapterLines.length > 0 || fs.existsSync(chaptersPath)) {
+      fs.writeFileSync(chaptersPath, chapterLines.length > 0 ? chapterLines.join('\n') + '\n' : '', 'utf8');
     }
     const descParts = [];
     if (res.extraDescription && res.extraDescription.trim()) descParts.push(res.extraDescription.trim());

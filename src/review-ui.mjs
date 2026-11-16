@@ -1,6 +1,31 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+
+const MAX_CONFIRM_BODY_BYTES = 1024 * 1024;
+
+export function validateProcessSegments(segments, duration, transitionSec = 1) {
+  if (!Array.isArray(segments) || segments.length === 0) {
+    return 'At least one period is required.';
+  }
+  const maxDur = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) + 1 : Infinity;
+  const minSegLen = segments.length > 1 && Number(transitionSec) > 0 ? Number(transitionSec) : 0;
+  for (let i = 0; i < segments.length; i++) {
+    const s = Number(segments[i]?.start);
+    const e = Number(segments[i]?.end);
+    if (!Number.isFinite(s) || !Number.isFinite(e)) return `Period ${i + 1} has an invalid timestamp.`;
+    if (s < 0 || e > maxDur) return `Period ${i + 1} must be within video bounds (0 to ${Math.floor(maxDur)}s).`;
+    if (e <= s) return `Period ${i + 1} end must be after its start.`;
+    if (minSegLen > 0 && e - s <= minSegLen) {
+      return `Period ${i + 1} must be longer than the ${minSegLen}s crossfade transition.`;
+    }
+    if (i > 0 && s < Number(segments[i - 1].end)) {
+      return `Period ${i + 1} overlaps or is out of order with Period ${i}.`;
+    }
+  }
+  return null;
+}
 
 export function openBrowser(url) {
   if (process.platform === 'win32') {
@@ -113,6 +138,7 @@ function buildHtml(state) {
   .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
   .field input, .field select, .field textarea { width: 100%; }
   .footer { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
+  .err-banner { background: #7f1d1d; border: 1px solid #ef4444; color: #fecaca; padding: 8px 12px; border-radius: 6px; font-size: 13px; margin-top: 10px; display: none; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
   .done-overlay { position: fixed; inset: 0; background: rgba(15,23,42,0.92); display: none; place-items: center; font-size: 18px; text-align: center; z-index: 50; }
 </style>
@@ -259,7 +285,7 @@ function renderEditor() {
       STATE.goals.forEach((g, i) => {
         const label = (i + 1) + '. ' + g.team + ' (' + g.score + ')' + (g.scorer ? ' - ' + g.scorer : '');
         html += '<div class="row row-goal">' +
-          '<span>' + label + '</span>' +
+          '<span>' + escapeHtml(label) + '</span>' +
           '<input class="ts" id="goal_' + i + '" value="' + fmt(g.rawTime) + '" oninput="applyGoal(' + i + ', true)" />' +
           '<button type="button" onclick="goInput(\\'goal_' + i + '\\', -3)">Go</button>' +
           '<button type="button" class="set-btn" onclick="fillCurrent(\\'goal_' + i + '\\', ()=>applyGoal(' + i + ', true))">Current Time</button>' +
@@ -267,7 +293,8 @@ function renderEditor() {
       });
     }
 
-    html += '<div class="footer">' +
+    html += '<div class="err-banner" id="errBanner"></div>' +
+      '<div class="footer">' +
       '<button type="button" class="danger" onclick="submitAction(\\'cancel\\')">Cancel</button>' +
       '<button type="button" class="primary" onclick="submitAction(\\'confirm\\')">Confirm &amp; Render Video</button>' +
     '</div>';
@@ -290,7 +317,8 @@ function renderEditor() {
       '</div>';
     });
 
-    html += '<div class="footer">' +
+    html += '<div class="err-banner" id="errBanner"></div>' +
+      '<div class="footer">' +
       '<button type="button" class="danger" onclick="submitAction(\\'cancel\\')">Cancel</button>' +
       '<button type="button" class="primary" onclick="submitAction(\\'confirm\\')">Confirm &amp; Upload to YouTube</button>' +
     '</div>';
@@ -310,10 +338,50 @@ function addPeriod() { const last = STATE.segments[STATE.segments.length - 1]; c
 function removePeriod(i) { if (STATE.segments.length > 1) { STATE.segments.splice(i, 1); renderEditor(); } }
 function addChapter() { STATE.chapters.push({ time: fmt(vid.currentTime), label: 'Goal' }); renderEditor(); }
 
+function showError(msg) {
+  const errEl = document.getElementById('errBanner');
+  if (!errEl) return;
+  errEl.textContent = msg || '';
+  errEl.style.display = msg ? 'block' : 'none';
+}
+
+function validateSegmentsClient(segments) {
+  if (!Array.isArray(segments) || segments.length === 0) return 'At least one period is required.';
+  const dur = vid.duration || STATE.duration;
+  const maxDur = Number.isFinite(Number(dur)) && Number(dur) > 0 ? Number(dur) + 1 : Infinity;
+  const minSegLen = segments.length > 1 && Number(STATE.transitionSec) > 0 ? Number(STATE.transitionSec) : 0;
+  for (let i = 0; i < segments.length; i++) {
+    const s = Number(segments[i].start), e = Number(segments[i].end);
+    if (!Number.isFinite(s) || !Number.isFinite(e)) return 'Period ' + (i + 1) + ' has an invalid timestamp.';
+    if (s < 0 || e > maxDur) return 'Period ' + (i + 1) + ' must be within video bounds (0 to ' + fmt(maxDur) + ').';
+    if (e <= s) return 'Period ' + (i + 1) + ' end must be after its start.';
+    if (minSegLen > 0 && e - s <= minSegLen) return 'Period ' + (i + 1) + ' must be longer than ' + minSegLen + 's transition.';
+    if (i > 0 && s < Number(segments[i - 1].end)) return 'Period ' + (i + 1) + ' overlaps or is out of order with Period ' + i + '.';
+  }
+  return null;
+}
+
 async function submitAction(action) {
+  showError('');
+  if (action === 'confirm' && STATE.mode === 'process') {
+    const err = validateSegmentsClient(STATE.segments);
+    if (err) {
+      showError(err);
+      return;
+    }
+  }
   vid.pause();
   const payload = { action, ...STATE };
-  await fetch('/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const res = await fetch('/confirm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Review-Token': STATE.token || '' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    showError(text || ('Server rejected confirmation (' + res.status + ').'));
+    return;
+  }
   const ov = document.getElementById('doneOverlay');
   document.getElementById('doneMsg').innerHTML = action === 'confirm'
     ? 'Confirmed! Returning to terminal — you can close this tab.'
@@ -328,12 +396,16 @@ renderEditor();
 }
 
 export async function openReviewUI(state) {
+  const reviewToken = crypto.randomBytes(16).toString('hex');
+  const htmlState = { ...state, token: reviewToken };
+
   return new Promise((resolve, reject) => {
+    let listeningPort = 0;
     const server = http.createServer((req, res) => {
       const reqUrl = new URL(req.url, 'http://127.0.0.1');
       if (req.method === 'GET' && reqUrl.pathname === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(buildHtml(state));
+        res.end(buildHtml(htmlState));
         return;
       }
       if (req.method === 'GET' && reqUrl.pathname === '/video') {
@@ -341,13 +413,57 @@ export async function openReviewUI(state) {
         return;
       }
       if (req.method === 'POST' && reqUrl.pathname === '/confirm') {
-        let body = '';
+        const expectedHost = `127.0.0.1:${listeningPort}`;
+        const expectedOrigin = `http://${expectedHost}`;
+        if (req.headers.host !== expectedHost) {
+          res.writeHead(403);
+          res.end('Forbidden host');
+          return;
+        }
+        if (req.headers.origin && req.headers.origin !== expectedOrigin) {
+          res.writeHead(403);
+          res.end('Forbidden origin');
+          return;
+        }
+        const ct = String(req.headers['content-type'] || '').toLowerCase();
+        if (!ct.startsWith('application/json')) {
+          res.writeHead(415);
+          res.end('Content-Type must be application/json');
+          return;
+        }
+        if (req.headers['x-review-token'] !== reviewToken) {
+          res.writeHead(403);
+          res.end('Invalid review token');
+          return;
+        }
+
+        const chunks = [];
+        let bodyBytes = 0;
+        let aborted = false;
         req.on('data', (chunk) => {
-          body += chunk;
+          if (aborted) return;
+          bodyBytes += chunk.length;
+          if (bodyBytes > MAX_CONFIRM_BODY_BYTES) {
+            aborted = true;
+            res.writeHead(413);
+            res.end('Request body too large');
+            req.destroy();
+            return;
+          }
+          chunks.push(chunk);
         });
         req.on('end', () => {
+          if (aborted) return;
           try {
-            const parsed = JSON.parse(body || '{}');
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+            if (parsed.action === 'confirm' && state.mode === 'process') {
+              const segErr = validateProcessSegments(parsed.segments, state.duration, state.transitionSec);
+              if (segErr) {
+                res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(segErr);
+                return;
+              }
+            }
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end('{"ok":true}');
             server.close(() => resolve(parsed));
@@ -364,8 +480,8 @@ export async function openReviewUI(state) {
 
     server.on('error', reject);
     server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      const url = `http://127.0.0.1:${port}/`;
+      listeningPort = server.address().port;
+      const url = `http://127.0.0.1:${listeningPort}/`;
       console.log(`\nOpened review UI in browser: ${url}`);
       console.log('Waiting for confirmation in browser (or press Ctrl+C to cancel)...');
       openBrowser(url);

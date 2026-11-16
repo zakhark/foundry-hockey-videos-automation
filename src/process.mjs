@@ -6,7 +6,7 @@ import { PNG } from 'pngjs';
 import { createWorker } from 'tesseract.js';
 import { probeVideo, resolveBinary, runCommand } from './ffmpeg.mjs';
 import { analyzeWithoutScoreboard, hasVisionKey } from './fallback.mjs';
-import { openReviewUI } from './review-ui.mjs';
+import { openReviewUI, validateProcessSegments } from './review-ui.mjs';
 
 const SAMPLE_INTERVAL_SEC = 5;
 const SKIP_EDIT_EXIT_CODE = 2;
@@ -779,17 +779,21 @@ async function reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, chapt
       videoPath: plan.input,
       headerTitle: `${plan.date || ''} ${plan.teams || ''}`.trim() || path.basename(plan.input),
       duration: plan.duration,
+      transitionSec: plan.transitionSec ?? 1,
       segments: plan.segments,
       goals: plan.goals || [],
     });
     if (res.action !== 'confirm') {
       throw new Error('Cancelled by user during timestamp review.');
     }
-    if (Array.isArray(res.segments) && res.segments.length > 0) {
-      plan.segments = res.segments
-        .map((s) => ({ start: Number(s.start), end: Number(s.end) }))
-        .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start);
+    const candidateSegments = Array.isArray(res.segments)
+      ? res.segments.map((s) => ({ start: Number(s.start), end: Number(s.end) }))
+      : [];
+    const segErr = validateProcessSegments(candidateSegments, plan.duration, plan.transitionSec);
+    if (segErr) {
+      throw new Error(`Invalid period timestamps: ${segErr}`);
     }
+    plan.segments = candidateSegments;
     if (Array.isArray(res.goals) && plan.goals?.length) {
       res.goals.forEach((g, i) => {
         if (plan.goals[i] && Number.isFinite(Number(g.rawTime))) {

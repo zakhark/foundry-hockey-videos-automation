@@ -155,7 +155,9 @@ If a video has no on-screen scoreboard overlay, `process` displays a notificatio
 - `--chapter-lead <sec>` — seconds before each detected goal for YouTube chapter links (default: `5`)
 - `--analyze-only` — generate `.plan.json` and `.chapters.txt` without rendering
 - `--plan <path>` — render from an existing/edited `.plan.json`
-- `--yes`, `-y` — skip interactive fallback timestamp review prompts
+- `--review` — open the interactive timestamp review UI before rendering for all videos (even when a scoreboard is detected)
+- `--no-ui` — use terminal prompts instead of the browser review UI
+- `--yes`, `-y` — skip interactive review/confirmation prompts
 - `--keep-temp` — keep intermediate `.tmp-process-*` files for debugging
 - `--out <path>` — custom output `.mp4` path
 

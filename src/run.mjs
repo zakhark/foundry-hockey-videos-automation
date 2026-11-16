@@ -23,7 +23,11 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--skip-download') args.skipDownload = true;
     else if (a === '--skip-upload') args.skipUpload = true;
-    else if (a === '--headed' || a === '--timeout') {
+    else if (a === '--review') args.processFlags.push(a);
+    else if (a === '--no-ui' || a === '--yes' || a === '-y') {
+      args.processFlags.push(a);
+      args.uploadFlags.push(a);
+    } else if (a === '--headed' || a === '--timeout') {
       args.downloadFlags.push(a);
       if (a === '--timeout' && argv[i + 1]) args.downloadFlags.push(argv[++i]);
     } else if (

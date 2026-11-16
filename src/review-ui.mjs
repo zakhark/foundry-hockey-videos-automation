@@ -41,6 +41,31 @@ export function openBrowser(url) {
   }
 }
 
+export function validateUploadChapters(chapters) {
+  if (!Array.isArray(chapters)) return null;
+  let prevSec = -1;
+  for (let i = 0; i < chapters.length; i++) {
+    const t = String(chapters[i]?.time || '').trim();
+    const m = t.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    let sec = null;
+    if (m) {
+      if (m[3] !== undefined) {
+        const h = Number(m[1]), min = Number(m[2]), s = Number(m[3]);
+        if (min < 60 && s < 60) sec = h * 3600 + min * 60 + s;
+      } else {
+        const min = Number(m[1]), s = Number(m[2]);
+        if (s < 60) sec = min * 60 + s;
+      }
+    }
+    if (sec === null) return `Chapter ${i + 1} has an invalid timestamp: "${t}".`;
+    if (sec < prevSec) {
+      return `Chapter ${i + 1} (${t}) must not be earlier than Chapter ${i} (${chapters[i - 1].time}).`;
+    }
+    prevSec = sec;
+  }
+  return null;
+}
+
 function streamVideoWithRanges(req, res, videoPath) {
   let stat;
   try {
@@ -195,12 +220,16 @@ function fmt(sec) {
 
 function parseTs(str) {
   const s = String(str || '').trim();
+  if (!s) return null;
   if (/^\\d+(\\.\\d+)?$/.test(s)) return Number(s);
-  const parts = s.split(':').map(Number);
-  if (parts.some(Number.isNaN)) return null;
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  return null;
+  const parts = s.split(':');
+  if (parts.length !== 2 && parts.length !== 3) return null;
+  if (parts.some((p) => !/^\\d+$/.test(p))) return null;
+  const nums = parts.map(Number);
+  if (parts.length === 2) {
+    return nums[1] < 60 ? nums[0] * 60 + nums[1] : null;
+  }
+  return nums[1] < 60 && nums[2] < 60 ? nums[0] * 3600 + nums[1] * 60 + nums[2] : null;
 }
 
 function seek(sec) {
@@ -336,7 +365,17 @@ function applyGoal(i, manual) { const el = document.getElementById('goal_' + i);
 function applyChap(i) { const el = document.getElementById('chap_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.chapters[i].time = fmt(n); renderTimeline(); } }
 function addPeriod() { const last = STATE.segments[STATE.segments.length - 1]; const s = last ? Math.min((vid.duration || 5000) - 60, last.end + 60) : 0; STATE.segments.push({ start: Math.round(s), end: Math.round(s + 1200) }); renderEditor(); }
 function removePeriod(i) { if (STATE.segments.length > 1) { STATE.segments.splice(i, 1); renderEditor(); } }
-function addChapter() { STATE.chapters.push({ time: fmt(vid.currentTime), label: 'Goal' }); renderEditor(); }
+function addChapter() {
+  const sec = Math.round(vid.currentTime);
+  const entry = { time: fmt(sec), label: 'Goal' };
+  const idx = STATE.chapters.findIndex((c) => {
+    const t = parseTs(c.time);
+    return t !== null && t > sec;
+  });
+  if (idx === -1) STATE.chapters.push(entry);
+  else STATE.chapters.splice(idx, 0, entry);
+  renderEditor();
+}
 
 function showError(msg) {
   const errEl = document.getElementById('errBanner');
@@ -361,10 +400,46 @@ function validateSegmentsClient(segments) {
   return null;
 }
 
+function validateAndSyncInputs() {
+  if (STATE.mode === 'process') {
+    for (let i = 0; i < STATE.segments.length; i++) {
+      const sEl = document.getElementById('seg_start_' + i);
+      const eEl = document.getElementById('seg_end_' + i);
+      const s = parseTs(sEl && sEl.value);
+      const e = parseTs(eEl && eEl.value);
+      if (s === null) return 'Period ' + (i + 1) + ' start has an invalid timestamp: "' + (sEl ? sEl.value : '') + '".';
+      if (e === null) return 'Period ' + (i + 1) + ' end has an invalid timestamp: "' + (eEl ? eEl.value : '') + '".';
+      STATE.segments[i].start = s;
+      STATE.segments[i].end = e;
+    }
+    for (let i = 0; i < STATE.goals.length; i++) {
+      const gEl = document.getElementById('goal_' + i);
+      const t = parseTs(gEl && gEl.value);
+      if (t === null) return 'Goal ' + (i + 1) + ' has an invalid timestamp: "' + (gEl ? gEl.value : '') + '".';
+      STATE.goals[i].rawTime = t;
+    }
+    return validateSegmentsClient(STATE.segments);
+  }
+
+  let prevSec = -1;
+  for (let i = 0; i < STATE.chapters.length; i++) {
+    const cEl = document.getElementById('chap_' + i);
+    const rawVal = cEl ? cEl.value : STATE.chapters[i].time;
+    const t = parseTs(rawVal);
+    if (t === null) return 'Chapter ' + (i + 1) + ' has an invalid timestamp: "' + rawVal + '".';
+    if (t < prevSec) {
+      return 'Chapter ' + (i + 1) + ' (' + fmt(t) + ') must not be earlier than Chapter ' + i + ' (' + fmt(prevSec) + ').';
+    }
+    STATE.chapters[i].time = fmt(t);
+    prevSec = t;
+  }
+  return null;
+}
+
 async function submitAction(action) {
   showError('');
-  if (action === 'confirm' && STATE.mode === 'process') {
-    const err = validateSegmentsClient(STATE.segments);
+  if (action === 'confirm') {
+    const err = validateAndSyncInputs();
     if (err) {
       showError(err);
       return;
@@ -461,6 +536,14 @@ export async function openReviewUI(state) {
               if (segErr) {
                 res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
                 res.end(segErr);
+                return;
+              }
+            }
+            if (parsed.action === 'confirm' && state.mode === 'upload') {
+              const chapErr = validateUploadChapters(parsed.chapters);
+              if (chapErr) {
+                res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(chapErr);
                 return;
               }
             }

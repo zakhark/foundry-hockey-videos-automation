@@ -41,6 +41,26 @@ export function openBrowser(url) {
   }
 }
 
+export function validateProcessGoals(goals, segments) {
+  if (!Array.isArray(goals)) return null;
+  let prevTime = -Infinity;
+  for (let i = 0; i < goals.length; i++) {
+    const t = Number(goals[i]?.rawTime);
+    if (!Number.isFinite(t) || t < 0) {
+      return `Goal ${i + 1} has an invalid timestamp.`;
+    }
+    const inSeg = segments.some((s) => t >= Number(s.start) && t <= Number(s.end));
+    if (!inSeg) {
+      return `Goal ${i + 1} is outside all period cuts.`;
+    }
+    if (t < prevTime) {
+      return `Goal ${i + 1} must not be earlier than Goal ${i}.`;
+    }
+    prevTime = t;
+  }
+  return null;
+}
+
 export function validateUploadChapters(chapters) {
   if (!Array.isArray(chapters)) return null;
   let prevSec = -1;
@@ -405,20 +425,33 @@ function validateAndSyncInputs() {
     for (let i = 0; i < STATE.segments.length; i++) {
       const sEl = document.getElementById('seg_start_' + i);
       const eEl = document.getElementById('seg_end_' + i);
-      const s = parseTs(sEl && sEl.value);
-      const e = parseTs(eEl && eEl.value);
-      if (s === null) return 'Period ' + (i + 1) + ' start has an invalid timestamp: "' + (sEl ? sEl.value : '') + '".';
-      if (e === null) return 'Period ' + (i + 1) + ' end has an invalid timestamp: "' + (eEl ? eEl.value : '') + '".';
-      STATE.segments[i].start = s;
-      STATE.segments[i].end = e;
+      const sVal = String(sEl ? sEl.value : '').trim();
+      const eVal = String(eEl ? eEl.value : '').trim();
+      const s = parseTs(sVal);
+      const e = parseTs(eVal);
+      if (s === null) return 'Period ' + (i + 1) + ' start has an invalid timestamp: "' + sVal + '".';
+      if (e === null) return 'Period ' + (i + 1) + ' end has an invalid timestamp: "' + eVal + '".';
+      if (sVal !== fmt(STATE.segments[i].start)) STATE.segments[i].start = s;
+      if (eVal !== fmt(STATE.segments[i].end)) STATE.segments[i].end = e;
     }
     for (let i = 0; i < STATE.goals.length; i++) {
       const gEl = document.getElementById('goal_' + i);
-      const t = parseTs(gEl && gEl.value);
-      if (t === null) return 'Goal ' + (i + 1) + ' has an invalid timestamp: "' + (gEl ? gEl.value : '') + '".';
-      STATE.goals[i].rawTime = t;
+      const gVal = String(gEl ? gEl.value : '').trim();
+      const t = parseTs(gVal);
+      if (t === null) return 'Goal ' + (i + 1) + ' has an invalid timestamp: "' + gVal + '".';
+      if (gVal !== fmt(STATE.goals[i].rawTime)) STATE.goals[i].rawTime = t;
     }
-    return validateSegmentsClient(STATE.segments);
+    const segErr = validateSegmentsClient(STATE.segments);
+    if (segErr) return segErr;
+    let prevGoal = -Infinity;
+    for (let i = 0; i < STATE.goals.length; i++) {
+      const t = Number(STATE.goals[i].rawTime);
+      const inSeg = STATE.segments.some((seg) => t >= Number(seg.start) && t <= Number(seg.end));
+      if (!inSeg) return 'Goal ' + (i + 1) + ' (' + fmt(t) + ') is outside all period cuts.';
+      if (t < prevGoal) return 'Goal ' + (i + 1) + ' (' + fmt(t) + ') must not be earlier than Goal ' + i + ' (' + fmt(prevGoal) + ').';
+      prevGoal = t;
+    }
+    return null;
   }
 
   let prevSec = -1;
@@ -477,7 +510,13 @@ export async function openReviewUI(state) {
   return new Promise((resolve, reject) => {
     let listeningPort = 0;
     const server = http.createServer((req, res) => {
-      const reqUrl = new URL(req.url, 'http://127.0.0.1');
+      const expectedHost = `127.0.0.1:${listeningPort}`;
+      if (req.headers.host !== expectedHost) {
+        res.writeHead(403);
+        res.end('Forbidden host');
+        return;
+      }
+      const reqUrl = new URL(req.url, `http://${expectedHost}`);
       if (req.method === 'GET' && reqUrl.pathname === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(buildHtml(htmlState));
@@ -488,13 +527,7 @@ export async function openReviewUI(state) {
         return;
       }
       if (req.method === 'POST' && reqUrl.pathname === '/confirm') {
-        const expectedHost = `127.0.0.1:${listeningPort}`;
         const expectedOrigin = `http://${expectedHost}`;
-        if (req.headers.host !== expectedHost) {
-          res.writeHead(403);
-          res.end('Forbidden host');
-          return;
-        }
         if (req.headers.origin && req.headers.origin !== expectedOrigin) {
           res.writeHead(403);
           res.end('Forbidden origin');
@@ -532,7 +565,8 @@ export async function openReviewUI(state) {
           try {
             const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
             if (parsed.action === 'confirm' && state.mode === 'process') {
-              const segErr = validateProcessSegments(parsed.segments, state.duration, state.transitionSec);
+              const segErr = validateProcessSegments(parsed.segments, state.duration, state.transitionSec) ||
+                validateProcessGoals(parsed.goals, parsed.segments);
               if (segErr) {
                 res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
                 res.end(segErr);

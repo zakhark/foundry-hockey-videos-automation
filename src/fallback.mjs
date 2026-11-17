@@ -11,6 +11,20 @@ const DEFAULT_GEMINI_RETRY_MODELS = ['gemini-2.5-pro', 'gemini-4-hydrogen'];
 const DEFAULT_OPENROUTER_MODELS = ['google/gemini-2.5-flash', 'google/gemma-4-31b-it:free', 'google/gemma-4-26b-a4b-it:free'];
 
 let cachedAiProviders = null;
+const tokenTotals = { calls: 0, prompt: 0, output: 0, total: 0 };
+
+function recordTokenUsage(label, model, promptTokens, outputTokens, totalTokens) {
+  const p = Number(promptTokens) || 0;
+  const o = Number(outputTokens) || 0;
+  const t = Number(totalTokens) || p + o;
+  tokenTotals.calls++;
+  tokenTotals.prompt += p;
+  tokenTotals.output += o;
+  tokenTotals.total += t;
+  if (t > 0) {
+    console.log(`  [tokens] ${model} (${label}): in=${p}, out=${o}, total=${t}`);
+  }
+}
 
 function normalizeProviderName(name) {
   const s = String(name || '').trim().toLowerCase();
@@ -151,6 +165,8 @@ async function callVisionModel(prompt, imagePaths, label = 'vision', opts = {}) 
 
           if (res.ok) {
             const json = await res.json();
+            const u = json.usageMetadata;
+            recordTokenUsage(label, model, u?.promptTokenCount, u?.candidatesTokenCount, u?.totalTokenCount);
             return json.candidates?.[0]?.content?.parts?.[0]?.text || '';
           }
           lastErr = `Gemini API error ${res.status}: ${await res.text()}`;
@@ -187,6 +203,8 @@ async function callVisionModel(prompt, imagePaths, label = 'vision', opts = {}) 
 
           if (res.ok) {
             const json = await res.json();
+            const u = json.usage;
+            recordTokenUsage(label, model, u?.prompt_tokens, u?.completion_tokens, u?.total_tokens);
             return json.choices?.[0]?.message?.content || '';
           }
           lastErr = `OpenRouter API error ${res.status}: ${await res.text()}`;
@@ -817,6 +835,10 @@ async function detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments,
 
 export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, args, tempDir, mapTimeFn, formatFn) {
   loadDotEnv();
+  tokenTotals.calls = 0;
+  tokenTotals.prompt = 0;
+  tokenTotals.output = 0;
+  tokenTotals.total = 0;
   let segments = null;
 
   if (hasVisionKey()) {
@@ -1020,6 +1042,12 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
         editedTimestamp: formatFn(editedTime),
       });
     }
+  }
+
+  if (tokenTotals.calls > 0) {
+    console.log(
+      `\nAI token usage (${tokenTotals.calls} call(s)): in=${tokenTotals.prompt.toLocaleString()}, out=${tokenTotals.output.toLocaleString()}, total=${tokenTotals.total.toLocaleString()}`
+    );
   }
 
   return { segments, goals };

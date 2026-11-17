@@ -575,7 +575,10 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
     };
   }
 
-  // Drop trailing segments where the scoreboard team names changed (a different game on the same rink)
+  const worker = await createWorker('eng');
+  segments = await refineSegmentsWithClock(segments, frames, worker, info.duration);
+
+  // Group contiguous segments by scoreboard team names and keep the main game (drops partial leading/trailing games)
   if (segments.length > 1) {
     const getSegMidBits = (seg) => {
       const segFrames = frames.filter((f) => f.hasScoreboard && f.time >= seg.start && f.time <= seg.end);
@@ -584,25 +587,33 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
       return extractTeamBoxesBits(readPng(mid.filePath));
     };
 
-    const p1Bits = getSegMidBits(segments[0]);
-    if (p1Bits) {
-      const sameGameSegments = [segments[0]];
-      for (let i = 1; i < segments.length; i++) {
-        const segBits = getSegMidBits(segments[i]);
-        if (segBits && diffRatio(p1Bits, segBits) > 0.06) {
-          console.log(
-            `\nScoreboard team names changed at Period ${i + 1} (${formatTimestamp(segments[i].start)}) -> dropping subsequent game.`
-          );
-          break;
-        }
-        sameGameSegments.push(segments[i]);
+    const groups = [];
+    for (const seg of segments) {
+      const bits = getSegMidBits(seg);
+      const lastGroup = groups[groups.length - 1];
+      if (lastGroup && (!bits || !lastGroup.bits || diffRatio(lastGroup.bits, bits) <= 0.06)) {
+        lastGroup.segs.push(seg);
+      } else {
+        groups.push({ bits, segs: [seg], totalDur: 0 });
       }
-      segments = sameGameSegments;
+    }
+
+    if (groups.length > 1) {
+      for (const g of groups) {
+        g.totalDur = g.segs.reduce((sum, s) => sum + (s.end - s.start), 0);
+      }
+      const bestGroup = groups.reduce((best, g) => (g.totalDur > best.totalDur ? g : best), groups[0]);
+      for (const g of groups) {
+        if (g === bestGroup) continue;
+        const first = g.segs[0];
+        const last = g.segs[g.segs.length - 1];
+        console.log(
+          `\nScoreboard team names differ for ${formatTimestamp(first.start)} -> ${formatTimestamp(last.end)} (${g.segs.length} segment(s)) -> dropping other game.`
+        );
+      }
+      segments = bestGroup.segs;
     }
   }
-
-  const worker = await createWorker('eng');
-  segments = await refineSegmentsWithClock(segments, frames, worker, info.duration);
 
   console.log(`\nDetected ${segments.length} active period(s):`);
   segments.forEach((seg, i) => {

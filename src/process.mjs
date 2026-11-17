@@ -245,14 +245,11 @@ function extractClockBoxBuffer(png) {
 }
 
 function extractSegments(frames, intervalSec, duration) {
-  // Bridge tiny 1-frame (5s) glitches inside an active period, but NOT if the clock resets across the gap
+  // Bridge tiny 1-frame (5s) glitches inside an active period; refineSegmentsWithClock splits any period resets
   const smoothed = frames.map((f) => f.hasScoreboard);
   for (let i = 1; i < smoothed.length - 1; i++) {
     if (!smoothed[i] && smoothed[i - 1] && smoothed[i + 1]) {
-      const clkDiff = diffRatio(frames[i - 1].clockBits, frames[i + 1].clockBits);
-      if (clkDiff <= 0.04) {
-        smoothed[i] = true;
-      }
+      smoothed[i] = true;
     }
   }
 
@@ -281,8 +278,8 @@ function extractSegments(frames, intervalSec, duration) {
 const PRE_CLOCK_START_LEAD_SEC = 12;
 
 /**
- * Splits merged back-to-back periods where the clock resets to frozen 15:00/20:00 mid-segment,
- * and trims each period start to PRE_CLOCK_START_LEAD_SEC (12s) before 15:00 starts ticking down.
+ * Splits merged back-to-back periods where the clock transitions from near-00:00 to frozen 15:00/20:00/12:00,
+ * and trims each period start to PRE_CLOCK_START_LEAD_SEC (12s) before that initial clock starts ticking down.
  */
 async function refineSegmentsWithClock(segments, frames, worker, duration) {
   await worker.setParameters({
@@ -290,7 +287,7 @@ async function refineSegmentsWithClock(segments, frames, worker, duration) {
     tessedit_pageseg_mode: '7',
   });
 
-  // Step 1: Split merged segments if the clock resets to a frozen 15:00 (or 20:00/12:00) after >=12m of play
+  // Step 1: Split merged segments when the clock transitions from near 00:00 to a frozen 15:00 / 20:00 / 12:00
   const splitSegments = [];
   for (const seg of segments) {
     const segFrames = frames.filter((f) => f.hasScoreboard && f.time >= seg.start && f.time <= seg.end);
@@ -298,7 +295,7 @@ async function refineSegmentsWithClock(segments, frames, worker, duration) {
     let lastSplitTime = seg.start;
 
     for (let k = 1; k < segFrames.length - 1; k++) {
-      if (segFrames[k].time - lastSplitTime < 720) continue;
+      if (segFrames[k].time - lastSplitTime < 120) continue;
       const jumpPrev = diffRatio(segFrames[k].clockBits, segFrames[k - 1].clockBits);
       const freezeNext = diffRatio(segFrames[k].clockBits, segFrames[k + 1].clockBits);
       if (jumpPrev > 0.03 && freezeNext <= 0.025) {
@@ -306,23 +303,49 @@ async function refineSegmentsWithClock(segments, frames, worker, duration) {
         const { data } = await worker.recognize(buf);
         const txt = data.text.trim();
         if (/^(12|15|20):00$/.test(txt)) {
-          const prevEnd = Math.min(duration, Number((segFrames[k - 1].time + 3).toFixed(2)));
-          splitSegments.push({ start: curStart, end: prevEnd });
-          curStart = Math.max(prevEnd + 1, Number((segFrames[k].time - 2).toFixed(2)));
-          lastSplitTime = segFrames[k].time;
+          const hadDropout = segFrames[k].time - segFrames[k - 1].time > SAMPLE_INTERVAL_SEC;
+          let isNearZero = hadDropout;
+          if (!isNearZero) {
+            const prevBuf = extractClockBoxBuffer(readPng(segFrames[k - 1].filePath));
+            const { data: prevData } = await worker.recognize(prevBuf);
+            const prevTxt = prevData.text.trim();
+            // Tesseract occasionally misreads "00:xx" as "40:xx" or "30:xx"
+            isNearZero = /^(0?0|30|40):\d{2}$/.test(prevTxt);
+          }
+          if (isNearZero) {
+            let buzzerIdx = k - 1;
+            while (buzzerIdx > 0 && diffRatio(segFrames[buzzerIdx - 1].clockBits, segFrames[k - 1].clockBits) <= 0.025) {
+              buzzerIdx--;
+            }
+            const prevEnd = Math.min(duration, Number((segFrames[buzzerIdx].time + 3).toFixed(2)));
+            splitSegments.push({ start: curStart, end: prevEnd });
+            curStart = Math.max(prevEnd + 1, Number((segFrames[k].time - 2).toFixed(2)));
+            lastSplitTime = segFrames[k].time;
+          }
         }
       }
     }
     splitSegments.push({ start: curStart, end: seg.end });
   }
 
-  // Step 2: For each period, find when 15:00 (or 20:00/12:00) starts moving (14:5x) and rewind 12s
+  // Step 2: Only trim seg.start if we observe a frozen P:00 (15:00/20:00/12:00) transitioning to (P-1):40..59
   for (let i = 0; i < splitSegments.length; i++) {
     const seg = splitSegments[i];
     const pFrames = frames.filter((f) => f.hasScoreboard && f.time >= seg.start && f.time <= seg.end);
     const maxScan = Math.min(pFrames.length - 1, 80); // up to ~6.5 minutes of warmup/intermission
+    let seenPeriodStartMin = null;
 
-    for (let m = 1; m <= maxScan; m++) {
+    for (let m = 0; m <= maxScan; m++) {
+      if (seenPeriodStartMin === null && (m === 0 || (m < pFrames.length - 1 && diffRatio(pFrames[m].clockBits, pFrames[m + 1].clockBits) <= 0.025))) {
+        const initBuf = extractClockBoxBuffer(readPng(pFrames[m].filePath));
+        const { data: initData } = await worker.recognize(initBuf);
+        const initMatch = initData.text.trim().match(/^(12|15|20):00$/);
+        if (initMatch) {
+          seenPeriodStartMin = Number(initMatch[1]);
+        }
+      }
+
+      if (m === 0 || seenPeriodStartMin === null) continue;
       const ch = diffRatio(pFrames[m].clockBits, pFrames[m - 1].clockBits);
       if (ch <= 0.025) continue;
 
@@ -333,7 +356,7 @@ async function refineSegmentsWithClock(segments, frames, worker, duration) {
 
       const mins = Number(match[1]);
       const secs = Number(match[2]);
-      if ((mins === 14 || mins === 19 || mins === 11) && secs >= 40 && secs <= 59) {
+      if (mins === seenPeriodStartMin - 1 && secs >= 40 && secs <= 59) {
         const elapsedSec = 60 - secs;
         const clockMoveTime = pFrames[m].time - elapsedSec;
         const minAllowedStart = i > 0 ? splitSegments[i - 1].end + 1 : 0;
@@ -698,7 +721,15 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
     const cur = readings[i];
     const next = readings[i + 1];
 
-    if (cur.left === 0 && cur.right === 0 && (confirmed.left > 0 || confirmed.right > 0) && goals.length === 0) {
+    if (
+      cur.left === 0 &&
+      cur.right === 0 &&
+      next &&
+      next.left === 0 &&
+      next.right === 0 &&
+      (confirmed.left > 0 || confirmed.right > 0) &&
+      goals.length === 0
+    ) {
       confirmed = { left: 0, right: 0 };
       continue;
     }

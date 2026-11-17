@@ -885,7 +885,7 @@ async function renderEditedVideo(ffmpegBin, plan, outPath) {
       '-preset',
       'veryfast',
       '-crf',
-      '19',
+      '17',
       '-c:a',
       'aac',
       '-b:a',

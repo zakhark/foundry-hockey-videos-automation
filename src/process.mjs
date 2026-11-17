@@ -30,6 +30,7 @@ function parseArgs(argv) {
     useUi: true,
     planPath: null,
     keepTemp: false,
+    forceFallback: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -50,6 +51,7 @@ function parseArgs(argv) {
     else if (a === '--review') args.review = true;
     else if (a === '--no-ui') args.useUi = false;
     else if (a === '--keep-temp') args.keepTemp = true;
+    else if (a === '--force-fallback') args.forceFallback = true;
     else if (!a.startsWith('-') && !args.input) args.input = a;
   }
   return args;
@@ -206,11 +208,52 @@ function extractClockBits(png) {
   return bits;
 }
 
-function extractSegments(presence, intervalSec, duration) {
-  // Bridge tiny 1-frame (5s) or 2-frame (10s) gaps inside an active period
-  const smoothed = [...presence];
+/**
+ * Extracts a binarized, 3x upscaled PNG buffer of the clock box for OCR.
+ */
+function extractClockBoxBuffer(png) {
+  const x0 = 108;
+  const y0 = 60;
+  const w = 64;
+  const h = 20;
+  const scale = 3;
+  const pad = 10;
+
+  const out = new PNG({ width: w * scale + pad * 2, height: h * scale + pad * 2 });
+  out.data.fill(255);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = ((y0 + y) * png.width + (x0 + x)) * 4;
+      const lum = (png.data[idx] + png.data[idx + 1] + png.data[idx + 2]) / 3;
+      const val = lum < 125 ? 0 : 255;
+      for (let sy = 0; sy < scale; sy++) {
+        for (let sx = 0; sx < scale; sx++) {
+          const ox = pad + x * scale + sx;
+          const oy = pad + y * scale + sy;
+          const oidx = (oy * out.width + ox) * 4;
+          out.data[oidx] = val;
+          out.data[oidx + 1] = val;
+          out.data[oidx + 2] = val;
+          out.data[oidx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  return PNG.sync.write(out);
+}
+
+function extractSegments(frames, intervalSec, duration) {
+  // Bridge tiny 1-frame (5s) glitches inside an active period, but NOT if the clock resets across the gap
+  const smoothed = frames.map((f) => f.hasScoreboard);
   for (let i = 1; i < smoothed.length - 1; i++) {
-    if (!smoothed[i] && smoothed[i - 1] && smoothed[i + 1]) smoothed[i] = true;
+    if (!smoothed[i] && smoothed[i - 1] && smoothed[i + 1]) {
+      const clkDiff = diffRatio(frames[i - 1].clockBits, frames[i + 1].clockBits);
+      if (clkDiff <= 0.04) {
+        smoothed[i] = true;
+      }
+    }
   }
 
   const rawSegments = [];
@@ -233,6 +276,74 @@ function extractSegments(presence, intervalSec, duration) {
       start: Math.max(0, Number((s - 2).toFixed(2))),
       end: Math.min(duration, Number((e + 3).toFixed(2))),
     }));
+}
+
+const PRE_CLOCK_START_LEAD_SEC = 12;
+
+/**
+ * Splits merged back-to-back periods where the clock resets to frozen 15:00/20:00 mid-segment,
+ * and trims each period start to PRE_CLOCK_START_LEAD_SEC (12s) before 15:00 starts ticking down.
+ */
+async function refineSegmentsWithClock(segments, frames, worker, duration) {
+  await worker.setParameters({
+    tessedit_char_whitelist: '0123456789:.',
+    tessedit_pageseg_mode: '7',
+  });
+
+  // Step 1: Split merged segments if the clock resets to a frozen 15:00 (or 20:00/12:00) after >=12m of play
+  const splitSegments = [];
+  for (const seg of segments) {
+    const segFrames = frames.filter((f) => f.hasScoreboard && f.time >= seg.start && f.time <= seg.end);
+    let curStart = seg.start;
+    let lastSplitTime = seg.start;
+
+    for (let k = 1; k < segFrames.length - 1; k++) {
+      if (segFrames[k].time - lastSplitTime < 720) continue;
+      const jumpPrev = diffRatio(segFrames[k].clockBits, segFrames[k - 1].clockBits);
+      const freezeNext = diffRatio(segFrames[k].clockBits, segFrames[k + 1].clockBits);
+      if (jumpPrev > 0.03 && freezeNext <= 0.025) {
+        const buf = extractClockBoxBuffer(readPng(segFrames[k].filePath));
+        const { data } = await worker.recognize(buf);
+        const txt = data.text.trim();
+        if (/^(12|15|20):00$/.test(txt)) {
+          const prevEnd = Math.min(duration, Number((segFrames[k - 1].time + 3).toFixed(2)));
+          splitSegments.push({ start: curStart, end: prevEnd });
+          curStart = Math.max(prevEnd + 1, Number((segFrames[k].time - 2).toFixed(2)));
+          lastSplitTime = segFrames[k].time;
+        }
+      }
+    }
+    splitSegments.push({ start: curStart, end: seg.end });
+  }
+
+  // Step 2: For each period, find when 15:00 (or 20:00/12:00) starts moving (14:5x) and rewind 12s
+  for (let i = 0; i < splitSegments.length; i++) {
+    const seg = splitSegments[i];
+    const pFrames = frames.filter((f) => f.hasScoreboard && f.time >= seg.start && f.time <= seg.end);
+    const maxScan = Math.min(pFrames.length - 1, 80); // up to ~6.5 minutes of warmup/intermission
+
+    for (let m = 1; m <= maxScan; m++) {
+      const ch = diffRatio(pFrames[m].clockBits, pFrames[m - 1].clockBits);
+      if (ch <= 0.025) continue;
+
+      const buf = extractClockBoxBuffer(readPng(pFrames[m].filePath));
+      const { data } = await worker.recognize(buf);
+      const match = data.text.trim().match(/^(\d{1,2}):(\d{2})$/);
+      if (!match) continue;
+
+      const mins = Number(match[1]);
+      const secs = Number(match[2]);
+      if ((mins === 14 || mins === 19 || mins === 11) && secs >= 40 && secs <= 59) {
+        const elapsedSec = 60 - secs;
+        const clockMoveTime = pFrames[m].time - elapsedSec;
+        const minAllowedStart = i > 0 ? splitSegments[i - 1].end + 1 : 0;
+        seg.start = Math.max(minAllowedStart, Math.round(clockMoveTime - PRE_CLOCK_START_LEAD_SEC));
+        break;
+      }
+    }
+  }
+
+  return splitSegments;
 }
 
 function mapRawTimeToEdited(rawTime, segments, transitionSec = 0) {
@@ -324,7 +435,7 @@ function refineGoalTimeWithAudio(ffmpegBin, inputPath, scoreboardUpdatedAt, defa
  */
 async function refineGoalTimeWithClockFreeze(ffmpegBin, inputPath, scoreboardUpdatedAt, tempDir) {
   const start = Math.max(0, scoreboardUpdatedAt - 55);
-  const dur = scoreboardUpdatedAt - start + 1;
+  const dur = scoreboardUpdatedAt + 8 - start + 1;
   const clkDir = path.join(tempDir, `clk-${scoreboardUpdatedAt}`);
   fs.mkdirSync(clkDir, { recursive: true });
 
@@ -364,8 +475,9 @@ async function refineGoalTimeWithClockFreeze(ffmpegBin, inputPath, scoreboardUpd
       plateaus.push({ startSec: start + pStart, len: bits.length - pStart });
     }
 
-    if (plateaus.length === 0) return null;
-    const latest = plateaus[plateaus.length - 1];
+    const validPlateaus = plateaus.filter((p) => p.startSec <= scoreboardUpdatedAt + 2);
+    if (validPlateaus.length === 0) return null;
+    const latest = validPlateaus[validPlateaus.length - 1];
     return { rawTime: Math.max(0, Math.round(latest.startSec)), method: 'clock-freeze' };
   } finally {
     fs.rmSync(clkDir, { recursive: true, force: true });
@@ -376,40 +488,46 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
   const info = probeVideo(ffprobeBin, inputPath);
   console.log(`Video: ${info.width}x${info.height}, duration ${formatTimestamp(info.duration)} (${info.duration.toFixed(1)}s)`);
 
-  const framesDir = path.join(tempDir, 'crops');
-  fs.mkdirSync(framesDir, { recursive: true });
+  let frames = [];
+  let segments = [];
+  if (!args.forceFallback) {
+    const framesDir = path.join(tempDir, 'crops');
+    fs.mkdirSync(framesDir, { recursive: true });
 
-  console.log(`Sampling scoreboard crops every ${SAMPLE_INTERVAL_SEC}s ...`);
-  // Scale to 1280x720 first so crop coordinates work for 720p, 1080p, or 540p sources
-  await runCommand(ffmpegBin, [
-    '-y',
-    '-i',
-    inputPath,
-    '-vf',
-    `fps=1/${SAMPLE_INTERVAL_SEC},scale=1280:720,crop=280:95:50:12`,
-    path.join(framesDir, 'f_%05d.png'),
-  ]);
+    console.log(`Sampling scoreboard crops every ${SAMPLE_INTERVAL_SEC}s ...`);
+    // Scale to 1280x720 first so crop coordinates work for 720p, 1080p, or 540p sources
+    await runCommand(ffmpegBin, [
+      '-y',
+      '-i',
+      inputPath,
+      '-vf',
+      `fps=1/${SAMPLE_INTERVAL_SEC},scale=1280:720,crop=280:95:50:12`,
+      path.join(framesDir, 'f_%05d.png'),
+    ]);
 
-  const files = fs
-    .readdirSync(framesDir)
-    .filter((f) => f.endsWith('.png'))
-    .sort();
+    const files = fs
+      .readdirSync(framesDir)
+      .filter((f) => f.endsWith('.png'))
+      .sort();
 
-  const frames = files.map((file, idx) => {
-    const png = readPng(path.join(framesDir, file));
-    return {
-      idx,
-      time: idx * SAMPLE_INTERVAL_SEC,
-      filePath: path.join(framesDir, file),
-      hasScoreboard: hasScoreboardOverlay(png),
-    };
-  });
+    frames = files.map((file, idx) => {
+      const png = readPng(path.join(framesDir, file));
+      const hasScoreboard = hasScoreboardOverlay(png);
+      return {
+        idx,
+        time: idx * SAMPLE_INTERVAL_SEC,
+        filePath: path.join(framesDir, file),
+        hasScoreboard,
+        clockBits: hasScoreboard ? extractClockBits(png) : null,
+      };
+    });
 
-  let segments = extractSegments(
-    frames.map((f) => f.hasScoreboard),
-    SAMPLE_INTERVAL_SEC,
-    info.duration
-  );
+    segments = extractSegments(
+      frames,
+      SAMPLE_INTERVAL_SEC,
+      info.duration
+    );
+  }
 
   if (segments.length === 0) {
     console.log('\n============================================================');
@@ -483,15 +601,18 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
     }
   }
 
+  const worker = await createWorker('eng');
+  segments = await refineSegmentsWithClock(segments, frames, worker, info.duration);
+
   console.log(`\nDetected ${segments.length} active period(s):`);
   segments.forEach((seg, i) => {
     console.log(`  Period ${i + 1}: ${formatTimestamp(seg.start)} -> ${formatTimestamp(seg.end)} (${formatTimestamp(seg.end - seg.start)})`);
   });
 
   // OCR score changes on active frames belonging to this game
+  const gameStartLimit = segments.length > 0 ? segments[0].start : 0;
   const gameEndLimit = segments.length > 0 ? segments[segments.length - 1].end : info.duration;
   console.log('\nScanning scoreboard for goal events ...');
-  const worker = await createWorker('eng');
   await worker.setParameters({
     tessedit_char_whitelist: '0123456789-',
     tessedit_pageseg_mode: '7', // Single text line
@@ -502,7 +623,7 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
   const readings = [];
 
   for (const frame of frames) {
-    if (!frame.hasScoreboard || frame.time > gameEndLimit) {
+    if (!frame.hasScoreboard || frame.time < gameStartLimit || frame.time > gameEndLimit) {
       prevBits = null;
       continue;
     }
@@ -565,6 +686,11 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
   for (let i = 1; i < readings.length; i++) {
     const cur = readings[i];
     const next = readings[i + 1];
+
+    if (cur.left === 0 && cur.right === 0 && (confirmed.left > 0 || confirmed.right > 0) && goals.length === 0) {
+      confirmed = { left: 0, right: 0 };
+      continue;
+    }
 
     const leftDiff = cur.left - confirmed.left;
     const rightDiff = cur.right - confirmed.right;

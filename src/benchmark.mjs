@@ -36,10 +36,10 @@ function compareGame(controlPath) {
   const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
   const tol = control.tolerances || {};
   const isFallback = Boolean(plan.usedFallback);
-  const startEarlyTol = Math.max(isFallback ? 25 : 0, tol.periodStartEarlySec ?? tol.periodStartSec ?? 15);
-  const startLateTol = Math.max(isFallback ? 5 : 0, tol.periodStartLateSec ?? tol.periodStartSec ?? 15);
-  const endTol = Math.max(isFallback ? 10 : 0, tol.periodEndSec ?? 10);
-  const goalTol = Math.max(isFallback ? 15 : 0, tol.goalRawSec ?? 15);
+  const startEarlyTol = tol.periodStartEarlySec ?? tol.periodStartSec ?? (isFallback ? 25 : 15);
+  const startLateTol = tol.periodStartLateSec ?? tol.periodStartSec ?? (isFallback ? 5 : 15);
+  const endTol = tol.periodEndSec ?? (isFallback ? 10 : 10);
+  const goalTol = tol.goalRawSec ?? 15;
 
   const lines = [];
   let passed = true;

@@ -62,7 +62,13 @@ function parseArgs(argv) {
     else if (a === '--no-ui') args.useUi = false;
     else if (a === '--keep-temp') args.keepTemp = true;
     else if (a === '--force-fallback') args.forceFallback = true;
-    else if (!a.startsWith('-') && !args.input) args.input = a;
+    else if (!a.startsWith('-')) {
+      if (!args.input) args.input = a;
+      else {
+        console.error(`Unexpected argument: "${a}". If specifying --upscale, use 1080p, 1440p, or 4k.`);
+        process.exit(1);
+      }
+    }
   }
   return args;
 }

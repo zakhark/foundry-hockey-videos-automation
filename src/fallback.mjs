@@ -411,9 +411,9 @@ function refinePeriodEndWithHorn(ffmpegBin, inputPath, approxEnd, duration, isFi
 /**
  * Returns up to `topK` separated (>= 15s apart) whistle/cheer + quiet-stoppage candidates near estimatedRawTime.
  */
-function findGoalCandidatesAudio(ffmpegBin, inputPath, estimatedRawTime, minStart, segEnd, topK = 3) {
-  const winStart = Math.max(minStart, estimatedRawTime - 120);
-  const winEnd = Math.min(segEnd, estimatedRawTime + 120);
+function findGoalCandidatesAudio(ffmpegBin, inputPath, estimatedRawTime, minStart, segEnd, topK = 3, searchHalfWin = 120) {
+  const winStart = Math.max(minStart, estimatedRawTime - searchHalfWin);
+  const winEnd = Math.min(segEnd, estimatedRawTime + searchHalfWin);
   if (winEnd <= winStart + 15) {
     return [{ rawTime: Math.round(Math.max(minStart, estimatedRawTime)), method: 'clock-estimate' }];
   }
@@ -667,17 +667,13 @@ async function verifyFaceoffCandidatesWithVision(ffmpegBin, inputPath, pNum, can
   return candidates.slice(0, expectedCount);
 }
 
-function alignFaceoffsToGoals(faceoffTimes, periodGoals, seg, periodLenSec, maxDistSec = 105) {
+function alignFaceoffsToGoals(faceoffTimes, periodGoals, seg, periodLenSec) {
   const ests = periodGoals.map((g) => estimateGoalRawTime(g.item, seg, periodLenSec) + 20);
-  const validFo = faceoffTimes.filter((t) => ests.some((e) => Math.abs(t - e) <= maxDistSec));
-  const m = validFo.length;
+  const m = faceoffTimes.length;
   const n = periodGoals.length;
   if (m === 0) return [];
   if (m === n) {
-    return validFo
-      .map((t, i) => [periodGoals[i].idx, t, Math.abs(t - ests[i])])
-      .filter(([, , dist]) => dist <= maxDistSec)
-      .map(([gIdx, t]) => [gIdx, t]);
+    return faceoffTimes.map((t, i) => [periodGoals[i].idx, t]);
   }
   const dp = Array.from({ length: m + 1 }, () => Array(n + 1).fill(Infinity));
   const take = Array.from({ length: m + 1 }, () => Array(n + 1).fill(false));
@@ -685,7 +681,7 @@ function alignFaceoffsToGoals(faceoffTimes, periodGoals, seg, periodLenSec, maxD
   for (let i = 1; i <= m; i++) {
     for (let j = i; j <= n; j++) {
       const skip = dp[i][j - 1];
-      const matchCost = dp[i - 1][j - 1] + Math.abs(validFo[i - 1] - ests[j - 1]);
+      const matchCost = dp[i - 1][j - 1] + Math.abs(faceoffTimes[i - 1] - ests[j - 1]);
       if (matchCost <= skip) {
         dp[i][j] = matchCost;
         take[i][j] = true;
@@ -699,9 +695,7 @@ function alignFaceoffsToGoals(faceoffTimes, periodGoals, seg, periodLenSec, maxD
   let j = n;
   while (i > 0 && j > 0) {
     if (take[i][j]) {
-      if (Math.abs(validFo[i - 1] - ests[j - 1]) <= maxDistSec) {
-        matched.push([periodGoals[j - 1].idx, validFo[i - 1]]);
-      }
+      matched.push([periodGoals[j - 1].idx, faceoffTimes[i - 1]]);
       i--;
     }
     j--;
@@ -803,18 +797,13 @@ async function detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments,
       }
     }
 
-    const ests = periodGoals.map((g) => estimateGoalRawTime(g.item, seg, periodLenSec) + 20);
-    const maxDistSec = 105;
-    const nearEsts = deduped.filter((t) => ests.some((est) => Math.abs(t - est) <= maxDistSec));
-    const candidatePool = nearEsts.length > 0 ? nearEsts : deduped;
-
-    let finalTimes = candidatePool;
-    if (candidatePool.length > periodGoals.length) {
+    let finalTimes = deduped;
+    if (deduped.length > periodGoals.length) {
       finalTimes = await verifyFaceoffCandidatesWithVision(
         ffmpegBin,
         inputPath,
         pNum,
-        candidatePool,
+        deduped,
         periodGoals,
         seg,
         periodLenSec,
@@ -824,7 +813,7 @@ async function detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments,
     }
 
     if (finalTimes.length > 0) {
-      for (const [goalIdx, foTime] of alignFaceoffsToGoals(finalTimes, periodGoals, seg, periodLenSec, maxDistSec)) {
+      for (const [goalIdx, foTime] of alignFaceoffsToGoals(finalTimes, periodGoals, seg, periodLenSec)) {
         faceoffByGoalIdx.set(goalIdx, foTime);
       }
     }
@@ -864,35 +853,10 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
         if (retryParsed?.periods?.length > (parsed?.periods?.length || 0)) parsed = retryParsed;
       }
       if (parsed?.periods?.length) {
-        if (parsed.periods.length === 1 && expectedPeriods === 3) {
-          const s0 = parsed.periods[0].start;
-          const e0 = parsed.periods[0].end;
-          if (e0 - s0 > 2200) {
-            const pLen = (e0 - s0) / 3;
-            parsed.periods = [
-              { start: s0, end: Math.round(s0 + pLen - 1) },
-              { start: Math.round(s0 + pLen), end: Math.round(s0 + 2 * pLen - 1) },
-              { start: Math.round(s0 + 2 * pLen), end: e0 },
-            ];
-          }
-        } else if (parsed.periods.length === 2 && expectedPeriods === 3) {
-          const len0 = parsed.periods[0].end - parsed.periods[0].start;
-          const len1 = parsed.periods[1].end - parsed.periods[1].start;
-          if (len0 > len1 * 1.4 && len0 > 2000) {
-            const mid = Math.round((parsed.periods[0].start + parsed.periods[0].end) / 2);
-            parsed.periods = [
-              { start: parsed.periods[0].start, end: mid - 1 },
-              { start: mid, end: parsed.periods[0].end },
-              parsed.periods[1],
-            ];
-          } else if (len1 > len0 * 1.4 && len1 > 2000) {
-            const mid = Math.round((parsed.periods[1].start + parsed.periods[1].end) / 2);
-            parsed.periods = [
-              parsed.periods[0],
-              { start: parsed.periods[1].start, end: mid - 1 },
-              { start: mid, end: parsed.periods[1].end },
-            ];
-          }
+        if (parsed.periods.length < expectedPeriods) {
+          console.warn(
+            `\nWarning: Vision detected ${parsed.periods.length} of ${expectedPeriods} expected period(s); preserving observed boundaries for review.`
+          );
         }
         let refined = parsed.periods.map((seg, idx) => {
           const isFinal = idx === parsed.periods.length - 1;
@@ -946,7 +910,8 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
       lastAnchorByPeriod[pIdx] = rawTime;
     }
 
-    // Estimate raw time for every goal (using same-period faceoff+audio anchor when available)
+    // Estimate raw time for every goal (using same-period faceoff+audio anchor scaled by wall-time ratio)
+    const anchorDistByIdx = new Map();
     const refinedEstByIdx = summary.map((item, idx) => {
       if (anchorRawByIdx.has(idx)) return anchorRawByIdx.get(idx);
       const pIdx = Math.max(0, (Number(item.period) || 1) - 1);
@@ -963,7 +928,10 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
       if (bestAnchorIdx !== null && itemClock !== null) {
         const anchorClock = parseGoalClockSec(summary[bestAnchorIdx].clockTime);
         if (anchorClock !== null) {
-          const est = anchorRawByIdx.get(bestAnchorIdx) + (anchorClock - itemClock) + 30 * (idx - bestAnchorIdx);
+          const wallScale = Math.max(1.0, (seg.end - seg.start) / periodLenSec);
+          const clockDelta = anchorClock - itemClock;
+          anchorDistByIdx.set(idx, Math.abs(clockDelta));
+          const est = anchorRawByIdx.get(bestAnchorIdx) + clockDelta * wallScale;
           return Math.max(seg.start + 5, Math.min(seg.end - 5, est));
         }
       }
@@ -1010,7 +978,9 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
         }
         maxEnd = Math.max(minStart + 16, maxEnd);
         const clampedEst = Math.min(maxEnd - 4, Math.max(estRaw, minStart + 4));
-        const candidates = findGoalCandidatesAudio(ffmpegBin, inputPath, clampedEst, minStart, maxEnd, 3);
+        const anchorGap = anchorDistByIdx.get(idx) ?? 0;
+        const searchHalfWin = Math.min(240, 120 + Math.round(anchorGap * 0.25));
+        const candidates = findGoalCandidatesAudio(ffmpegBin, inputPath, clampedEst, minStart, maxEnd, 3, searchHalfWin);
         lastRawByPeriod[pIdx] = candidates[0].rawTime;
         const entry = {
           item,

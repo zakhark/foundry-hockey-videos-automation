@@ -44,8 +44,12 @@ function parseArgs(argv) {
       args.processFlags.push(a, argv[++i]);
     } else if (['--privacy', '--title', '--description'].includes(a) && argv[i + 1]) {
       args.uploadFlags.push(a, argv[++i]);
-    } else if (!a.startsWith('-') && !args.target) {
-      args.target = a;
+    } else if (!a.startsWith('-')) {
+      if (!args.target) args.target = a;
+      else {
+        console.error(`Unexpected argument: "${a}". If specifying --upscale, use 1080p, 1440p, or 4k.`);
+        process.exit(1);
+      }
     }
   }
   return args;

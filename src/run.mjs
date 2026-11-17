@@ -26,7 +26,10 @@ function parseArgs(argv) {
     else if (a === '--review') args.processFlags.push(a);
     else if (a === '--upscale') {
       args.processFlags.push(a);
-      if (argv[i + 1] && !argv[i + 1].startsWith('-')) args.processFlags.push(argv[++i]);
+      const next = argv[i + 1]?.toLowerCase();
+      if (next && ['1080p', '1440p', '2160p', '4k'].includes(next)) {
+        args.processFlags.push(argv[++i]);
+      }
     }
     else if (a === '--no-ui' || a === '--yes' || a === '-y') {
       args.processFlags.push(a);

@@ -48,9 +48,9 @@ function parseArgs(argv) {
     else if (a === '--end-blur' && argv[i + 1]) args.endBlurSec = Math.max(0, Number(argv[++i]) || 0);
     else if (a === '--plan' && argv[i + 1]) args.planPath = argv[++i];
     else if (a === '--upscale') {
-      const next = argv[i + 1];
-      if (next && !next.startsWith('-')) {
-        args.upscale = next.toLowerCase();
+      const next = argv[i + 1]?.toLowerCase();
+      if (next && Object.hasOwn(UPSCALE_DIMENSIONS, next)) {
+        args.upscale = next;
         i++;
       } else {
         args.upscale = '1440p';

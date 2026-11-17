@@ -24,6 +24,10 @@ function parseArgs(argv) {
     if (a === '--skip-download') args.skipDownload = true;
     else if (a === '--skip-upload') args.skipUpload = true;
     else if (a === '--review') args.processFlags.push(a);
+    else if (a === '--upscale') {
+      args.processFlags.push(a);
+      if (argv[i + 1] && !argv[i + 1].startsWith('-')) args.processFlags.push(argv[++i]);
+    }
     else if (a === '--no-ui' || a === '--yes' || a === '-y') {
       args.processFlags.push(a);
       args.uploadFlags.push(a);

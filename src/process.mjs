@@ -31,6 +31,7 @@ function parseArgs(argv) {
     planPath: null,
     keepTemp: false,
     forceFallback: false,
+    upscale: null,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -46,6 +47,15 @@ function parseArgs(argv) {
     else if (a === '--post-game' && argv[i + 1]) args.postGameSec = Math.max(0, Number(argv[++i]) || 60);
     else if (a === '--end-blur' && argv[i + 1]) args.endBlurSec = Math.max(0, Number(argv[++i]) || 0);
     else if (a === '--plan' && argv[i + 1]) args.planPath = argv[++i];
+    else if (a === '--upscale') {
+      const next = argv[i + 1];
+      if (next && !next.startsWith('-')) {
+        args.upscale = next.toLowerCase();
+        i++;
+      } else {
+        args.upscale = '1440p';
+      }
+    }
     else if (a === '--analyze-only') args.analyzeOnly = true;
     else if (a === '--yes' || a === '-y') args.yes = true;
     else if (a === '--review') args.review = true;
@@ -820,7 +830,14 @@ function escapeDrawtext(text) {
   return text.replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "\\'");
 }
 
-async function renderEditedVideo(ffmpegBin, plan, outPath) {
+const UPSCALE_DIMENSIONS = {
+  '1080p': '1920:1080',
+  '1440p': '2560:1440',
+  '2160p': '3840:2160',
+  '4k': '3840:2160',
+};
+
+async function renderEditedVideo(ffmpegBin, plan, outPath, upscale = null) {
   const { segments, date, teams } = plan;
   const fadeSec = plan.transitionSec ?? 1.0;
   const endBlurSec = plan.endBlurSec ?? 1.5;
@@ -898,7 +915,18 @@ async function renderEditedVideo(ffmpegBin, plan, outPath) {
     finalAudioLabel = '[aout]';
   }
 
-  console.log(`\nRendering edited video (${fadeSec > 0 ? `${fadeSec}s cross-dissolve` : 'hard cuts'}, ${endBlurSec}s end blur) -> ${outPath}`);
+  const scaleDims = upscale ? UPSCALE_DIMENSIONS[upscale] : null;
+  if (upscale && !scaleDims) {
+    throw new Error(`Unsupported --upscale preset "${upscale}". Use 1080p, 1440p, or 4k.`);
+  }
+  if (scaleDims) {
+    filterParts.push(`${currentVideoLabel}scale=${scaleDims}:flags=lanczos[vscaled]`);
+    currentVideoLabel = '[vscaled]';
+  }
+
+  console.log(
+    `\nRendering edited video (${fadeSec > 0 ? `${fadeSec}s cross-dissolve` : 'hard cuts'}, ${endBlurSec}s end blur${scaleDims ? `, upscale ${upscale} (${scaleDims})` : ''}) -> ${outPath}`
+  );
   await runCommand(
     ffmpegBin,
     [
@@ -1136,7 +1164,7 @@ async function main() {
       console.log('--------------------------');
     }
 
-    await renderEditedVideo(ffmpegBin, plan, outPath);
+    await renderEditedVideo(ffmpegBin, plan, outPath, args.upscale);
     console.log(`\nDone! Edited video saved to: ${outPath}`);
   } finally {
     if (!args.keepTemp && fs.existsSync(tempDir)) {

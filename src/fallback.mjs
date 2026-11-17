@@ -904,6 +904,14 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
         if (segments.length > 0 && segments[0].start > 0) {
           segments[0].start = Math.max(0, segments[0].start - 10);
         }
+        for (let i = 1; i < segments.length; i++) {
+          if (segments[i].start < segments[i - 1].end) {
+            const midBoundary = Number(((segments[i - 1].end + segments[i].start) / 2).toFixed(2));
+            segments[i - 1].end = Math.max(segments[i - 1].start + 10, midBoundary);
+            segments[i].start = Math.max(segments[i - 1].end + 1, segments[i].start);
+          }
+        }
+        segments = segments.filter((s) => s.end > s.start + 10);
         console.log(`\nVision + horn + start-zoom detected ${segments.length} period(s) (with 10s pre-P1 padding).`);
       }
     } catch (err) {

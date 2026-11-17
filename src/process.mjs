@@ -313,15 +313,11 @@ async function refineSegmentsWithClock(segments, frames, worker, duration) {
         const { data } = await worker.recognize(buf);
         const txt = data.text.trim();
         if (/^(12|15|20):00$/.test(txt)) {
-          const hadDropout = segFrames[k].time - segFrames[k - 1].time > SAMPLE_INTERVAL_SEC;
-          let isNearZero = hadDropout;
-          if (!isNearZero) {
-            const prevBuf = extractClockBoxBuffer(readPng(segFrames[k - 1].filePath));
-            const { data: prevData } = await worker.recognize(prevBuf);
-            const prevTxt = prevData.text.trim();
-            // Tesseract occasionally misreads "00:xx" as "40:xx" or "30:xx"
-            isNearZero = /^(0?0|30|40):\d{2}$/.test(prevTxt);
-          }
+          const prevBuf = extractClockBoxBuffer(readPng(segFrames[k - 1].filePath));
+          const { data: prevData } = await worker.recognize(prevBuf);
+          const prevTxt = prevData.text.trim();
+          // Tesseract occasionally misreads "00:xx" as "40:xx" or "30:xx"
+          const isNearZero = /^(0?0|30|40):\d{2}$/.test(prevTxt);
           if (isNearZero) {
             let buzzerIdx = k - 1;
             while (buzzerIdx > 0 && diffRatio(segFrames[buzzerIdx - 1].clockBits, segFrames[k - 1].clockBits) <= 0.025) {
@@ -346,12 +342,23 @@ async function refineSegmentsWithClock(segments, frames, worker, duration) {
     let seenPeriodStartMin = null;
 
     for (let m = 0; m <= maxScan; m++) {
-      if (seenPeriodStartMin === null && (m === 0 || (m < pFrames.length - 1 && diffRatio(pFrames[m].clockBits, pFrames[m + 1].clockBits) <= 0.025))) {
-        const initBuf = extractClockBoxBuffer(readPng(pFrames[m].filePath));
-        const { data: initData } = await worker.recognize(initBuf);
-        const initMatch = initData.text.trim().match(/^(12|15|20):00$/);
-        if (initMatch) {
-          seenPeriodStartMin = Number(initMatch[1]);
+      if (seenPeriodStartMin === null) {
+        const isStaticOrFirst = m === 0 || (m < pFrames.length - 1 && diffRatio(pFrames[m].clockBits, pFrames[m + 1].clockBits) <= 0.025);
+        const isMoving = m > 0 && diffRatio(pFrames[m].clockBits, pFrames[m - 1].clockBits) > 0.025;
+        if (isStaticOrFirst || isMoving) {
+          const initBuf = extractClockBoxBuffer(readPng(pFrames[m].filePath));
+          const { data: initData } = await worker.recognize(initBuf);
+          const initTxt = initData.text.trim();
+          const initMatch = initTxt.match(/^(12|15|20):00$/);
+          if (initMatch && isStaticOrFirst) {
+            seenPeriodStartMin = Number(initMatch[1]);
+          } else if (isMoving) {
+            const curClock = initTxt.match(/^(\d{1,2}):(\d{2})$/);
+            // If an in-progress period countdown (>= 03:00, not P:00) is already running before any P:00, leave seg.start untouched
+            if (curClock && Number(curClock[1]) >= 3 && !initMatch) {
+              break;
+            }
+          }
         }
       }
 
@@ -632,10 +639,60 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
     }
 
     if (groups.length > 1) {
+      const targetNames = [args.leftTeam, args.rightTeam]
+        .filter(Boolean)
+        .map((t) => t.toLowerCase().replace(/[^a-z0-9]/g, ''));
+
+      if (targetNames.length > 0) {
+        await worker.setParameters({
+          tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ',
+          tessedit_pageseg_mode: '7',
+        });
+        for (const g of groups) {
+          const midSeg = g.segs[Math.floor(g.segs.length / 2)];
+          const segFrames = frames.filter((f) => f.hasScoreboard && f.time >= midSeg.start && f.time <= midSeg.end);
+          const midFrame = segFrames[Math.floor(segFrames.length / 2)];
+          let teamMatchScore = 0;
+          if (midFrame) {
+            const png = readPng(midFrame.filePath);
+            for (const [x0, y0, w, h] of [[20, 26, 78, 26], [182, 26, 78, 26]]) {
+              const out = new PNG({ width: w * 3 + 20, height: h * 3 + 20 });
+              out.data.fill(255);
+              for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                  const idx = ((y0 + y) * png.width + (x0 + x)) * 4;
+                  const val = (png.data[idx] + png.data[idx + 1] + png.data[idx + 2]) / 3 < 140 ? 0 : 255;
+                  for (let sy = 0; sy < 3; sy++) {
+                    for (let sx = 0; sx < 3; sx++) {
+                      const oidx = ((10 + y * 3 + sy) * out.width + (10 + x * 3 + sx)) * 4;
+                      out.data[oidx] = val;
+                      out.data[oidx + 1] = val;
+                      out.data[oidx + 2] = val;
+                      out.data[oidx + 3] = 255;
+                    }
+                  }
+                }
+              }
+              const { data } = await worker.recognize(PNG.sync.write(out));
+              const ocrWord = data.text.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+              if (ocrWord.length >= 3 && targetNames.some((t) => t.includes(ocrWord) || ocrWord.includes(t.slice(0, 5)))) {
+                teamMatchScore++;
+              }
+            }
+          }
+          g.teamMatchScore = teamMatchScore;
+        }
+      }
+
       for (const g of groups) {
         g.totalDur = g.segs.reduce((sum, s) => sum + (s.end - s.start), 0);
       }
-      const bestGroup = groups.reduce((best, g) => (g.totalDur > best.totalDur ? g : best), groups[0]);
+      const bestGroup = groups.reduce((best, g) => {
+        if ((g.teamMatchScore || 0) !== (best.teamMatchScore || 0)) {
+          return (g.teamMatchScore || 0) > (best.teamMatchScore || 0) ? g : best;
+        }
+        return g.totalDur > best.totalDur ? g : best;
+      }, groups[0]);
       for (const g of groups) {
         if (g === bestGroup) continue;
         const first = g.segs[0];

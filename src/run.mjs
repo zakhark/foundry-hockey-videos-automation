@@ -24,6 +24,13 @@ function parseArgs(argv) {
     if (a === '--skip-download') args.skipDownload = true;
     else if (a === '--skip-upload') args.skipUpload = true;
     else if (a === '--review') args.processFlags.push(a);
+    else if (a === '--upscale') {
+      args.processFlags.push(a);
+      const next = argv[i + 1]?.toLowerCase();
+      if (next && ['1080p', '1440p', '2160p', '4k'].includes(next)) {
+        args.processFlags.push(argv[++i]);
+      }
+    }
     else if (a === '--no-ui' || a === '--yes' || a === '-y') {
       args.processFlags.push(a);
       args.uploadFlags.push(a);
@@ -37,8 +44,12 @@ function parseArgs(argv) {
       args.processFlags.push(a, argv[++i]);
     } else if (['--privacy', '--title', '--description'].includes(a) && argv[i + 1]) {
       args.uploadFlags.push(a, argv[++i]);
-    } else if (!a.startsWith('-') && !args.target) {
-      args.target = a;
+    } else if (!a.startsWith('-')) {
+      if (!args.target) args.target = a;
+      else {
+        console.error(`Unexpected argument: "${a}". If specifying --upscale, use 1080p, 1440p, or 4k.`);
+        process.exit(1);
+      }
     }
   }
   return args;

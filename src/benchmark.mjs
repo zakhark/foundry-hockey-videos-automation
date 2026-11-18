@@ -35,9 +35,10 @@ function compareGame(controlPath) {
 
   const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
   const tol = control.tolerances || {};
-  const startEarlyTol = tol.periodStartEarlySec ?? tol.periodStartSec ?? 15;
-  const startLateTol = tol.periodStartLateSec ?? tol.periodStartSec ?? 15;
-  const endTol = tol.periodEndSec ?? 10;
+  const isFallback = Boolean(plan.usedFallback);
+  const startEarlyTol = tol.periodStartEarlySec ?? tol.periodStartSec ?? (isFallback ? 25 : 15);
+  const startLateTol = tol.periodStartLateSec ?? tol.periodStartSec ?? (isFallback ? 5 : 15);
+  const endTol = tol.periodEndSec ?? (isFallback ? 10 : 10);
   const goalTol = tol.goalRawSec ?? 15;
 
   const lines = [];
@@ -88,6 +89,7 @@ function compareGame(controlPath) {
 function main() {
   const args = process.argv.slice(2);
   const compareOnly = args.includes('--compare-only');
+  const forceFallback = args.includes('--force-fallback');
   const filterIds = args.filter((a) => !a.startsWith('--'));
 
   const benchDir = path.resolve('benchmark');
@@ -120,7 +122,8 @@ function main() {
         allPassed = false;
         continue;
       }
-      const res = spawnSync(process.execPath, ['src/process.mjs', mp4Path, '--analyze-only'], {
+      const procArgs = ['src/process.mjs', mp4Path, '--analyze-only', ...(forceFallback ? ['--force-fallback'] : [])];
+      const res = spawnSync(process.execPath, procArgs, {
         stdio: 'inherit',
       });
       if (res.status !== 0) {

@@ -11,7 +11,8 @@
     "process": "node src/process.mjs",
     "yt-auth": "node src/upload.mjs --auth",
     "upload": "node src/upload.mjs",
-    "benchmark": "node src/benchmark.mjs"
+    "benchmark": "node src/benchmark.mjs",
+    "analytics": "node src/analytics.mjs"
   },
   "dependencies": {
     "googleapis": "^144.0.0",

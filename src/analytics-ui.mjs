@@ -642,10 +642,15 @@ function fromDisplay(cx, cy, plotEnd) {
   };
 }
 
+function goalSeekTime(m) {
+  return Number.isFinite(Number(m?.seekTime)) ? Number(m.seekTime) : Number(m?.rawTime || 0);
+}
+
 function clipWindow() {
   const m = activeMeta();
-  const s = Math.max(0, m.rawTime - 12);
-  const e = Math.min(Number(STATE.duration) || (m.rawTime + 8), m.rawTime + 8);
+  const baseT = goalSeekTime(m);
+  const s = Math.max(0, baseT - 12);
+  const e = Math.min(Number(STATE.duration) || (baseT + 8), baseT + 8);
   return { s, e: Math.max(s + 1, e) };
 }
 
@@ -772,7 +777,7 @@ function renderVideoOverlay() {
     const x0 = clamp(ux - cw / 2, 0, 1000 - cw);
     const y0 = clamp(vy - ch / 2, 0, 562.5 - ch);
     parts.push('<rect x="' + x0.toFixed(1) + '" y="' + y0.toFixed(1) + '" width="' + cw + '" height="' + ch.toFixed(1) + '" fill="none" stroke="#facc15" stroke-width="2.5" stroke-dasharray="10 6"/>');
-    parts.push('<text x="' + (x0 + 8).toFixed(1) + '" y="' + (y0 + 20).toFixed(1) + '" fill="#facc15" font-size="14" font-weight="700">AI SHOOTER CROP PREVIEW (' + fmtTime(ann.shotTime ?? activeMeta().rawTime) + ')</text>');
+    parts.push('<text x="' + (x0 + 8).toFixed(1) + '" y="' + (y0 + 20).toFixed(1) + '" fill="#facc15" font-size="14" font-weight="700">AI SHOOTER CROP PREVIEW (' + fmtTime(ann.shotTime ?? goalSeekTime(activeMeta())) + ')</text>');
     parts.push('<circle cx="' + ux.toFixed(1) + '" cy="' + vy.toFixed(1) + '" r="14" fill="none" stroke="#ef4444" stroke-width="3"/>');
     parts.push('<line x1="' + (ux - 22).toFixed(1) + '" y1="' + vy.toFixed(1) + '" x2="' + (ux + 22).toFixed(1) + '" y2="' + vy.toFixed(1) + '" stroke="#ef4444" stroke-width="2.5"/>');
     parts.push('<line x1="' + ux.toFixed(1) + '" y1="' + (vy - 22).toFixed(1) + '" x2="' + ux.toFixed(1) + '" y2="' + (vy + 22).toFixed(1) + '" stroke="#ef4444" stroke-width="2.5"/>');
@@ -794,7 +799,7 @@ function updateScrubBar() {
   const t = Number(vid.currentTime) || s;
   document.getElementById('scrubFill').style.width = pct(t);
   document.getElementById('scrubHead').style.left = pct(t);
-  document.getElementById('scrubPlan').style.left = pct(activeMeta().rawTime);
+  document.getElementById('scrubPlan').style.left = pct(goalSeekTime(activeMeta()));
   const ann = activeAnn();
   const sMark = document.getElementById('scrubShot');
   if (Number.isFinite(ann.shotTime)) { sMark.style.display = 'block'; sMark.style.left = pct(ann.shotTime); } else { sMark.style.display = 'none'; }
@@ -934,7 +939,7 @@ function renderActiveEditor(seekVideo = false) {
   const gm = activeMeta();
   const ag = activeGoal();
   const ann = activeAnn();
-  document.getElementById('activeGoalHeader').textContent = 'G' + gm.goalNum + ' (' + gm.score + ') · ' + gm.team + ' · P' + gm.period + ' ' + gm.rawTimestamp;
+  document.getElementById('activeGoalHeader').textContent = 'G' + gm.goalNum + ' (' + gm.score + ') · ' + gm.team + ' · P' + gm.period + ' ' + (gm.seekTimestamp || gm.rawTimestamp);
   document.querySelectorAll('#netToggle button').forEach((b) => b.classList.toggle('active', b.dataset.end === ag.attackingEnd));
   document.getElementById('chkLockPin').checked = Boolean(ann.pinLocked);
   document.getElementById('chkVerified').checked = Boolean(ag.verified);
@@ -951,7 +956,7 @@ function renderActiveEditor(seekVideo = false) {
   renderVideoOverlay();
   renderGoalStrip();
   if (seekVideo) {
-    const targetT = Number.isFinite(ann.shotTime) ? ann.shotTime : Math.max(0, gm.rawTime - 1.5);
+    const targetT = Number.isFinite(ann.shotTime) ? ann.shotTime : Math.max(0, goalSeekTime(gm) - 1.5);
     vid.currentTime = targetT;
   }
   updateScrubBar();
@@ -978,7 +983,7 @@ document.getElementById('btnPlay').addEventListener('click', () => {
 vid.addEventListener('timeupdate', () => {
   document.getElementById('curTime').textContent = fmtTime(vid.currentTime);
   if (document.getElementById('chkLoop').checked && !vid.paused) {
-    const t = activeMeta().rawTime;
+    const t = goalSeekTime(activeMeta());
     if (vid.currentTime >= t + 3 || vid.currentTime < t - 9) vid.currentTime = Math.max(0, t - 8);
   }
   updateScrubBar();
@@ -987,18 +992,20 @@ vid.addEventListener('loadedmetadata', () => selectGoal(0));
 document.getElementById('speedSel').addEventListener('change', (e) => { vid.playbackRate = Number(e.target.value) || 1; });
 document.getElementById('btnJumpGoal').addEventListener('click', () => {
   const ann = activeAnn();
-  vid.currentTime = Number.isFinite(ann.shotTime) ? ann.shotTime : Math.max(0, activeMeta().rawTime - 1.5);
+  vid.currentTime = Number.isFinite(ann.shotTime) ? ann.shotTime : Math.max(0, goalSeekTime(activeMeta()) - 1.5);
 });
 document.getElementById('btnMarkShot').addEventListener('click', () => {
-  activeAnn().shotTime = Number((vid.currentTime || 0).toFixed(2));
-  setStatus('Marked G' + activeMeta().goalNum + ' shot frame at ' + fmtTime(activeAnn().shotTime), 'ok');
+  const ann = activeAnn();
+  ann.shotTime = Number((vid.currentTime || 0).toFixed(2));
+  ann.timeline = STATE.videoTimeline || 'raw';
+  setStatus('Marked G' + activeMeta().goalNum + ' shot frame at ' + fmtTime(ann.shotTime), 'ok');
   renderGoalStrip();
   renderVideoOverlay();
   updateScrubBar();
 });
 document.getElementById('btnClearClicks').addEventListener('click', () => {
   const ann = activeAnn();
-  delete ann.shotTime; delete ann.clickNorm; delete ann.passTime; delete ann.passClickNorm;
+  delete ann.shotTime; delete ann.clickNorm; delete ann.passTime; delete ann.passClickNorm; delete ann.timeline;
   setStatus('Cleared frame markers for G' + activeMeta().goalNum + '.');
   renderGoalStrip();
   renderVideoOverlay();
@@ -1130,6 +1137,7 @@ vidOverlay.addEventListener('click', async (e) => {
 
   if (clickMode === 'shooter') {
     ann.shotTime = t;
+    ann.timeline = STATE.videoTimeline || 'raw';
     ann.clickNorm = { u, v };
     if (projPt) {
       ag.shotLocation = projPt;
@@ -1147,10 +1155,12 @@ vidOverlay.addEventListener('click', async (e) => {
     }
   } else if (clickMode === 'passer') {
     ann.passTime = t;
+    ann.timeline = STATE.videoTimeline || 'raw';
     ann.passClickNorm = { u, v };
     if (projPt) {
       ag.passOrigin = projPt;
       if (ann.pinLocked) ann.lockedPassOrigin = Object.assign({}, projPt);
+      else delete ann.lockedPassOrigin;
       markActiveVerified();
       updateMetricsBar();
       renderRink();
@@ -1223,7 +1233,7 @@ document.getElementById('btnVerifyAll').addEventListener('click', () => {
 });
 document.getElementById('btnClearPass').addEventListener('click', () => {
   activeGoal().passOrigin = null;
-  delete activeAnn().lockedPassOrigin;
+  activeAnn().lockedPassOrigin = null;
   updateMetricsBar();
   renderRink();
 });
@@ -1254,6 +1264,7 @@ function applyRinkPoint(e) {
   } else {
     ag.passOrigin = norm;
     if (ann.pinLocked) ann.lockedPassOrigin = Object.assign({}, norm);
+    else delete ann.lockedPassOrigin;
   }
   markActiveVerified();
   updateMetricsBar();
@@ -1429,6 +1440,7 @@ renderActiveEditor(false);
 
 export async function startAnalyticsUiServer({
   videoPath,
+  videoTimeline = 'raw',
   duration,
   plan,
   meta,
@@ -1462,6 +1474,7 @@ export async function startAnalyticsUiServer({
   const htmlState = {
     token,
     videoPath,
+    videoTimeline,
     duration,
     outJsonPath,
     outHtmlPath,

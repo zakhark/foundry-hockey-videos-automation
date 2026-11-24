@@ -211,20 +211,19 @@ export function mergeAiProviders(existingRaw, providerUpdates) {
 
 function parseEnvFileMap(rootDir) {
   const envMap = {};
-  for (const envPath of [path.join(rootDir, '.auth', '.env'), path.join(rootDir, '.env')]) {
-    if (!fs.existsSync(envPath)) continue;
-    for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eq = trimmed.indexOf('=');
-      if (eq === -1) continue;
-      const key = trimmed.slice(0, eq).trim();
-      let val = trimmed.slice(eq + 1).trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-        val = val.slice(1, -1).replace(/\\"/g, '"');
-      }
-      envMap[key] = val;
+  const envPath = path.join(rootDir, '.env');
+  if (!fs.existsSync(envPath)) return envMap;
+  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let val = trimmed.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1).replace(/\\"/g, '"');
     }
+    envMap[key] = val;
   }
   return envMap;
 }
@@ -286,7 +285,6 @@ function checkChromiumBinary() {
 export function collectSetupStatus(rootDir = ROOT_DIR) {
   const absRoot = path.resolve(rootDir);
   const envPath = path.join(absRoot, '.env');
-  const authEnvPath = path.join(absRoot, '.auth', '.env');
   const aiJsonPath = path.join(absRoot, '.auth', 'ai.json');
   const browserProfileDir = path.join(absRoot, '.auth', 'browser-profile');
   const youtubeClientPath = path.join(absRoot, '.auth', 'youtube-client.json');
@@ -350,7 +348,7 @@ export function collectSetupStatus(rootDir = ROOT_DIR) {
       chromium: checkChromiumBinary(),
     },
     envFile: {
-      exists: fs.existsSync(envPath) || fs.existsSync(authEnvPath),
+      exists: fs.existsSync(envPath),
       path: envPath,
       teamName,
       siteUrl,

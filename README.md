@@ -102,7 +102,7 @@ Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest 
   - [OpenRouter setup (create account & API key)](docs/openrouter.md)
 - **Recommended `google_ai_studio` order:** `gemini-3.8-flash` (fastest and most consistent on contact sheets) → `gemini-3.7-flash` → `gemini-4-hydrogen` → `gemini-3.1-pro-preview` (recommended over `gemini-2.5-pro` for goal analytics) → `gemini-2.5-pro` → `gemini-flash-latest`. Use `retryModels` (`gemini-2.5-pro` → `gemini-4-hydrogen`) for coarse-period count retries in `src/fallback.mjs`.
 - **Recommended `openrouter` order:** `google/gemini-2.5-flash` (paid, low cost) → `google/gemma-4-31b-it:free` → `google/gemma-4-26b-a4b-it:free`. For spatial shot/assist goal analytics (`src/analytics.mjs`), `openai/gpt-6.2-sol`, `qwen/qwen4-max`, and `google/gemini-4-neon` are also available as presets.
-- **Optional fields & env fallbacks:** Set `"enabled": false` to temporarily disable a provider without deleting it. Top-level array syntax `[{ "provider": ... }]` is also supported. `GEMINI_MODEL` / `OPENROUTER_MODEL` / `ZAI_MODEL` in `.env` override the model list when set, and `src/analytics.mjs` also reads `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, and `ZAI_API_KEY` from `.env` or `.auth/.env` as fallbacks.
+- **Optional fields & env fallbacks:** Set `"enabled": false` to temporarily disable a provider without deleting it. Top-level array syntax `[{ "provider": ... }]` is also supported. `GEMINI_MODEL` / `OPENROUTER_MODEL` / `ZAI_MODEL` in `.env` override the model list when set, and `src/analytics.mjs` also reads `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, and `ZAI_API_KEY` from `.env` as fallbacks.
 
 ---
 

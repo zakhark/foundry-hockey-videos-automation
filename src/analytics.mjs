@@ -197,15 +197,99 @@ function resolveVideoInput(target) {
     throw new Error(USAGE_TEXT);
   }
   if (/^\d+$/.test(target)) {
-    for (const dir of ['downloads', 'benchmark']) {
-      const cand = path.join(ROOT_DIR, dir, `${target}.mp4`);
-      if (fs.existsSync(cand)) return cand;
+    for (const suffix of ['.mp4', '.edited.mp4']) {
+      for (const dir of ['downloads', 'benchmark']) {
+        const cand = path.join(ROOT_DIR, dir, `${target}${suffix}`);
+        if (fs.existsSync(cand)) return cand;
+      }
     }
-    throw new Error(`Could not find ${target}.mp4 in downloads/ or benchmark/.`);
+    throw new Error(`Could not find ${target}.mp4 or ${target}.edited.mp4 in downloads/ or benchmark/.`);
   }
   const abs = path.resolve(target);
   if (!fs.existsSync(abs)) throw new Error(`Video file not found: ${abs}`);
   return abs;
+}
+
+export function isEditedVideoPath(videoPath) {
+  return /\.edited\.[^.]+$/i.test(String(videoPath || ''));
+}
+
+export function mapRawTimeToEdited(rawTime, segments, transitionSec = 0) {
+  const t = Number(rawTime);
+  if (!Number.isFinite(t)) return 0;
+  if (!Array.isArray(segments) || segments.length === 0) return Math.max(0, t);
+  let offset = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const overlap = i > 0 ? transitionSec : 0;
+    if (t < seg.start) return Math.max(0, offset - overlap);
+    if (t <= seg.end) return Math.max(0, offset - overlap + (t - seg.start));
+    offset += seg.end - seg.start - overlap;
+  }
+  return Math.max(0, offset);
+}
+
+export function mapEditedTimeToRaw(editedTime, segments, transitionSec = 0) {
+  const t = Number(editedTime);
+  if (!Number.isFinite(t)) return 0;
+  if (!Array.isArray(segments) || segments.length === 0) return Math.max(0, t);
+  let offset = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const segLen = seg.end - seg.start;
+    const overlap = i > 0 ? transitionSec : 0;
+    const segStartOut = Math.max(0, offset - overlap);
+    const segEndOut = segStartOut + segLen;
+    if (i === segments.length - 1 || t <= segEndOut) {
+      return Math.max(seg.start, Math.min(seg.end, seg.start + (t - segStartOut)));
+    }
+    offset += segLen - overlap;
+  }
+  return Math.max(0, t);
+}
+
+export function getGoalVideoSeekTime(goal, plan, isEdited = false) {
+  const raw = Number(goal?.rawTime);
+  if (!isEdited) return Number.isFinite(raw) ? raw : 0;
+  const edited = Number(goal?.editedTime);
+  if (Number.isFinite(edited)) return edited;
+  if (Number.isFinite(raw)) {
+    return mapRawTimeToEdited(raw, plan?.segments, Number(plan?.transitionSec) || 0);
+  }
+  return 0;
+}
+
+export function normalizeAnnotationForTimeline(ann, targetTimeline, plan = {}) {
+  if (!ann || typeof ann !== 'object') return {};
+  const sourceTimeline = ann.timeline === 'edited' ? 'edited' : 'raw';
+  const next = { ...ann };
+  const segments = plan?.segments;
+  const transitionSec = Number(plan?.transitionSec) || 0;
+  const convert = (val) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return val;
+    if (sourceTimeline === targetTimeline) return n;
+    const mapped =
+      sourceTimeline === 'raw' && targetTimeline === 'edited'
+        ? mapRawTimeToEdited(n, segments, transitionSec)
+        : mapEditedTimeToRaw(n, segments, transitionSec);
+    return Number(mapped.toFixed(2));
+  };
+  if (Number.isFinite(Number(ann.shotTime))) next.shotTime = convert(ann.shotTime);
+  if (Number.isFinite(Number(ann.passTime))) next.passTime = convert(ann.passTime);
+  if (Number.isFinite(Number(next.shotTime)) || Number.isFinite(Number(next.passTime))) {
+    next.timeline = targetTimeline;
+  }
+  return next;
+}
+
+export function normalizeAnnotationsForTimeline(annotationsMap, targetTimeline, plan = {}) {
+  if (!annotationsMap || typeof annotationsMap !== 'object') return {};
+  const out = {};
+  for (const [k, ann] of Object.entries(annotationsMap)) {
+    out[k] = normalizeAnnotationForTimeline(ann, targetTimeline, plan);
+  }
+  return out;
 }
 
 function normalizeProviderName(name) {
@@ -268,20 +352,19 @@ export function slugifyTeam(team) {
 }
 
 export function loadEnvFiles(rootDir = ROOT_DIR) {
-  for (const envPath of [path.join(rootDir, '.auth', '.env'), path.join(rootDir, '.env')]) {
-    if (!fs.existsSync(envPath)) continue;
-    for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eq = trimmed.indexOf('=');
-      if (eq === -1) continue;
-      const key = trimmed.slice(0, eq).trim();
-      let val = trimmed.slice(eq + 1).trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-        val = val.slice(1, -1);
-      }
-      if (!process.env[key]) process.env[key] = val;
+  const envPath = path.join(rootDir, '.env');
+  if (!fs.existsSync(envPath)) return;
+  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let val = trimmed.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1).replace(/\\"/g, '"');
     }
+    if (!process.env[key]) process.env[key] = val;
   }
 }
 
@@ -1755,6 +1838,43 @@ function loadJsonFileSafe(filePath, fallback) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+export function resolveGoalCoordinates(rawJson, annotation = null) {
+  const hasLockedShot =
+    Boolean(annotation?.pinLocked) &&
+    Number.isFinite(Number(annotation?.lockedShotLocation?.x)) &&
+    Number.isFinite(Number(annotation?.lockedShotLocation?.y));
+  const shotLocation = hasLockedShot
+    ? {
+        x: clampCoord(annotation.lockedShotLocation.x, -100, 100, 78),
+        y: clampCoord(annotation.lockedShotLocation.y, -42.5, 42.5, 0),
+      }
+    : {
+        x: clampCoord(rawJson?.shotLocation?.x, -100, 100, 78),
+        y: clampCoord(rawJson?.shotLocation?.y, -42.5, 42.5, 0),
+      };
+
+  let passOrigin =
+    rawJson?.passOrigin && (rawJson.passOrigin.x !== undefined || rawJson.passOrigin.y !== undefined)
+      ? {
+          x: clampCoord(rawJson.passOrigin.x, -100, 100, shotLocation.x - 10),
+          y: clampCoord(rawJson.passOrigin.y, -42.5, 42.5, shotLocation.y),
+        }
+      : null;
+  if (Boolean(annotation?.pinLocked) && annotation && 'lockedPassOrigin' in annotation) {
+    passOrigin =
+      annotation.lockedPassOrigin &&
+      Number.isFinite(Number(annotation.lockedPassOrigin.x)) &&
+      Number.isFinite(Number(annotation.lockedPassOrigin.y))
+        ? {
+            x: clampCoord(annotation.lockedPassOrigin.x, -100, 100, shotLocation.x - 10),
+            y: clampCoord(annotation.lockedPassOrigin.y, -42.5, 42.5, shotLocation.y),
+          }
+        : null;
+  }
+
+  return { hasLockedShot, shotLocation, passOrigin };
+}
+
 async function analyzeSingleGoal({
   goal,
   idx,
@@ -1768,17 +1888,22 @@ async function analyzeSingleGoal({
   tempDir,
   args,
   annotation = null,
+  isEditedVideo = false,
 }) {
   const period = getGoalPeriod(goal.rawTime, plan.segments);
   const summaryItem = (meta.scoringSummary || [])[idx] || null;
   const isHome = goal.scoringSide === 'left';
   const scoringRoster = (isHome ? boxscore.home.skaters : boxscore.away.skaters) || [];
 
+  const targetTimeline = isEditedVideo ? 'edited' : 'raw';
+  const normAnn = annotation ? normalizeAnnotationForTimeline(annotation, targetTimeline, plan) : null;
+  const seekTime = getGoalVideoSeekTime(goal, plan, isEditedVideo);
+
   const goalDir = path.join(tempDir, `g${idx + 1}`);
-  const media = await extractGoalMedia(ffmpegBin, videoPath, goal.rawTime, duration, goalDir, annotation, {
+  const media = await extractGoalMedia(ffmpegBin, videoPath, seekTime, duration, goalDir, normAnn, {
     skipThumbnail: Boolean(args.v1Only),
   });
-  const prompt = buildGoalPrompt({ goal, goalIdx: idx, period, summaryItem, boxscore, plan, annotation });
+  const prompt = buildGoalPrompt({ goal, goalIdx: idx, period, summaryItem, boxscore, plan, annotation: normAnn });
 
   const aiRes = await callMultimodalModel(
     providers,
@@ -1805,42 +1930,11 @@ async function analyzeSingleGoal({
   const secondaryAssist =
     rawJson.isUnassisted || !primaryAssist ? null : reconcilePlayerRef(rawJson.secondaryAssist, scoringRoster);
 
-  const hasLockedShot =
-    Boolean(annotation?.pinLocked) &&
-    Number.isFinite(Number(annotation?.lockedShotLocation?.x)) &&
-    Number.isFinite(Number(annotation?.lockedShotLocation?.y));
-  const shotLocation = hasLockedShot
-    ? {
-        x: clampCoord(annotation.lockedShotLocation.x, -100, 100, 78),
-        y: clampCoord(annotation.lockedShotLocation.y, -42.5, 42.5, 0),
-      }
-    : {
-        x: clampCoord(rawJson.shotLocation?.x, -100, 100, 78),
-        y: clampCoord(rawJson.shotLocation?.y, -42.5, 42.5, 0),
-      };
-
-  let passOrigin =
-    rawJson.passOrigin && (rawJson.passOrigin.x !== undefined || rawJson.passOrigin.y !== undefined)
-      ? {
-          x: clampCoord(rawJson.passOrigin.x, -100, 100, shotLocation.x - 10),
-          y: clampCoord(rawJson.passOrigin.y, -42.5, 42.5, shotLocation.y),
-        }
-      : null;
-  if (Boolean(annotation?.pinLocked) && annotation && 'lockedPassOrigin' in annotation) {
-    passOrigin =
-      annotation.lockedPassOrigin &&
-      Number.isFinite(Number(annotation.lockedPassOrigin.x)) &&
-      Number.isFinite(Number(annotation.lockedPassOrigin.y))
-        ? {
-            x: clampCoord(annotation.lockedPassOrigin.x, -100, 100, shotLocation.x - 10),
-            y: clampCoord(annotation.lockedPassOrigin.y, -42.5, 42.5, shotLocation.y),
-          }
-        : null;
-  }
+  const { hasLockedShot, shotLocation, passOrigin } = resolveGoalCoordinates(rawJson, normAnn);
 
   const attackingEnd =
-    annotation?.attackingEnd === 'left' || annotation?.attackingEnd === 'right'
-      ? annotation.attackingEnd
+    normAnn?.attackingEnd === 'left' || normAnn?.attackingEnd === 'right'
+      ? normAnn.attackingEnd
       : rawJson.attackingEnd || 'unknown';
   const shotZone = hasLockedShot ? inferShotZone(shotLocation) : rawJson.shotZone || inferShotZone(shotLocation);
   const { distanceFt, angleDeg, xG } = computeShotMetrics(shotLocation, rawJson.shotType);
@@ -2918,7 +3012,9 @@ async function main() {
   const ffmpegBin = resolveBinary('ffmpeg');
   const ffprobeBin = resolveBinary('ffprobe');
   const info = probeVideo(ffprobeBin, videoPath);
-  const duration = Number(plan.duration) || info.duration;
+  const isEditedVideo = isEditedVideoPath(videoPath);
+  const videoTimeline = isEditedVideo ? 'edited' : 'raw';
+  const duration = isEditedVideo ? info.duration || Number(plan.duration) : Number(plan.duration) || info.duration;
 
   let goalsToAnalyze = (plan.goals || []).map((g, idx) => ({ goal: g, idx }));
   if (args.goalNum !== null) {
@@ -2942,7 +3038,8 @@ async function main() {
       : !args.annotationsPath && fs.existsSync(`${stem}.annotations.json`)
       ? `${stem}.annotations.json`
       : null;
-    const initialAnnotations = loadJsonFileSafe(existingAnnPath, {});
+    const rawInitialAnnotations = loadJsonFileSafe(existingAnnPath, {});
+    const initialAnnotations = normalizeAnnotationsForTimeline(rawInitialAnnotations, videoTimeline, plan);
     const existingReportPath = fs.existsSync(outJsonPath)
       ? outJsonPath
       : args.review && fs.existsSync(`${stem}.analytics.json`)
@@ -3037,6 +3134,7 @@ async function main() {
       const period = getGoalPeriod(goal.rawTime, plan.segments);
       const summaryItem = (meta.scoringSummary || [])[idx] || null;
       const isHome = goal.scoringSide === 'left';
+      const seekTime = getGoalVideoSeekTime(goal, plan, isEditedVideo);
       return {
         goalNum: idx + 1,
         period,
@@ -3047,6 +3145,8 @@ async function main() {
         rawTimestamp: formatSec(goal.rawTime),
         editedTime: goal.editedTime ?? null,
         editedTimestamp: goal.editedTimestamp || formatSec(goal.editedTime ?? goal.rawTime),
+        seekTime,
+        seekTimestamp: formatSec(seekTime),
         officialScorer: summaryItem?.scorer || goal.scorer || null,
         officialJersey: summaryItem?.jersey || null,
       };
@@ -3065,8 +3165,9 @@ async function main() {
     };
 
     const saveAnnotationsToDisk = async (nextAnn) => {
+      const normalized = normalizeAnnotationsForTimeline(nextAnn || {}, videoTimeline, plan);
       fs.mkdirSync(path.dirname(annotationsPath), { recursive: true });
-      fs.writeFileSync(annotationsPath, JSON.stringify(nextAnn || {}, null, 2), 'utf8');
+      fs.writeFileSync(annotationsPath, JSON.stringify(normalized, null, 2), 'utf8');
       console.log(`Saved annotations -> ${annotationsPath}`);
     };
 
@@ -3085,6 +3186,7 @@ async function main() {
 
     const ui = await startAnalyticsUiServer({
       videoPath,
+      videoTimeline,
       duration,
       plan,
       meta,
@@ -3141,6 +3243,7 @@ async function main() {
             tempDir,
             args: callArgs,
             annotation,
+            isEditedVideo,
           });
         } finally {
           if (!args.keepTemp && fs.existsSync(tempDir)) {
@@ -3193,7 +3296,8 @@ async function main() {
         };
       },
       onSaveFinal: async ({ annotations, goals, youtubeUrl, submittedByTeam, gameNum }) => {
-        await saveAnnotationsToDisk(annotations);
+        const normAnnotations = normalizeAnnotationsForTimeline(annotations || {}, videoTimeline, plan);
+        await saveAnnotationsToDisk(normAnnotations);
         const thumbTempDir = path.join(path.dirname(videoPath), `.tmp-analytics-thumbs-${Date.now()}`);
         const enrichedGoals = [];
         try {
@@ -3202,10 +3306,11 @@ async function main() {
               enrichedGoals.push(g);
               continue;
             }
-            const ann = annotations?.[String(g.goalNum)] || {};
+            const ann = normAnnotations?.[String(g.goalNum)] || {};
+            const defaultSeek = getGoalVideoSeekTime(g, plan, isEditedVideo);
             const desiredTime = Number.isFinite(Number(ann.shotTime))
               ? Number(ann.shotTime)
-              : Math.max(0, Number(g.rawTime || 0) - 1);
+              : Math.max(0, defaultSeek - 1);
             const needsThumb =
               !g.thumbnailDataUrl ||
               (Number.isFinite(Number(ann.shotTime)) && Math.abs(desiredTime - Number(g.thumbTime ?? -1)) >= 0.25);
@@ -3307,7 +3412,8 @@ async function main() {
     });
   }
 
-  const annotationsMap = args.annotationsPath ? loadJsonFileSafe(path.resolve(args.annotationsPath), {}) : {};
+  const rawAnnotationsMap = args.annotationsPath ? loadJsonFileSafe(path.resolve(args.annotationsPath), {}) : {};
+  const annotationsMap = normalizeAnnotationsForTimeline(rawAnnotationsMap, videoTimeline, plan);
   const tempDir = path.join(path.dirname(videoPath), `.tmp-analytics-${Date.now()}`);
   const analyzedGoals = [];
 
@@ -3329,6 +3435,7 @@ async function main() {
         tempDir,
         args,
         annotation,
+        isEditedVideo,
       });
       analyzedGoals.push(entry);
     }

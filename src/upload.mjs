@@ -138,6 +138,7 @@ function resolveMetadata(videoPath, args) {
 
   return {
     absVideo,
+    baseStem,
     title,
     chaptersPath,
     description: descParts.join('\n\n'),
@@ -253,7 +254,7 @@ async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentM
 async function uploadVideo(args) {
   const auth = getAuthenticatedClient();
   const youtube = google.youtube({ version: 'v3', auth });
-  let { absVideo, title, chaptersPath, description } = resolveMetadata(args.video, args);
+  let { absVideo, baseStem, title, chaptersPath, description } = resolveMetadata(args.video, args);
 
   if (!fs.existsSync(absVideo)) {
     throw new Error(`Video file not found: ${absVideo}`);
@@ -306,6 +307,20 @@ async function uploadVideo(args) {
   );
 
   console.log(`\n\nDone! Video URL: https://youtu.be/${res.data.id}`);
+
+  const metaPath = `${baseStem}.meta.json`;
+  try {
+    const existingMeta = fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, 'utf8')) : {};
+    const mergedMeta = {
+      ...existingMeta,
+      youtubeVideoId: res.data.id,
+      youtubeUrl: `https://www.youtube.com/watch?v=${res.data.id}`,
+    };
+    fs.writeFileSync(metaPath, JSON.stringify(mergedMeta, null, 2), 'utf8');
+    console.log(`Saved YouTube URL -> ${metaPath}`);
+  } catch (err) {
+    console.warn(`Warning: could not save YouTube URL to ${metaPath}: ${err.message}`);
+  }
 }
 
 async function main() {

@@ -4,6 +4,7 @@ Automates your post-game workflow from `blackbearsports.tv` to YouTube:
 1. **Download** the game stream (replacing manual `cat-catch` sniffing and skipping pre-roll ads)
 2. **Edit & mark goals** (cuts warmups, intermissions, and trailing next-game footage; adds cross-dissolves, 8-second intro title, handshake-line end trim, end blur-out, and YouTube goal timestamps)
 3. **Upload to YouTube** (sets title, chapters in description, and `unlisted` privacy by default)
+4. **Analyze goals & shot heatmap (optional)** (extracts TimeToScore boxscore + official rosters, lets you validate shot frames/pins locally or analyze with multimodal AI, and generates a self-contained HTML shot-heatmap & xG report with YouTube clip deep-links)
 
 ---
 
@@ -22,6 +23,14 @@ Then in this project folder, install Node packages and Playwright's Chromium bro
 npm install
 npx playwright install chromium
 ```
+
+### Quick Setup Wizard (recommended)
+Pick your team from the 12-team league menu (saved as `TEAM_NAME` in `.env`), configure optional AI provider keys (`.auth/ai.json`), BlackBear TV session, and YouTube OAuth interactively in one step — or verify everything installed cleanly:
+```powershell
+npm run setup
+npm run setup -- --check
+```
+*(Or copy [.env.example](.env.example) to `.env` manually to set `TEAM_NAME` and optional env overrides.)*
 
 ### 2. Log in to `blackbearsports.tv` (once)
 ```powershell
@@ -49,8 +58,8 @@ A browser window opens to `blackbearsports.tv`. Sign in normally, then press **E
    ```
    Sign in with your Google account (click **Continue** on the *"Google hasn't verified this app"* screen). Your refresh token is saved to `.auth/youtube-token.json`.
 
-### 4. Set up AI Fallback (optional, for games without an on-screen scoreboard)
-When a video has no digital scoreboard overlay, `src/process.mjs` automatically switches to `src/fallback.mjs`, which combines vision models with arena-horn and whistle/cheer audio analysis.
+### 4. Set up AI Providers (optional, for scoreboard-less fallback & goal analytics)
+`.auth/ai.json` configures the AI providers used both when a video has no on-screen scoreboard overlay (`src/fallback.mjs`, paired with arena-horn and whistle/cheer audio analysis) and for goal analytics (`src/analytics.mjs`). Note that `--validate` manual mode in goal analytics also works 100% offline without an AI key.
 
 Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest number runs first; if all models on a higher-priority provider fail or hit quota, it automatically falls through to the next provider):
 
@@ -87,13 +96,13 @@ Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest 
 }
 ```
 
-- **Supported `provider` values:** `"google_ai_studio"` (aliases: `"gemini"`, `"google"`) and `"openrouter"`.
+- **Supported `provider` values:** `"google_ai_studio"` (aliases: `"gemini"`, `"google"`), `"openrouter"`, and (in `src/analytics.mjs`) `"z.ai"` (alias: `"zai"`).
 - **Setup guides:**
   - [Google AI Studio setup (create project & API key)](docs/google-ai-studio.md)
   - [OpenRouter setup (create account & API key)](docs/openrouter.md)
-- **Recommended `google_ai_studio` order:** `gemini-3.8-flash` (fastest and most consistent on contact sheets) → `gemini-3.7-flash` → `gemini-4-hydrogen` → `gemini-2.5-pro` → `gemini-flash-latest`. Use `retryModels` (`gemini-2.5-pro` → `gemini-4-hydrogen`) for coarse-period count retries.
-- **Recommended `openrouter` order:** `google/gemini-2.5-flash` (paid, low cost) → `google/gemma-4-31b-it:free` → `google/gemma-4-26b-a4b-it:free`.
-- **Optional fields:** Set `"enabled": false` to temporarily disable a provider without deleting it. Top-level array syntax `[{ "provider": ... }]` is also supported, and `GEMINI_MODEL` / `OPENROUTER_MODEL` in `.env` override the model list when set.
+- **Recommended `google_ai_studio` order:** `gemini-3.8-flash` (fastest and most consistent on contact sheets) → `gemini-3.7-flash` → `gemini-4-hydrogen` → `gemini-3.1-pro-preview` (recommended over `gemini-2.5-pro` for goal analytics) → `gemini-2.5-pro` → `gemini-flash-latest`. Use `retryModels` (`gemini-2.5-pro` → `gemini-4-hydrogen`) for coarse-period count retries in `src/fallback.mjs`.
+- **Recommended `openrouter` order:** `google/gemini-2.5-flash` (paid, low cost) → `google/gemma-4-31b-it:free` → `google/gemma-4-26b-a4b-it:free`. For spatial shot/assist goal analytics (`src/analytics.mjs`), `openai/gpt-6.2-sol`, `qwen/qwen4-max`, and `google/gemini-4-neon` are also available as presets.
+- **Optional fields & env fallbacks:** Set `"enabled": false` to temporarily disable a provider without deleting it. Top-level array syntax `[{ "provider": ... }]` is also supported. `GEMINI_MODEL` / `OPENROUTER_MODEL` / `ZAI_MODEL` in `.env` override the model list when set, and `src/analytics.mjs` also reads `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, and `ZAI_API_KEY` from `.env` as fallbacks.
 
 ---
 
@@ -105,7 +114,7 @@ npm run game -- https://blackbearsports.tv/watch/110406
 ```
 *(Or pass just the numeric ID: `npm run game -- 110406`)*
 
-Optional flags: `--privacy public|private|unlisted`, `--skip-download`, `--skip-upload`, plus any `process` flags (`--date`, `--teams`, `--transition`, `--post-game`, `--end-blur`, `--chapter-lead`).
+Optional flags: `--privacy public|private|unlisted`, `--skip-download`, `--skip-upload`, `--upscale [1080p|1440p|4k]`, plus `process` flags (`--date`, `--teams`, `--transition`, `--post-game`, `--end-blur`, `--chapter-lead`, `--review`, `--no-ui`, `--yes`).
 
 ---
 
@@ -158,6 +167,7 @@ If a video has no on-screen scoreboard overlay, `process` displays a notificatio
 - `--review` — open the interactive timestamp review UI before rendering for all videos (even when a scoreboard is detected)
 - `--no-ui` — use terminal prompts instead of the browser review UI
 - `--yes`, `-y` — skip interactive review/confirmation prompts
+- `--upscale [1080p|1440p|4k]` — upscale rendered output resolution (defaults to `1440p` if no resolution is specified)
 - `--keep-temp` — keep intermediate `.tmp-process-*` files for debugging
 - `--out <path>` — custom output `.mp4` path
 
@@ -168,6 +178,7 @@ If a video has no on-screen scoreboard overlay, `process` displays a notificatio
 npm run upload -- downloads/110406.edited.mp4
 ```
 - Automatically sets the **Title** from `<id>.plan.json` (`<date> <teams>`), pastes `<id>.chapters.txt` into the **Description**, sets Category to **Sports**, and uploads as **`unlisted`** so you can review before publishing.
+- Saves the resulting `youtubeUrl` / `youtubeVideoId` back into `downloads/<id>.meta.json` so Step 4 (`npm run analytics`) auto-populates YouTube clip links.
 - Before uploading, displays the video link and YouTube timestamps and lets you **[U]pload**, **[O]verride timestamps**, or **[C]ancel**.
 - Optional flags:
   - `--privacy public|private|unlisted`
@@ -178,8 +189,80 @@ npm run upload -- downloads/110406.edited.mp4
 
 ---
 
+### Step 4: Goal Analytics & Shot Heatmap (optional)
+Generates player point/assist breakdowns, xG, shot zones, pass origins, and a self-contained interactive HTML rink heatmap report from a processed game (`downloads/<id>.mp4` + `downloads/<id>.plan.json`).
+
+**Option A — Hybrid Local Validator & Review UI (recommended):**
+```powershell
+npm run analytics -- 110413 --validate --youtube https://www.youtube.com/watch?v=...
+```
+- **Works 100% offline/manual or AI-assisted:** Step frame-by-frame through each goal (`Space`, `,` / `.`, `Left` / `Right`), mark the shot release frame (`M`), click the shooter/passer on the video to generate crosshair-centered zoomed crops, pick **Scorer / A1 / A2** from official rosters, drag/click pins on the rink (enable **Lock Pin** so AI keeps your coordinates), and save directly — with auto-extracted FFmpeg thumbnails even if no AI provider is configured.
+- **4-Point Rink Homography Calibration:** Click **Calibrate Net (4 pts)** to map 4 ice landmarks per net (persisted per arena in `downloads/rink-calibrations.json`), verify alignment with the live cyan **Show Ice Grid** overlay, and toggle **Auto-Pin from Video Click** so video clicks project straight onto rink coordinates.
+- **In-UI AI Switcher:** Run single goals or all remaining goals with selectable provider/model, input mode (`frames` / `video` / `auto`), and OpenRouter reasoning effort (`low` / `medium` / `high`).
+- **Verification & Website Export:** Confirm goals with **Verified (`V`)** or **Verify All** (manual pins and Scorer/A1/A2 edits auto-verify; AI suggestions stay unverified until confirmed), pick the submitting **Team** or **League (official)** (`TEAM_NAME` or `--team`), optionally enter a **Game #** override (leave blank to auto-lookup from `<SITE_URL>games.json`), and click **Export v1 JSON** to validate against `analytics-v1.schema.json` and save/download `<num>-<slug>.json`.
+
+**Option B — Review or edit an existing report:**
+```powershell
+npm run analytics -- 110413 --review
+```
+
+**Option C — Headless CLI batch analysis:**
+```powershell
+npm run analytics -- 110413 --provider openrouter --model openai/gpt-6.2-sol --mode frames --open
+```
+
+**Option D — Convert an existing `.analytics.json` to schema-validated `analytics-v1` website import JSON:**
+```powershell
+npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --team Sk8Balls --verified
+npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --team league --verified
+```
+- Looks up the league game number (`game.num`) and canonical team spellings from `<SITE_URL>games.json` (`SITE_URL` in `.env`, default `https://foundry-league-jsa.pages.dev/`), matching `ttsGameId` first and `blackbearId` as fallback (pass `--game-num <n>` for old seasons or offline exports).
+- Validates the payload against `<SITE_URL>formats/analytics-v1.schema.json` before writing `<num>-<slug>.json` (e.g., `77-sk8balls.json`, `77-league.json`) and prints the site repo destination (`seasons/<season>/analytics/`).
+
+#### Generated files in `downloads/`
+| File | Purpose |
+| --- | --- |
+| `<id>.boxscore.json` | Cached official TimeToScore rosters, SOG, and goalie stats |
+| `<id>.annotations.json` | Saved manual frame timestamps, video crosshairs, and locked pins |
+| `rink-calibrations.json` | Saved 4-point video-to-rink homography matrices per arena/net |
+| `<id>.analytics.json` | Structured per-goal & per-player analytics data |
+| `<num>-<slug>.json` | Schema-validated website import JSON (`schema: "analytics-v1"`, copies to `seasons/<season>/analytics/`) |
+| `<id>.analytics.html` | Self-contained 3-view interactive heatmap (`Full Rink (2 Nets)`, `Video Nets`, `1 Net`) + boxscore comparison + YouTube clip links |
+
+#### Common `analytics` flags
+- `--validate` — open the Hybrid Local Validator & Review UI (recommended everyday flow)
+- `--review` — open the Review UI preloaded with an existing report or `<num>-<slug>.json` draft
+- `--export-v1 <file>` — convert an existing `.analytics.json` into schema-validated `<num>-<slug>.json` for website import
+- `--team <name|league>` — submitting team name or `league` (defaults to `TEAM_NAME` in `.env` from `npm run setup`)
+- `--game-num <n>` — override league game number lookup from `<SITE_URL>games.json` (useful for old seasons or offline runs)
+- `--verified` — mark goals `verified: true` during CLI export/analysis
+- `--youtube <url|id>` — YouTube URL or 11-character video ID (auto-filled when uploaded via `npm run upload`)
+- `-h`, `--help` — show CLI usage and all options
+
+<details>
+<summary>Advanced &amp; batch AI flags</summary>
+
+- `--v1-only` — write only `<num>-<slug>.json` in headless mode (skips `.analytics.json`, `.analytics.html`, and thumbnail extraction)
+- `--site-url <url>` — override `SITE_URL` from `.env` (default: `https://foundry-league-jsa.pages.dev/`)
+- `--tts-game-id <id>` — override TimeToScore `game_id` for lookup and `analytics-v1` export
+- `--provider <name>` / `--model <id>` — pick AI provider (`google_ai_studio`, `openrouter`, `z.ai`) and model
+- `--mode <auto|video|frames>` — choose video clip vs extracted frames (default: `auto`)
+- `--reasoning <low|medium|high>` — OpenRouter reasoning effort
+- `--timeout <sec>` — per-request API timeout in seconds (min `10`)
+- `--annotations <path>` — path to saved `.annotations.json` (in headless or validate/review mode)
+- `--plan <path>` / `--meta <path>` — override `.plan.json` / `.meta.json` input paths
+- `--goal <n>` / `--limit <n>` — analyze a single goal `#n` or only the first `n` goals
+- `--out <prefix|dir|file.json>` — custom output path prefix or directory/file for v1 export
+- `--open` — automatically open the generated HTML report (headless CLI mode)
+- `--keep-temp` — keep `.tmp-analytics-*` temporary frame/clip files for debugging
+
+</details>
+
+---
+
 ## Troubleshooting
 
+- **`npm run analytics` says analysis plan not found:** Generate `<id>.plan.json` first with `npm run process -- downloads/<id>.mp4 --analyze-only`.
 - **Download finds no stream / login expired:** Run `npm run login` again to refresh your `blackbearsports.tv` session, or run `npm run download -- <url> --headed` to see what the player is doing.
 - **YouTube `Error 403: access_denied`:** Make sure your Google account is listed under **Google Auth Platform → Audience → Test users** in Google Cloud Console.
 - **Need to adjust a cut or goal timestamp:** Edit `downloads/<id>.plan.json`, then re-run:

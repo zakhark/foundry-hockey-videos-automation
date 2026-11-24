@@ -34,8 +34,8 @@ function normalizeProviderName(name) {
 }
 
 export function loadDotEnv() {
-  for (const envPath of [path.join(ROOT_DIR, '.auth', '.env'), path.join(ROOT_DIR, '.env')]) {
-    if (!fs.existsSync(envPath)) continue;
+  const envPath = path.join(ROOT_DIR, '.env');
+  if (fs.existsSync(envPath)) {
     for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
@@ -44,7 +44,7 @@ export function loadDotEnv() {
       const key = trimmed.slice(0, eq).trim();
       let val = trimmed.slice(eq + 1).trim();
       if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-        val = val.slice(1, -1);
+        val = val.slice(1, -1).replace(/\\"/g, '"');
       }
       if (!process.env[key]) process.env[key] = val;
     }

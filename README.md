@@ -108,7 +108,23 @@ Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest 
 
 ## Part 2: Per-Game Workflow
 
-### All-in-one command (Download → Edit → Upload)
+### Foundry Hockey Studio — Interactive Web UI (recommended)
+Launch the local Studio web app in your browser (no complex CLI flags required):
+```powershell
+npm start
+```
+*(Alias: `npm run studio`. Optional flags: `-- --port 3470`, `-- --no-open`, `-- --site-url https://...`)*
+
+From the Studio browser UI you can:
+- **Paste a BlackBear TV URL / Watch ID** or **one-click pick recent league games** from `games.json`
+- **Track live download, scoreboard analysis, FFmpeg render, and YouTube upload progress** with real-time progress bars, logs, and cancellation
+- **Open the visual Cut & Goal Review UI and Goal Validator / Rink Calibration UI** directly inside the Studio workflow with `← Back to Studio` navigation
+- **Export schema-validated `analytics-v1` JSON (`<num>-<team>.json`)** for the league website
+- **Configure `.env`, AI keys (`.auth/ai.json`), BlackBear login, and YouTube OAuth** on the built-in **Setup & Settings** tab
+
+---
+
+### Or run via CLI: All-in-one command (Download → Edit → Upload)
 ```powershell
 npm run game -- https://blackbearsports.tv/watch/110406
 ```

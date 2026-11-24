@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "setup": "node src/setup.mjs",
-    "start": "node src/run.mjs",
+    "start": "node src/studio.mjs",
+    "studio": "node src/studio.mjs",
     "game": "node src/run.mjs",
     "login": "node src/download.mjs --login",
     "download": "node src/download.mjs",

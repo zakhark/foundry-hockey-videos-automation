@@ -2944,6 +2944,441 @@ function logV1Warnings(warnings) {
   }
 }
 
+export async function createAnalyticsSession({
+  videoPath,
+  planPath = null,
+  metaPath = null,
+  outPrefix = null,
+  annotationsPath = null,
+  siteUrl = getSiteUrl(),
+  gameNumOverride = null,
+  ttsGameId = null,
+  submittedByTeam = null,
+  youtubeUrl = null,
+  markVerified = false,
+  provider = null,
+  model = null,
+  mode = 'auto',
+  reasoning = null,
+  timeoutSec = null,
+  goalNum = null,
+  limit = null,
+  keepTemp = false,
+  review = false,
+  cachedGames = null,
+  reportUrlOverride = null,
+} = {}) {
+  loadEnvFiles();
+  const absVideo = path.resolve(videoPath);
+  const stem = absVideo.replace(/(\.edited)?\.[^.]+$/, '');
+  const resolvedPlanPath = planPath ? path.resolve(planPath) : `${stem}.plan.json`;
+  const resolvedMetaPath = metaPath ? path.resolve(metaPath) : `${stem}.meta.json`;
+  const boxscoreCachePath = `${stem}.boxscore.json`;
+
+  if (!fs.existsSync(resolvedPlanPath)) {
+    throw new Error(
+      `Analysis plan not found: ${resolvedPlanPath}\nRun "npm run process -- ${absVideo} --analyze-only" first to generate .plan.json.`
+    );
+  }
+
+  const plan = JSON.parse(fs.readFileSync(resolvedPlanPath, 'utf8'));
+  const meta = loadJsonFileSafe(resolvedMetaPath, {});
+  const allConfiguredProviders = readConfiguredProviders();
+  let providers = [];
+  try {
+    providers = loadAiProviders(provider, model);
+  } catch (err) {
+    console.warn(`Interactive UI opened without AI provider (${err.message}).`);
+  }
+  const boxscore = await loadOrFetchBoxscore(meta, plan, boxscoreCachePath);
+
+  const ffmpegBin = resolveBinary('ffmpeg');
+  const ffprobeBin = resolveBinary('ffprobe');
+  const info = probeVideo(ffprobeBin, absVideo);
+  const isEditedVideo = isEditedVideoPath(absVideo);
+  const videoTimeline = isEditedVideo ? 'edited' : 'raw';
+  const duration = isEditedVideo ? info.duration || Number(plan.duration) : Number(plan.duration) || info.duration;
+
+  let goalsToAnalyze = (plan.goals || []).map((g, idx) => ({ goal: g, idx }));
+  if (goalNum !== null && goalNum !== undefined) {
+    goalsToAnalyze = goalsToAnalyze.filter((entry) => entry.idx + 1 === goalNum);
+  } else if (limit !== null && limit !== undefined) {
+    goalsToAnalyze = goalsToAnalyze.slice(0, limit);
+  }
+  if (goalsToAnalyze.length === 0) {
+    throw new Error('No goals matched the selection to analyze.');
+  }
+
+  const resolvedOutPrefix = outPrefix ? path.resolve(outPrefix) : stem;
+  const outJsonPath = `${resolvedOutPrefix}.analytics.json`;
+  const outHtmlPath = `${resolvedOutPrefix}.analytics.html`;
+  const resolvedAnnPath = annotationsPath ? path.resolve(annotationsPath) : `${resolvedOutPrefix}.annotations.json`;
+
+  const existingAnnPath = fs.existsSync(resolvedAnnPath)
+    ? resolvedAnnPath
+    : !annotationsPath && fs.existsSync(`${stem}.annotations.json`)
+    ? `${stem}.annotations.json`
+    : null;
+  const rawInitialAnnotations = loadJsonFileSafe(existingAnnPath, {});
+  const initialAnnotations = normalizeAnnotationsForTimeline(rawInitialAnnotations, videoTimeline, plan);
+
+  const existingReportPath = fs.existsSync(outJsonPath)
+    ? outJsonPath
+    : review && fs.existsSync(`${stem}.analytics.json`)
+    ? `${stem}.analytics.json`
+    : null;
+  const initialReport = loadJsonFileSafe(existingReportPath, null);
+  const resolvedTtsId = extractTtsGameId({ override: ttsGameId, meta, report: initialReport });
+  const bbId = extractBlackbearId({ meta, plan, report: initialReport });
+  const rawGameDate = normalizeIsoDate(plan?.date || meta?.date || initialReport?.game?.date || '');
+
+  let prefetchedGamesData = cachedGames || null;
+  if (!prefetchedGamesData) {
+    try {
+      prefetchedGamesData = (await fetchSiteGames(siteUrl, { timeoutMs: 4000 })).data;
+    } catch (err) {
+      if (!gameNumOverride) {
+        console.warn(
+          `[warn] Could not fetch ${siteUrl}games.json (${err.message}). Enter Game # in the UI or pass --game-num <n> before exporting v1.`
+        );
+      }
+    }
+  }
+
+  let preResolvedGame = null;
+  if (prefetchedGamesData || gameNumOverride) {
+    try {
+      preResolvedGame = await resolveSiteGameForExport({
+        siteUrl,
+        ttsGameId: resolvedTtsId,
+        blackbearId: bbId,
+        gameNumOverride,
+        date: rawGameDate,
+        ...(prefetchedGamesData
+          ? { cachedGames: prefetchedGamesData }
+          : { fetchImpl: () => Promise.reject(new Error('offline')) }),
+      });
+    } catch (err) {
+      console.warn(`[warn] ${err.message}`);
+    }
+  }
+
+  const siteTeams = preResolvedGame?.siteTeams || [];
+  const canonicalAway = preResolvedGame?.siteGame?.away || matchSiteTeamName(boxscore.away.teamName, { siteTeams });
+  const canonicalHome = preResolvedGame?.siteGame?.home || matchSiteTeamName(boxscore.home.teamName, { siteTeams });
+
+  let v1Fallback = null;
+  let foundV1Path = null;
+  if (!initialReport) {
+    const searchDirs = [...new Set([path.dirname(outJsonPath), path.dirname(absVideo)])];
+    const v1Candidates = [];
+    if (preResolvedGame?.num) {
+      const prefTeam = submittedByTeam || getDefaultTeamName();
+      const prefSlug = slugifyTeam(prefTeam);
+      for (const d of searchDirs) {
+        if (prefSlug) v1Candidates.push(path.join(d, `${preResolvedGame.num}-${prefSlug}.json`));
+        try {
+          const pat = new RegExp(`^${preResolvedGame.num}-[a-z0-9-]+\\.json$`);
+          for (const entry of fs.readdirSync(d)) {
+            if (pat.test(entry)) v1Candidates.push(path.join(d, entry));
+          }
+        } catch {}
+      }
+    }
+    if (resolvedTtsId) {
+      for (const d of searchDirs) {
+        v1Candidates.push(path.join(d, `${resolvedTtsId}.analytics-v1.json`));
+      }
+    }
+    foundV1Path = v1Candidates.find((p) => fs.existsSync(p)) || null;
+    if (foundV1Path) {
+      v1Fallback = loadJsonFileSafe(foundV1Path, null);
+      if (v1Fallback) console.log(`Loaded existing analytics-v1 draft -> ${foundV1Path}`);
+    }
+  }
+  if (review && !initialReport && !v1Fallback) {
+    console.warn(`Warning: existing report not found at ${outJsonPath}; starting with empty goal drafts.`);
+  }
+
+  const calibrationsPath = path.join(path.dirname(absVideo), 'rink-calibrations.json');
+  const arenaKey = (meta.location || 'default').trim().toLowerCase() || 'default';
+  const allCalibrations = loadJsonFileSafe(calibrationsPath, {});
+  const initialCalibrations = allCalibrations[arenaKey] || {};
+  const initialYoutubeUrl = normalizeYoutubeUrl(
+    youtubeUrl || meta.youtubeUrl || meta.youtubeVideoId || initialReport?.game?.youtubeUrl || v1Fallback?.game?.youtubeUrl || ''
+  );
+  const rawInitTeam = String(
+    submittedByTeam || initialReport?.submittedBy?.team || v1Fallback?.submittedBy?.team || getDefaultTeamName() || ''
+  ).trim();
+  const initialSubmittedByTeam = /^league$/i.test(rawInitTeam)
+    ? 'league'
+    : matchSiteTeamName(rawInitTeam, { siteAway: canonicalAway, siteHome: canonicalHome, siteTeams });
+
+  const goalsMeta = goalsToAnalyze.map(({ goal, idx }) => {
+    const period = getGoalPeriod(goal.rawTime, plan.segments);
+    const summaryItem = (meta.scoringSummary || [])[idx] || null;
+    const isHome = goal.scoringSide === 'left';
+    const seekTime = getGoalVideoSeekTime(goal, plan, isEditedVideo);
+    return {
+      goalNum: idx + 1,
+      period,
+      score: goal.score,
+      scoringSide: goal.scoringSide,
+      team: goal.team || (isHome ? boxscore.home.teamName : boxscore.away.teamName),
+      rawTime: goal.rawTime,
+      rawTimestamp: formatSec(goal.rawTime),
+      editedTime: goal.editedTime ?? null,
+      editedTimestamp: goal.editedTimestamp || formatSec(goal.editedTime ?? goal.rawTime),
+      seekTime,
+      seekTimestamp: formatSec(seekTime),
+      officialScorer: summaryItem?.scorer || goal.scorer || null,
+      officialJersey: summaryItem?.jersey || null,
+    };
+  });
+  const initialGoals = initialReport?.goals || (v1Fallback ? hydrateGoalsFromV1(v1Fallback, goalsMeta) : []);
+
+  const firstP = providers[0];
+  const defaultModel = (firstP?.models || DEFAULT_PROVIDER_MODELS[firstP?.provider] || [])[0] || 'auto';
+  const aiConfig = {
+    enabled: providers.length > 0,
+    provider: firstP?.provider || 'none',
+    model: defaultModel,
+    mode,
+    reasoning: reasoning || '',
+    availableModels: buildAvailableModelOptions(allConfiguredProviders, firstP?.provider, defaultModel),
+  };
+
+  const saveAnnotationsToDisk = async (nextAnn) => {
+    const normalized = normalizeAnnotationsForTimeline(nextAnn || {}, videoTimeline, plan);
+    fs.mkdirSync(path.dirname(resolvedAnnPath), { recursive: true });
+    fs.writeFileSync(resolvedAnnPath, JSON.stringify(normalized, null, 2), 'utf8');
+    console.log(`Saved annotations -> ${resolvedAnnPath}`);
+  };
+
+  const saveCalibrationToDisk = async ({ arenaKey: k, end, calibration }) => {
+    const store = loadJsonFileSafe(calibrationsPath, {});
+    if (!store[k] || typeof store[k] !== 'object') store[k] = {};
+    if (calibration === null) {
+      delete store[k][end];
+    } else {
+      store[k][end] = calibration;
+    }
+    fs.mkdirSync(path.dirname(calibrationsPath), { recursive: true });
+    fs.writeFileSync(calibrationsPath, JSON.stringify(store, null, 2), 'utf8');
+    console.log(`Saved ${k} (${end}) calibration -> ${calibrationsPath}`);
+  };
+
+  return {
+    videoPath: absVideo,
+    videoTimeline,
+    duration,
+    plan,
+    meta,
+    boxscore,
+    goalsMeta,
+    arenaKey,
+    initialAnnotations,
+    initialCalibrations,
+    initialGoals,
+    initialYoutubeUrl,
+    initialSubmittedByTeam,
+    canonicalAway,
+    canonicalHome,
+    ttsGameId: resolvedTtsId,
+    gameNumOverride,
+    resolvedGameNum: preResolvedGame?.num ?? null,
+    resolvedSeason: preResolvedGame?.season ?? null,
+    aiConfig,
+    outJsonPath,
+    outHtmlPath,
+    annotationsPath: resolvedAnnPath,
+    calibrationsPath,
+    onAnalyzeGoal: async (targetGoalNum, annotation, aiOverride = null) => {
+      const targetItem = goalsToAnalyze.find((x) => x.idx + 1 === Number(targetGoalNum));
+      if (!targetItem) throw new Error(`Goal ${targetGoalNum} is not in the active goal list.`);
+      let callProviders = providers;
+      let callArgs = { mode, reasoning, timeoutSec, v1Only: false };
+      if (aiOverride?.provider && aiOverride?.model) {
+        const matchedP =
+          allConfiguredProviders.find((p) => p.provider === aiOverride.provider) ||
+          providers.find((p) => p.provider === aiOverride.provider);
+        if (matchedP) {
+          callProviders = [{ ...matchedP, models: [aiOverride.model] }];
+        }
+        callArgs = {
+          ...callArgs,
+          mode: aiOverride.mode || mode,
+          reasoning: 'reasoning' in aiOverride ? aiOverride.reasoning : reasoning,
+        };
+      }
+      const tempDir = path.join(path.dirname(absVideo), `.tmp-analytics-ui-${Date.now()}`);
+      try {
+        return await analyzeSingleGoal({
+          goal: targetItem.goal,
+          idx: targetItem.idx,
+          plan,
+          meta,
+          boxscore,
+          providers: callProviders,
+          ffmpegBin,
+          videoPath: absVideo,
+          duration,
+          tempDir,
+          args: callArgs,
+          annotation,
+          isEditedVideo,
+        });
+      } finally {
+        if (!keepTemp && fs.existsSync(tempDir)) {
+          fs.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }
+    },
+    onSaveAnnotations: saveAnnotationsToDisk,
+    onSaveCalibration: saveCalibrationToDisk,
+    onExportV1: async ({ goals, youtubeUrl: uiYt, submittedByTeam: uiTeam, gameNum }) => {
+      const resolvedYt = uiYt !== undefined ? uiYt : initialYoutubeUrl;
+      const resolvedTeam = String(uiTeam ?? initialSubmittedByTeam).trim();
+      const effectiveGameNum = gameNum !== undefined && gameNum !== null && String(gameNum).trim() !== '' ? gameNum : gameNumOverride;
+      const res = await exportAnalyticsV1({
+        report: {
+          game: {
+            id: path.basename(stem),
+            date: plan.date || meta.date || '',
+            teams: plan.teams || meta.teams || `${boxscore.away.teamName} vs ${boxscore.home.teamName}`,
+            watchUrl: meta.watchUrl || '',
+            boxscoreUrl: meta.boxscoreUrl || '',
+            youtubeUrl: resolvedYt,
+          },
+          boxscore,
+          goals,
+        },
+        meta,
+        plan,
+        outDir: path.dirname(outJsonPath),
+        siteUrl,
+        gameNumOverride: effectiveGameNum,
+        ttsGameId: resolvedTtsId,
+        submittedByTeam: resolvedTeam,
+        youtubeUrl: resolvedYt,
+        forceVerified: markVerified,
+        expectedGoalCount: goalsMeta.length,
+        cachedGames: prefetchedGamesData || null,
+      });
+      console.log(`Saved analytics-v1 -> ${res.outV1Path}`);
+      console.log(`Destination in site repo: ${res.repoDest} (copy into ${res.repoDir})`);
+      logV1Warnings(res.warnings);
+      return {
+        filename: res.filename,
+        outV1Path: res.outV1Path,
+        repoDest: res.repoDest,
+        repoDir: res.repoDir,
+        season: res.season,
+        data: res.v1,
+        warnings: res.warnings,
+      };
+    },
+    onSaveFinal: async ({ annotations, goals, youtubeUrl: uiYt, submittedByTeam: uiTeam, gameNum }) => {
+      const normAnnotations = normalizeAnnotationsForTimeline(annotations || {}, videoTimeline, plan);
+      await saveAnnotationsToDisk(normAnnotations);
+      const thumbTempDir = path.join(path.dirname(absVideo), `.tmp-analytics-thumbs-${Date.now()}`);
+      const enrichedGoals = [];
+      try {
+        for (const g of goals || []) {
+          if (!g || !g.shotLocation || !Number.isFinite(Number(g.shotLocation.x)) || !Number.isFinite(Number(g.shotLocation.y))) {
+            enrichedGoals.push(g);
+            continue;
+          }
+          const ann = normAnnotations?.[String(g.goalNum)] || {};
+          const defaultSeek = getGoalVideoSeekTime(g, plan, isEditedVideo);
+          const desiredTime = Number.isFinite(Number(ann.shotTime)) ? Number(ann.shotTime) : Math.max(0, defaultSeek - 1);
+          const needsThumb =
+            !g.thumbnailDataUrl ||
+            (Number.isFinite(Number(ann.shotTime)) && Math.abs(desiredTime - Number(g.thumbTime ?? -1)) >= 0.25);
+          if (needsThumb) {
+            const dataUrl = await extractThumbnailDataUrl(
+              ffmpegBin,
+              absVideo,
+              desiredTime,
+              duration,
+              thumbTempDir,
+              `g${g.goalNum}_thumb.jpg`
+            );
+            enrichedGoals.push({
+              ...g,
+              thumbnailDataUrl: dataUrl || g.thumbnailDataUrl || '',
+              thumbTime: desiredTime,
+            });
+          } else {
+            enrichedGoals.push(g);
+          }
+        }
+      } finally {
+        if (!keepTemp && fs.existsSync(thumbTempDir)) {
+          fs.rmSync(thumbTempDir, { recursive: true, force: true });
+        }
+      }
+      const resolvedYt = uiYt !== undefined ? uiYt : initialYoutubeUrl;
+      const resolvedTeam = String(uiTeam ?? initialSubmittedByTeam).trim();
+      const effectiveGameNum = gameNum !== undefined && gameNum !== null && String(gameNum).trim() !== '' ? gameNum : gameNumOverride;
+      const savedReport = writeAnalyticsReport({
+        outJsonPath,
+        outHtmlPath,
+        stem,
+        plan,
+        meta,
+        boxscore,
+        goals: enrichedGoals,
+        defaultProvider: provider || providers[0]?.provider || 'manual',
+        youtubeUrl: resolvedYt,
+        submittedByTeam: resolvedTeam,
+        forceVerified: markVerified,
+      });
+      console.log(`Saved analytics JSON -> ${outJsonPath}`);
+      console.log(`Saved analytics HTML -> ${outHtmlPath}`);
+
+      let outV1Path = '';
+      let repoDest = '';
+      let warnings = [];
+      try {
+        const v1Res = await exportAnalyticsV1({
+          report: savedReport,
+          meta,
+          plan,
+          outDir: path.dirname(outJsonPath),
+          siteUrl,
+          gameNumOverride: effectiveGameNum,
+          ttsGameId: resolvedTtsId,
+          submittedByTeam: resolvedTeam,
+          youtubeUrl: resolvedYt,
+          forceVerified: markVerified,
+          expectedGoalCount: goalsMeta.length,
+          cachedGames: prefetchedGamesData || null,
+        });
+        outV1Path = v1Res.outV1Path;
+        repoDest = v1Res.repoDest;
+        warnings = v1Res.warnings;
+        console.log(`Saved analytics-v1 -> ${outV1Path}`);
+        console.log(`Destination in site repo: ${repoDest} (copy into ${v1Res.repoDir})`);
+      } catch (err) {
+        const singleLineErr = String(err.message || err).replace(/\s*\n\s*/g, '; ');
+        warnings.push(`analytics-v1 not written: ${singleLineErr}`);
+      }
+      logV1Warnings(warnings);
+      return {
+        outJsonPath,
+        outHtmlPath,
+        outV1Path,
+        repoDest,
+        reportUrl: reportUrlOverride || `file:///${outHtmlPath.replace(/\\/g, '/')}`,
+        includedGoals: savedReport.goals.length,
+        skippedGoals: Math.max(0, (goals || []).length - savedReport.goals.length),
+        warnings,
+      };
+    },
+  };
+}
+
 async function main() {
   loadEnvFiles();
   const args = parseArgs(process.argv.slice(2));
@@ -2997,16 +3432,37 @@ async function main() {
     );
   }
 
+  if (args.validate || args.review) {
+    const session = await createAnalyticsSession({
+      videoPath,
+      planPath: args.planPath,
+      metaPath: args.metaPath,
+      outPrefix: args.outPrefix,
+      annotationsPath: args.annotationsPath,
+      siteUrl,
+      gameNumOverride: args.gameNum,
+      ttsGameId: args.ttsGameId,
+      submittedByTeam: args.submittedByTeam,
+      youtubeUrl: args.youtubeUrl,
+      markVerified: args.markVerified,
+      provider: args.provider,
+      model: args.model,
+      mode: args.mode,
+      reasoning: args.reasoning,
+      timeoutSec: args.timeoutSec,
+      goalNum: args.goalNum,
+      limit: args.limit,
+      keepTemp: args.keepTemp,
+      review: args.review,
+    });
+    const ui = await startAnalyticsUiServer({ ...session, openInBrowser: true });
+    await ui.done;
+    return;
+  }
+
   const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
   const meta = loadJsonFileSafe(metaPath, {});
-  const allConfiguredProviders = readConfiguredProviders();
-  let providers = [];
-  try {
-    providers = loadAiProviders(args.provider, args.model);
-  } catch (err) {
-    if (!args.review && !args.validate) throw err;
-    console.warn(`Interactive UI opened without AI provider (${err.message}).`);
-  }
+  const providers = loadAiProviders(args.provider, args.model);
   const boxscore = await loadOrFetchBoxscore(meta, plan, boxscoreCachePath);
 
   const ffmpegBin = resolveBinary('ffmpeg');
@@ -3030,376 +3486,6 @@ async function main() {
   const outPrefix = args.outPrefix ? path.resolve(args.outPrefix) : stem;
   const outJsonPath = `${outPrefix}.analytics.json`;
   const outHtmlPath = `${outPrefix}.analytics.html`;
-  const annotationsPath = args.annotationsPath ? path.resolve(args.annotationsPath) : `${outPrefix}.annotations.json`;
-
-  if (args.validate || args.review) {
-    const existingAnnPath = fs.existsSync(annotationsPath)
-      ? annotationsPath
-      : !args.annotationsPath && fs.existsSync(`${stem}.annotations.json`)
-      ? `${stem}.annotations.json`
-      : null;
-    const rawInitialAnnotations = loadJsonFileSafe(existingAnnPath, {});
-    const initialAnnotations = normalizeAnnotationsForTimeline(rawInitialAnnotations, videoTimeline, plan);
-    const existingReportPath = fs.existsSync(outJsonPath)
-      ? outJsonPath
-      : args.review && fs.existsSync(`${stem}.analytics.json`)
-      ? `${stem}.analytics.json`
-      : null;
-    const initialReport = loadJsonFileSafe(existingReportPath, null);
-    const ttsGameId = extractTtsGameId({ override: args.ttsGameId, meta, report: initialReport });
-    const bbId = extractBlackbearId({ meta, plan, report: initialReport });
-    const rawGameDate = normalizeIsoDate(plan?.date || meta?.date || initialReport?.game?.date || '');
-
-    let prefetchedGames = null;
-    try {
-      prefetchedGames = await fetchSiteGames(siteUrl, { timeoutMs: 4000 });
-    } catch (err) {
-      if (!args.gameNum) {
-        console.warn(
-          `[warn] Could not fetch ${siteUrl}games.json (${err.message}). Enter Game # in the UI or pass --game-num <n> before exporting v1.`
-        );
-      }
-    }
-
-    let preResolvedGame = null;
-    if (prefetchedGames || args.gameNum) {
-      try {
-        preResolvedGame = await resolveSiteGameForExport({
-          siteUrl,
-          ttsGameId,
-          blackbearId: bbId,
-          gameNumOverride: args.gameNum,
-          date: rawGameDate,
-          ...(prefetchedGames
-            ? { cachedGames: prefetchedGames.data }
-            : { fetchImpl: () => Promise.reject(new Error('offline')) }),
-        });
-      } catch (err) {
-        console.warn(`[warn] ${err.message}`);
-      }
-    }
-
-    const siteTeams = preResolvedGame?.siteTeams || [];
-    const canonicalAway = preResolvedGame?.siteGame?.away || matchSiteTeamName(boxscore.away.teamName, { siteTeams });
-    const canonicalHome = preResolvedGame?.siteGame?.home || matchSiteTeamName(boxscore.home.teamName, { siteTeams });
-
-    let v1Fallback = null;
-    let foundV1Path = null;
-    if (!initialReport) {
-      const searchDirs = [...new Set([path.dirname(outJsonPath), path.dirname(videoPath)])];
-      const v1Candidates = [];
-      if (preResolvedGame?.num) {
-        const prefTeam = args.submittedByTeam || getDefaultTeamName();
-        const prefSlug = slugifyTeam(prefTeam);
-        for (const d of searchDirs) {
-          if (prefSlug) v1Candidates.push(path.join(d, `${preResolvedGame.num}-${prefSlug}.json`));
-          try {
-            const pat = new RegExp(`^${preResolvedGame.num}-[a-z0-9-]+\\.json$`);
-            for (const entry of fs.readdirSync(d)) {
-              if (pat.test(entry)) v1Candidates.push(path.join(d, entry));
-            }
-          } catch {}
-        }
-      }
-      if (ttsGameId) {
-        for (const d of searchDirs) {
-          v1Candidates.push(path.join(d, `${ttsGameId}.analytics-v1.json`));
-        }
-      }
-      foundV1Path = v1Candidates.find((p) => fs.existsSync(p)) || null;
-      if (foundV1Path) {
-        v1Fallback = loadJsonFileSafe(foundV1Path, null);
-        if (v1Fallback) console.log(`Loaded existing analytics-v1 draft -> ${foundV1Path}`);
-      }
-    }
-    if (args.review && !initialReport && !v1Fallback) {
-      console.warn(`Warning: existing report not found at ${outJsonPath}; starting with empty goal drafts.`);
-    }
-
-    const calibrationsPath = path.join(path.dirname(videoPath), 'rink-calibrations.json');
-    const arenaKey = (meta.location || 'default').trim().toLowerCase() || 'default';
-    const allCalibrations = loadJsonFileSafe(calibrationsPath, {});
-    const initialCalibrations = allCalibrations[arenaKey] || {};
-    const initialYoutubeUrl = normalizeYoutubeUrl(
-      args.youtubeUrl || meta.youtubeUrl || meta.youtubeVideoId || initialReport?.game?.youtubeUrl || v1Fallback?.game?.youtubeUrl || ''
-    );
-    const rawInitTeam = String(
-      args.submittedByTeam || initialReport?.submittedBy?.team || v1Fallback?.submittedBy?.team || getDefaultTeamName() || ''
-    ).trim();
-    const initialSubmittedByTeam = /^league$/i.test(rawInitTeam)
-      ? 'league'
-      : matchSiteTeamName(rawInitTeam, { siteAway: canonicalAway, siteHome: canonicalHome, siteTeams });
-
-    const goalsMeta = goalsToAnalyze.map(({ goal, idx }) => {
-      const period = getGoalPeriod(goal.rawTime, plan.segments);
-      const summaryItem = (meta.scoringSummary || [])[idx] || null;
-      const isHome = goal.scoringSide === 'left';
-      const seekTime = getGoalVideoSeekTime(goal, plan, isEditedVideo);
-      return {
-        goalNum: idx + 1,
-        period,
-        score: goal.score,
-        scoringSide: goal.scoringSide,
-        team: goal.team || (isHome ? boxscore.home.teamName : boxscore.away.teamName),
-        rawTime: goal.rawTime,
-        rawTimestamp: formatSec(goal.rawTime),
-        editedTime: goal.editedTime ?? null,
-        editedTimestamp: goal.editedTimestamp || formatSec(goal.editedTime ?? goal.rawTime),
-        seekTime,
-        seekTimestamp: formatSec(seekTime),
-        officialScorer: summaryItem?.scorer || goal.scorer || null,
-        officialJersey: summaryItem?.jersey || null,
-      };
-    });
-    const initialGoals = initialReport?.goals || (v1Fallback ? hydrateGoalsFromV1(v1Fallback, goalsMeta) : []);
-
-    const firstP = providers[0];
-    const defaultModel = (firstP?.models || DEFAULT_PROVIDER_MODELS[firstP?.provider] || [])[0] || 'auto';
-    const aiConfig = {
-      enabled: providers.length > 0,
-      provider: firstP?.provider || 'none',
-      model: defaultModel,
-      mode: args.mode,
-      reasoning: args.reasoning || '',
-      availableModels: buildAvailableModelOptions(allConfiguredProviders, firstP?.provider, defaultModel),
-    };
-
-    const saveAnnotationsToDisk = async (nextAnn) => {
-      const normalized = normalizeAnnotationsForTimeline(nextAnn || {}, videoTimeline, plan);
-      fs.mkdirSync(path.dirname(annotationsPath), { recursive: true });
-      fs.writeFileSync(annotationsPath, JSON.stringify(normalized, null, 2), 'utf8');
-      console.log(`Saved annotations -> ${annotationsPath}`);
-    };
-
-    const saveCalibrationToDisk = async ({ arenaKey: k, end, calibration }) => {
-      const store = loadJsonFileSafe(calibrationsPath, {});
-      if (!store[k] || typeof store[k] !== 'object') store[k] = {};
-      if (calibration === null) {
-        delete store[k][end];
-      } else {
-        store[k][end] = calibration;
-      }
-      fs.mkdirSync(path.dirname(calibrationsPath), { recursive: true });
-      fs.writeFileSync(calibrationsPath, JSON.stringify(store, null, 2), 'utf8');
-      console.log(`Saved ${k} (${end}) calibration -> ${calibrationsPath}`);
-    };
-
-    const ui = await startAnalyticsUiServer({
-      videoPath,
-      videoTimeline,
-      duration,
-      plan,
-      meta,
-      boxscore,
-      goalsMeta,
-      arenaKey,
-      initialAnnotations,
-      initialCalibrations,
-      initialGoals,
-      initialYoutubeUrl,
-      initialSubmittedByTeam,
-      canonicalAway,
-      canonicalHome,
-      ttsGameId,
-      gameNumOverride: args.gameNum,
-      resolvedGameNum: preResolvedGame?.num ?? null,
-      resolvedSeason: preResolvedGame?.season ?? null,
-      aiConfig,
-      outJsonPath,
-      outHtmlPath,
-      annotationsPath,
-      calibrationsPath,
-      openInBrowser: true,
-      onAnalyzeGoal: async (goalNum, annotation, aiOverride = null) => {
-        const targetItem = goalsToAnalyze.find((x) => x.idx + 1 === Number(goalNum));
-        if (!targetItem) throw new Error(`Goal ${goalNum} is not in the active goal list.`);
-        let callProviders = providers;
-        let callArgs = args;
-        if (aiOverride?.provider && aiOverride?.model) {
-          const matchedP =
-            allConfiguredProviders.find((p) => p.provider === aiOverride.provider) ||
-            providers.find((p) => p.provider === aiOverride.provider);
-          if (matchedP) {
-            callProviders = [{ ...matchedP, models: [aiOverride.model] }];
-          }
-          callArgs = {
-            ...args,
-            mode: aiOverride.mode || args.mode,
-            reasoning: 'reasoning' in aiOverride ? aiOverride.reasoning : args.reasoning,
-          };
-        }
-        const tempDir = path.join(path.dirname(videoPath), `.tmp-analytics-ui-${Date.now()}`);
-        try {
-          return await analyzeSingleGoal({
-            goal: targetItem.goal,
-            idx: targetItem.idx,
-            plan,
-            meta,
-            boxscore,
-            providers: callProviders,
-            ffmpegBin,
-            videoPath,
-            duration,
-            tempDir,
-            args: callArgs,
-            annotation,
-            isEditedVideo,
-          });
-        } finally {
-          if (!args.keepTemp && fs.existsSync(tempDir)) {
-            fs.rmSync(tempDir, { recursive: true, force: true });
-          }
-        }
-      },
-      onSaveAnnotations: saveAnnotationsToDisk,
-      onSaveCalibration: saveCalibrationToDisk,
-      onExportV1: async ({ goals, youtubeUrl, submittedByTeam, gameNum }) => {
-        const resolvedYt = youtubeUrl !== undefined ? youtubeUrl : initialYoutubeUrl;
-        const resolvedTeam = String(submittedByTeam ?? initialSubmittedByTeam).trim();
-        const effectiveGameNum = gameNum !== undefined && gameNum !== null && String(gameNum).trim() !== '' ? gameNum : args.gameNum;
-        const res = await exportAnalyticsV1({
-          report: {
-            game: {
-              id: path.basename(stem),
-              date: plan.date || meta.date || '',
-              teams: plan.teams || meta.teams || `${boxscore.away.teamName} vs ${boxscore.home.teamName}`,
-              watchUrl: meta.watchUrl || '',
-              boxscoreUrl: meta.boxscoreUrl || '',
-              youtubeUrl: resolvedYt,
-            },
-            boxscore,
-            goals,
-          },
-          meta,
-          plan,
-          outDir: path.dirname(outJsonPath),
-          siteUrl,
-          gameNumOverride: effectiveGameNum,
-          ttsGameId: args.ttsGameId,
-          submittedByTeam: resolvedTeam,
-          youtubeUrl: resolvedYt,
-          forceVerified: args.markVerified,
-          expectedGoalCount: goalsMeta.length,
-          cachedGames: prefetchedGames?.data || null,
-        });
-        console.log(`Saved analytics-v1 -> ${res.outV1Path}`);
-        console.log(`Destination in site repo: ${res.repoDest} (copy into ${res.repoDir})`);
-        logV1Warnings(res.warnings);
-        return {
-          filename: res.filename,
-          outV1Path: res.outV1Path,
-          repoDest: res.repoDest,
-          repoDir: res.repoDir,
-          season: res.season,
-          data: res.v1,
-          warnings: res.warnings,
-        };
-      },
-      onSaveFinal: async ({ annotations, goals, youtubeUrl, submittedByTeam, gameNum }) => {
-        const normAnnotations = normalizeAnnotationsForTimeline(annotations || {}, videoTimeline, plan);
-        await saveAnnotationsToDisk(normAnnotations);
-        const thumbTempDir = path.join(path.dirname(videoPath), `.tmp-analytics-thumbs-${Date.now()}`);
-        const enrichedGoals = [];
-        try {
-          for (const g of goals || []) {
-            if (!g || !g.shotLocation || !Number.isFinite(Number(g.shotLocation.x)) || !Number.isFinite(Number(g.shotLocation.y))) {
-              enrichedGoals.push(g);
-              continue;
-            }
-            const ann = normAnnotations?.[String(g.goalNum)] || {};
-            const defaultSeek = getGoalVideoSeekTime(g, plan, isEditedVideo);
-            const desiredTime = Number.isFinite(Number(ann.shotTime))
-              ? Number(ann.shotTime)
-              : Math.max(0, defaultSeek - 1);
-            const needsThumb =
-              !g.thumbnailDataUrl ||
-              (Number.isFinite(Number(ann.shotTime)) && Math.abs(desiredTime - Number(g.thumbTime ?? -1)) >= 0.25);
-            if (needsThumb) {
-              const dataUrl = await extractThumbnailDataUrl(
-                ffmpegBin,
-                videoPath,
-                desiredTime,
-                duration,
-                thumbTempDir,
-                `g${g.goalNum}_thumb.jpg`
-              );
-              enrichedGoals.push({
-                ...g,
-                thumbnailDataUrl: dataUrl || g.thumbnailDataUrl || '',
-                thumbTime: desiredTime,
-              });
-            } else {
-              enrichedGoals.push(g);
-            }
-          }
-        } finally {
-          if (!args.keepTemp && fs.existsSync(thumbTempDir)) {
-            fs.rmSync(thumbTempDir, { recursive: true, force: true });
-          }
-        }
-        const resolvedYt = youtubeUrl !== undefined ? youtubeUrl : initialYoutubeUrl;
-        const resolvedTeam = String(submittedByTeam ?? initialSubmittedByTeam).trim();
-        const effectiveGameNum = gameNum !== undefined && gameNum !== null && String(gameNum).trim() !== '' ? gameNum : args.gameNum;
-        const savedReport = writeAnalyticsReport({
-          outJsonPath,
-          outHtmlPath,
-          stem,
-          plan,
-          meta,
-          boxscore,
-          goals: enrichedGoals,
-          defaultProvider: args.provider || providers[0]?.provider || 'manual',
-          youtubeUrl: resolvedYt,
-          submittedByTeam: resolvedTeam,
-          forceVerified: args.markVerified,
-        });
-        console.log(`Saved analytics JSON -> ${outJsonPath}`);
-        console.log(`Saved analytics HTML -> ${outHtmlPath}`);
-
-        let outV1Path = '';
-        let repoDest = '';
-        let warnings = [];
-        try {
-          const v1Res = await exportAnalyticsV1({
-            report: savedReport,
-            meta,
-            plan,
-            outDir: path.dirname(outJsonPath),
-            siteUrl,
-            gameNumOverride: effectiveGameNum,
-            ttsGameId: args.ttsGameId,
-            submittedByTeam: resolvedTeam,
-            youtubeUrl: resolvedYt,
-            forceVerified: args.markVerified,
-            expectedGoalCount: goalsMeta.length,
-            cachedGames: prefetchedGames?.data || null,
-          });
-          outV1Path = v1Res.outV1Path;
-          repoDest = v1Res.repoDest;
-          warnings = v1Res.warnings;
-          console.log(`Saved analytics-v1 -> ${outV1Path}`);
-          console.log(`Destination in site repo: ${repoDest} (copy into ${v1Res.repoDir})`);
-        } catch (err) {
-          const singleLineErr = String(err.message || err).replace(/\s*\n\s*/g, '; ');
-          warnings.push(`analytics-v1 not written: ${singleLineErr}`);
-        }
-        logV1Warnings(warnings);
-        return {
-          outJsonPath,
-          outHtmlPath,
-          outV1Path,
-          repoDest,
-          reportUrl: `file:///${outHtmlPath.replace(/\\/g, '/')}`,
-          includedGoals: savedReport.goals.length,
-          skippedGoals: Math.max(0, (goals || []).length - savedReport.goals.length),
-          warnings,
-        };
-      },
-    });
-
-    await ui.done;
-    return;
-  }
 
   let v1PreResolved = null;
   if (args.v1Only) {

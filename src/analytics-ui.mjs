@@ -208,6 +208,12 @@ function buildValidatorHtml(state) {
   const clientSharedHelpers = [inferShotZone, computeShotMetrics, solveHomography, applyHomography]
     .map((fn) => fn.toString().replace(/^export\s+/, ''))
     .join('\n');
+  const escAttrHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const basePath = String(state.basePath || '').replace(/\/+$/, '');
+  const backHtml = state.returnUrl
+    ? `<div style="margin-bottom:6px;"><a class="pill" href="${escAttrHtml(state.returnUrl)}" style="text-decoration:none;color:var(--accent);border-color:var(--accent);font-weight:700">&larr; Back to Studio</a></div>`
+    : '';
+  const closeBtnHtml = state.returnUrl ? '' : '<button type="button" class="warn" id="btnClose">Close Server</button>';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -215,7 +221,94 @@ function buildValidatorHtml(state) {
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Hockey Goal Validator &amp; Review — ${String(state.game?.teams || state.game?.id || 'Game').replace(/</g, '&lt;')}</title>
 <style>
-  :root { color-scheme: dark; --bg: #0b1120; --card: #131c31; --panel: #0f172a; --border: #26334d; --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8; --home: #2563eb; --away: #ea580c; --green: #22c55e; --amber: #f59e0b; --red: #ef4444; }
+  :root {
+    color-scheme: dark;
+    --bg: #0b1120;
+    --card: #131c31;
+    --card-shadow: none;
+    --panel: #0f172a;
+    --surface: #1e293b;
+    --border: #26334d;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-soft: #172554;
+    --accent-btn-text: #082f49;
+    --home: #2563eb;
+    --away: #ea580c;
+    --green: #22c55e;
+    --green-hover: #4ade80;
+    --primary-border: #16a34a;
+    --primary-text: #052e16;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --btn-bg: #1e293b;
+    --btn-border: #334155;
+    --btn-hover: #334155;
+    --warn-btn-bg: #92400e;
+    --warn-btn-border: #b45309;
+    --warn-btn-text: #fef3c7;
+    --marked-bg: rgba(245,158,11,0.2);
+    --marked-text: #fcd34d;
+    --done-bg: rgba(34,197,94,0.2);
+    --done-text: #86efac;
+    --locked-bg: rgba(56,189,248,0.2);
+    --locked-text: #7dd3fc;
+    --ok-bg: rgba(20,83,45,0.28);
+    --ok-border: #16a34a;
+    --ok-text: #86efac;
+    --err-bg: rgba(127,29,29,0.3);
+    --err-border: #dc2626;
+    --err-text: #fca5a5;
+    --scrub-bg: #080f1e;
+    --playhead: #ffffff;
+    --rink-border: #475569;
+    --overlay-bg: rgba(11,17,32,0.92);
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f1f5f9;
+    --card: #ffffff;
+    --card-shadow: 0 1px 3px rgba(15,23,42,0.06);
+    --panel: #f8fafc;
+    --surface: #e2e8f0;
+    --border: #cbd5e1;
+    --text: #0f172a;
+    --muted: #475569;
+    --accent: #0284c7;
+    --accent-soft: #e0f2fe;
+    --accent-btn-text: #ffffff;
+    --home: #2563eb;
+    --away: #ea580c;
+    --green: #16a34a;
+    --green-hover: #15803d;
+    --primary-border: #15803d;
+    --primary-text: #ffffff;
+    --amber: #d97706;
+    --red: #dc2626;
+    --btn-bg: #ffffff;
+    --btn-border: #cbd5e1;
+    --btn-hover: #f1f5f9;
+    --warn-btn-bg: #fef3c7;
+    --warn-btn-border: #f59e0b;
+    --warn-btn-text: #92400e;
+    --marked-bg: #fef3c7;
+    --marked-text: #92400e;
+    --done-bg: #dcfce7;
+    --done-text: #166534;
+    --locked-bg: #e0f2fe;
+    --locked-text: #0369a1;
+    --ok-bg: #dcfce7;
+    --ok-border: #16a34a;
+    --ok-text: #166534;
+    --err-bg: #fee2e2;
+    --err-border: #dc2626;
+    --err-text: #991b1b;
+    --scrub-bg: #e2e8f0;
+    --playhead: #0f172a;
+    --rink-border: #cbd5e1;
+    --overlay-bg: rgba(241,245,249,0.94);
+  }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.4; }
   .wrap { max-width: 1720px; margin: 0 auto; padding: 14px 18px 40px; }
@@ -223,39 +316,39 @@ function buildValidatorHtml(state) {
   .sub { font-size: 12px; color: var(--muted); }
   .topbar { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; margin-bottom: 12px; }
   .top-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #1e293b; border: 1px solid var(--border); color: var(--muted); }
+  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
   .goal-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-  .gpill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }
-  .gpill.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: #172554; }
+  .gpill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }
+  .gpill.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent-soft); }
   .gdot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-  .gbadge { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: #1e293b; color: var(--muted); }
-  .gbadge.marked { background: rgba(245,158,11,0.2); color: #fcd34d; }
-  .gbadge.done { background: rgba(34,197,94,0.2); color: #86efac; }
-  .gbadge.locked { background: rgba(56,189,248,0.2); color: #7dd3fc; }
+  .gbadge { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--surface); color: var(--muted); }
+  .gbadge.marked { background: var(--marked-bg); color: var(--marked-text); }
+  .gbadge.done { background: var(--done-bg); color: var(--done-text); }
+  .gbadge.locked { background: var(--locked-bg); color: var(--locked-text); }
   .grid { display: grid; grid-template-columns: 1.32fr 1fr; gap: 14px; align-items: start; }
   @media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; box-shadow: var(--card-shadow); }
   .vid-stage { position: relative; width: 100%; background: #000; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
   .vid-stage video { width: 100%; display: block; aspect-ratio: 16 / 9; background: #000; }
   .vid-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; cursor: crosshair; }
-  .scrub-wrap { position: relative; height: 22px; background: #080f1e; border: 1px solid var(--border); border-radius: 6px; margin-top: 8px; cursor: pointer; overflow: hidden; }
-  .scrub-fill { position: absolute; top: 0; bottom: 0; left: 0; background: rgba(56,189,248,0.2); pointer-events: none; }
+  .scrub-wrap { position: relative; height: 22px; background: var(--scrub-bg); border: 1px solid var(--border); border-radius: 6px; margin-top: 8px; cursor: pointer; overflow: hidden; }
+  .scrub-fill { position: absolute; top: 0; bottom: 0; left: 0; background: rgba(56,189,248,0.25); pointer-events: none; }
   .scrub-mark { position: absolute; top: 2px; bottom: 2px; width: 3px; margin-left: -1.5px; pointer-events: none; border-radius: 2px; }
-  .scrub-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; pointer-events: none; }
+  .scrub-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--playhead); pointer-events: none; }
   .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
   .time-readout { font-family: ui-monospace, Consolas, monospace; font-size: 14px; font-weight: 700; color: var(--accent); margin-right: auto; }
-  button { background: #1e293b; color: var(--text); border: 1px solid #334155; border-radius: 6px; padding: 5px 9px; font-size: 12px; font-weight: 600; cursor: pointer; }
-  button:hover:not(:disabled) { background: #334155; }
+  button { background: var(--btn-bg); color: var(--text); border: 1px solid var(--btn-border); border-radius: 6px; padding: 5px 9px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  button:hover:not(:disabled) { background: var(--btn-hover); }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
-  button.primary { background: var(--green); border-color: #16a34a; color: #052e16; }
-  button.primary:hover:not(:disabled) { background: #4ade80; }
+  button.primary { background: var(--green); border-color: var(--primary-border); color: var(--primary-text); }
+  button.primary:hover:not(:disabled) { background: var(--green-hover); }
   button.ai-btn { background: #0284c7; border-color: #0ea5e9; color: #f0f9ff; }
   button.ai-btn:hover:not(:disabled) { background: #0ea5e9; }
-  button.warn { background: #92400e; border-color: #b45309; color: #fef3c7; }
+  button.warn { background: var(--warn-btn-bg); border-color: var(--warn-btn-border); color: var(--warn-btn-text); }
   .btn-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
   .btn-seg button { border: none; border-radius: 0; background: var(--panel); color: var(--muted); padding: 5px 10px; }
-  .btn-seg button.active { background: var(--accent); color: #082f49; }
-  .rink-wrap { position: relative; width: 100%; background: #f8fafc; border-radius: 12px; border: 2px solid #475569; overflow: hidden; margin-top: 8px; }
+  .btn-seg button.active { background: var(--accent); color: var(--accent-btn-text); }
+  .rink-wrap { position: relative; width: 100%; background: #f8fafc; border-radius: 12px; border: 2px solid var(--rink-border); overflow: hidden; margin-top: 8px; }
   .rink-wrap svg { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
   .metrics-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 7px; font-size: 12px; }
   .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
@@ -266,18 +359,19 @@ function buildValidatorHtml(state) {
   label.chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; }
   label.chk input { width: auto; }
   .status-bar { margin-top: 10px; padding: 8px 12px; border-radius: 8px; font-size: 12px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .status-bar.ok { border-color: #16a34a; color: #86efac; background: rgba(20,83,45,0.28); }
-  .status-bar.err { border-color: #dc2626; color: #fca5a5; background: rgba(127,29,29,0.3); }
+  .status-bar.ok { border-color: var(--ok-border); color: var(--ok-text); background: var(--ok-bg); }
+  .status-bar.err { border-color: var(--err-border); color: var(--err-text); background: var(--err-bg); }
   details { margin-top: 8px; font-size: 12px; color: var(--muted); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
   summary { cursor: pointer; font-weight: 600; color: var(--text); }
   .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
-  .done-overlay { position: fixed; inset: 0; background: rgba(11,17,32,0.92); display: none; place-items: center; font-size: 18px; z-index: 60; text-align: center; padding: 24px; }
+  .done-overlay { position: fixed; inset: 0; background: var(--overlay-bg); display: none; place-items: center; font-size: 18px; z-index: 60; text-align: center; padding: 24px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="topbar">
     <div>
+      ${backHtml}
       <h1 id="gameTitle">Goal Validator &amp; Review</h1>
       <div class="sub" id="gameSub"></div>
     </div>
@@ -294,7 +388,8 @@ function buildValidatorHtml(state) {
       <button type="button" id="btnSaveAnn">Save Annotations</button>
       <button type="button" id="btnExportV1" title="Export &amp; download compact analytics-v1 JSON for website import">Export v1 JSON</button>
       <button type="button" class="primary" id="btnSaveReport">Save &amp; Generate Final Report</button>
-      <button type="button" class="warn" id="btnClose">Close Server</button>
+      <button type="button" id="btnTheme" title="Switch Light / Dark theme"></button>
+      ${closeBtnHtml}
     </div>
   </div>
 
@@ -319,9 +414,9 @@ function buildValidatorHtml(state) {
         <label class="chk"><input type="checkbox" id="chkAutoPin" /> Auto-Pin from Video Click</label>
         <label class="chk"><input type="checkbox" id="chkIceGrid" /> Show Ice Grid</label>
       </div>
-      <div id="calPanel" style="display:none; background:#0f172a; border:1px solid #38bdf8; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:12px;">
+      <div id="calPanel" style="display:none; background:var(--panel); border:1px solid var(--accent); border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:12px;">
         <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between;">
-          <strong id="calStepLabel" style="color:#38bdf8">Calibrate</strong>
+          <strong id="calStepLabel" style="color:var(--accent)">Calibrate</strong>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button type="button" onclick="setCalLandmark(89,-3,'Left Goal Post (89,-3)')">L Post</button>
             <button type="button" onclick="setCalLandmark(89,3,'Right Goal Post (89,3)')">R Post</button>
@@ -335,7 +430,7 @@ function buildValidatorHtml(state) {
         <div class="hint" id="calHint">Click the matching ice spot on the video (or click the rink diagram to move the current target landmark).</div>
       </div>
       <div class="vid-stage" id="vidStage">
-        <video id="vid" preload="metadata" src="/video"></video>
+        <video id="vid" preload="metadata" src="${escAttrHtml(basePath + '/video')}"></video>
         <svg id="vidOverlay" viewBox="0 0 1000 562.5" preserveAspectRatio="none"></svg>
       </div>
       <div class="scrub-wrap" id="scrubWrap" title="Click or drag to scrub -12s..+8s clip window">
@@ -438,6 +533,33 @@ function buildValidatorHtml(state) {
 
 <script>
 const STATE = ${safeJson};
+const THEME_KEY = 'foundry-studio-theme';
+function getPreferredTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {}
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+function applyTheme(t) {
+  const theme = t === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', theme);
+  const btn = document.getElementById('btnTheme');
+  if (btn) btn.innerHTML = theme === 'light' ? '&#9790; Dark' : '&#9728; Light';
+  return theme;
+}
+applyTheme(getPreferredTheme());
+document.getElementById('btnTheme')?.addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+  const next = cur === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+  try { localStorage.setItem(THEME_KEY, next); } catch {}
+});
+window.addEventListener('storage', (e) => {
+  if (e.key === THEME_KEY && (e.newValue === 'light' || e.newValue === 'dark')) {
+    applyTheme(e.newValue);
+  }
+});
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 ${clientSharedHelpers}
@@ -611,7 +733,7 @@ function setStatus(msg, kind = '', reportLink = '') {
   bar.className = 'status-bar' + (kind ? ' ' + kind : '');
   document.getElementById('statusMsg').textContent = msg;
   const wrap = document.getElementById('reportLinkWrap');
-  wrap.innerHTML = reportLink ? '<a href="' + esc(reportLink) + '" target="_blank" style="color:#38bdf8;font-weight:700">Open HTML Report</a>' : '';
+  wrap.innerHTML = reportLink ? '<a href="' + esc(reportLink) + '" target="_blank" style="color:var(--accent);font-weight:700">Open HTML Report</a>' : '';
 }
 
 function getTeamEnds() {
@@ -1303,8 +1425,9 @@ document.getElementById('btnNextGoal').addEventListener('click', () => {
   else selectGoal(0);
 });
 
+const API_BASE = String(STATE.basePath || '').replace(/\\/+$/, '');
 async function apiPost(url, payload) {
-  const res = await fetch(url, {
+  const res = await fetch(API_BASE + url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Analytics-Token': STATE.token || '' },
     body: JSON.stringify(payload),
@@ -1412,11 +1535,14 @@ document.getElementById('btnSaveReport').addEventListener('click', async () => {
   } catch (err) { setStatus('Report save failed: ' + err.message, 'err'); }
 });
 
-document.getElementById('btnClose').addEventListener('click', async () => {
-  vid.pause();
-  try { await apiPost('/api/close', {}); } catch {}
-  document.getElementById('doneOverlay').style.display = 'grid';
-});
+const btnCloseEl = document.getElementById('btnClose');
+if (btnCloseEl) {
+  btnCloseEl.addEventListener('click', async () => {
+    vid.pause();
+    try { await apiPost('/api/close', {}); } catch {}
+    document.getElementById('doneOverlay').style.display = 'grid';
+  });
+}
 
 document.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
@@ -1438,7 +1564,7 @@ renderActiveEditor(false);
 </html>`;
 }
 
-export async function startAnalyticsUiServer({
+export function createAnalyticsUiHandler({
   videoPath,
   videoTimeline = 'raw',
   duration,
@@ -1463,16 +1589,21 @@ export async function startAnalyticsUiServer({
   outHtmlPath,
   annotationsPath,
   calibrationsPath,
-  openInBrowser = true,
+  basePath = '',
+  returnUrl = '',
   onAnalyzeGoal,
   onSaveAnnotations,
   onSaveCalibration,
   onExportV1 = null,
   onSaveFinal,
+  onClose = null,
 }) {
+  const normalizedBasePath = String(basePath || '').replace(/\/+$/, '');
   const token = crypto.randomBytes(24).toString('hex');
   const htmlState = {
     token,
+    basePath: normalizedBasePath,
+    returnUrl: String(returnUrl || ''),
     videoPath,
     videoTimeline,
     duration,
@@ -1504,22 +1635,9 @@ export async function startAnalyticsUiServer({
     initialGoals,
   };
 
-  let listeningPort = 0;
   let analyzing = false;
-  let resolveDone;
-  let settledDone = false;
-  const finishDone = (val) => {
-    if (!settledDone) {
-      settledDone = true;
-      resolveDone(val);
-    }
-  };
-  const done = new Promise((res) => {
-    resolveDone = res;
-  });
 
-  const server = http.createServer(async (req, res) => {
-    const expectedHost = `127.0.0.1:${listeningPort}`;
+  const handleRequest = async (req, res, expectedHost) => {
     if (req.headers.host !== expectedHost) {
       res.writeHead(403, { 'Content-Type': 'text/plain' });
       res.end('Forbidden host');
@@ -1527,17 +1645,22 @@ export async function startAnalyticsUiServer({
     }
 
     const reqUrl = new URL(req.url, `http://${expectedHost}`);
-    if (req.method === 'GET' && reqUrl.pathname === '/') {
+    let subPath = reqUrl.pathname;
+    if (normalizedBasePath && subPath.startsWith(normalizedBasePath)) {
+      subPath = subPath.slice(normalizedBasePath.length) || '/';
+    }
+
+    if (req.method === 'GET' && subPath === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(buildValidatorHtml(htmlState));
       return;
     }
-    if (req.method === 'GET' && reqUrl.pathname === '/video') {
+    if (req.method === 'GET' && subPath === '/video') {
       streamVideoWithRanges(req, res, videoPath);
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/save-annotations') {
+    if (req.method === 'POST' && subPath === '/api/save-annotations') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       try {
@@ -1551,7 +1674,7 @@ export async function startAnalyticsUiServer({
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/save-calibration') {
+    if (req.method === 'POST' && subPath === '/api/save-calibration') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       const end = body.end === 'left' || body.end === 'right' ? body.end : null;
@@ -1590,7 +1713,7 @@ export async function startAnalyticsUiServer({
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/analyze-goal') {
+    if (req.method === 'POST' && subPath === '/api/analyze-goal') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       if (analyzing) {
@@ -1619,7 +1742,7 @@ export async function startAnalyticsUiServer({
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/export-v1') {
+    if (req.method === 'POST' && subPath === '/api/export-v1') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       if (!onExportV1) {
@@ -1655,7 +1778,7 @@ export async function startAnalyticsUiServer({
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/save-report') {
+    if (req.method === 'POST' && subPath === '/api/save-report') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       try {
@@ -1687,19 +1810,43 @@ export async function startAnalyticsUiServer({
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/close') {
+    if (req.method === 'POST' && subPath === '/api/close') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end('{"ok":true}');
-      server.close(() => finishDone({ action: 'closed' }));
+      onClose?.();
       return;
     }
 
     res.writeHead(404);
     res.end();
+  };
+
+  return { handleRequest, token, htmlState };
+}
+
+export async function startAnalyticsUiServer(options) {
+  let listeningPort = 0;
+  let resolveDone;
+  let settledDone = false;
+  const finishDone = (val) => {
+    if (!settledDone) {
+      settledDone = true;
+      resolveDone(val);
+    }
+  };
+  const done = new Promise((res) => {
+    resolveDone = res;
   });
 
+  let server;
+  const { handleRequest, token } = createAnalyticsUiHandler({
+    ...options,
+    onClose: () => server?.close(() => finishDone({ action: 'closed' })),
+  });
+
+  server = http.createServer((req, res) => handleRequest(req, res, `127.0.0.1:${listeningPort}`));
   server.on('close', () => finishDone({ action: 'closed' }));
 
   return new Promise((resolve, reject) => {
@@ -1707,7 +1854,7 @@ export async function startAnalyticsUiServer({
     server.listen(0, '127.0.0.1', () => {
       listeningPort = server.address().port;
       const url = `http://127.0.0.1:${listeningPort}/`;
-      if (openInBrowser) {
+      if (options.openInBrowser ?? true) {
         console.log(`\nOpened Analytics Validator & Review UI: ${url}`);
         console.log('Close via the "Close Server" button in the browser (or press Ctrl+C)...');
         openBrowser(url);

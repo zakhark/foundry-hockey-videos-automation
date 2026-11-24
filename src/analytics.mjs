@@ -2,9 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { probeVideo, resolveBinary, runCommand } from './ffmpeg.mjs';
 import { openBrowser } from './review-ui.mjs';
-import { inferShotZone, startAnalyticsUiServer } from './analytics-ui.mjs';
+import { computeShotMetrics, inferShotZone, startAnalyticsUiServer } from './analytics-ui.mjs';
+import { LEAGUE_TEAMS, normalizeLeagueTeamName } from './teams.mjs';
+
+export { normalizeLeagueTeamName };
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+const BUNDLED_ANALYTICS_V1_SCHEMA_PATH = path.join(import.meta.dirname, 'formats', 'analytics-v1.schema.json');
+export const DEFAULT_SITE_URL = 'https://foundry-league-jsa.pages.dev/';
 const FONT_PATH = 'C\\:/Windows/Fonts/segoeui.ttf';
 
 const PRESET_PROVIDER_MODELS = {
@@ -18,14 +23,43 @@ const PRESET_PROVIDER_MODELS = {
     'perceptron/perceptron-mk1.5',
     'google/gemini-2.5-flash',
   ],
-  'z.ai': ['glm-5.3-flash', 'glm-5.3'],
+  'z.ai': ['glm-5.3-flash'],
 };
 
 const DEFAULT_PROVIDER_MODELS = {
   google_ai_studio: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-4-hydrogen', 'gemini-2.5-flash'],
   openrouter: ['z-ai/glm-5.3-flash', 'google/gemini-2.5-flash'],
-  'z.ai': ['glm-5.3-flash', 'glm-5.3'],
+  'z.ai': ['glm-5.3-flash'],
 };
+
+const USAGE_TEXT =
+  'Usage: npm run analytics -- <video.mp4|watchId> --validate\n' +
+  '       npm run analytics -- --export-v1 <file.analytics.json> [options]\n\n' +
+  'Common workflow:\n' +
+  '  --validate                      Open Hybrid Validator & Review UI (mark frames, pins & export v1)\n' +
+  '  --review                        Open Review UI loaded with existing .analytics.json report\n' +
+  '  --youtube <url|id>              YouTube video URL or 11-char ID for clip deep-links\n' +
+  '  --open                          Open generated HTML report in browser (headless CLI mode)\n\n' +
+  'Website export (analytics-v1):\n' +
+  '  --export-v1 <file>              Convert existing .analytics.json to schema-validated <num>-<slug>.json\n' +
+  '  --v1-only                       Write only <num>-<slug>.json in headless mode\n' +
+  '  --team <name|league>            Submitting team or "league" (default: TEAM_NAME from .env)\n' +
+  '  --game-num <n>                  Override league game # lookup (old seasons / offline)\n' +
+  '  --verified                      Mark exported goals verified:true\n' +
+  '  --site-url <url>                Override SITE_URL from .env (default: https://foundry-league-jsa.pages.dev/)\n' +
+  '  --tts-game-id <id>              Override TimeToScore game_id for lookup & export\n\n' +
+  'Advanced / batch AI options:\n' +
+  '  --provider <name>               google_ai_studio | openrouter | z.ai\n' +
+  '  --model <id>                    Override model ID for selected provider\n' +
+  '  --mode <auto|video|frames>      Media input mode (default: auto)\n' +
+  '  --reasoning <low|medium|high>   OpenRouter reasoning effort\n' +
+  '  --timeout <sec>                 Per-request timeout in seconds (min 10)\n' +
+  '  --goal <n> / --limit <n>        Analyze only goal #n (1-based) or first n goals\n' +
+  '  --plan <file> / --meta <file>   Override .plan.json / .meta.json input paths\n' +
+  '  --annotations <file.json>       Path to .annotations.json (default: <out>.annotations.json)\n' +
+  '  --out <prefix|dir|file.json>    Custom output path prefix or directory/file for v1 export\n' +
+  '  --keep-temp                     Keep temporary extracted frames/clips\n' +
+  '  -h, --help                      Show this help message';
 
 const FRAME_SPECS = [
   { off: -10, zoom: false },
@@ -46,9 +80,17 @@ const FRAME_SPECS = [
 
 function parseArgs(argv) {
   const args = {
+    help: false,
     target: null,
     planPath: null,
     metaPath: null,
+    exportV1Path: null,
+    submittedByTeam: null,
+    ttsGameId: null,
+    gameNum: null,
+    siteUrl: null,
+    markVerified: false,
+    v1Only: false,
     provider: null,
     model: null,
     mode: 'auto',
@@ -65,35 +107,84 @@ function parseArgs(argv) {
     keepTemp: false,
   };
 
+  const VALUE_FLAGS = new Set([
+    '--plan',
+    '--meta',
+    '--export-v1',
+    '--team',
+    '--tts-game-id',
+    '--game-num',
+    '--site-url',
+    '--provider',
+    '--model',
+    '--mode',
+    '--goal',
+    '--limit',
+    '--out',
+    '--reasoning',
+    '--timeout',
+    '--annotations',
+    '--youtube',
+  ]);
+
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--plan' && argv[i + 1]) args.planPath = argv[++i];
-    else if (a === '--meta' && argv[i + 1]) args.metaPath = argv[++i];
-    else if (a === '--provider' && argv[i + 1]) args.provider = argv[++i];
-    else if (a === '--model' && argv[i + 1]) args.model = argv[++i];
-    else if (a === '--mode' && argv[i + 1]) {
+    if (a === '-h' || a === '--help') {
+      args.help = true;
+      return args;
+    }
+    if (VALUE_FLAGS.has(a) && (i + 1 >= argv.length || !argv[i + 1])) {
+      throw new Error(`Missing value for ${a}.`);
+    }
+    if (a === '--plan') args.planPath = argv[++i];
+    else if (a === '--meta') args.metaPath = argv[++i];
+    else if (a === '--export-v1') args.exportV1Path = argv[++i];
+    else if (a === '--team') args.submittedByTeam = argv[++i];
+    else if (a === '--tts-game-id') {
+      const raw = argv[++i];
+      const id = Number(raw);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new Error(`Invalid --tts-game-id "${raw}". Expected a positive integer.`);
+      }
+      args.ttsGameId = id;
+    } else if (a === '--game-num') {
+      const raw = argv[++i];
+      const num = Number(raw);
+      if (!Number.isInteger(num) || num < 1) {
+        throw new Error(`Invalid --game-num "${raw}". Expected a positive integer.`);
+      }
+      args.gameNum = num;
+    } else if (a === '--site-url') {
+      args.siteUrl = normalizeSiteUrl(argv[++i]);
+    } else if (a === '--verified') args.markVerified = true;
+    else if (a === '--v1-only') args.v1Only = true;
+    else if (a === '--provider') args.provider = argv[++i];
+    else if (a === '--model') args.model = argv[++i];
+    else if (a === '--mode') {
       const m = argv[++i].toLowerCase();
       if (m !== 'auto' && m !== 'video' && m !== 'frames') {
         throw new Error(`Unsupported --mode "${m}". Use "auto", "video", or "frames".`);
       }
       args.mode = m;
-    } else if (a === '--goal' && argv[i + 1]) args.goalNum = Math.max(1, Number(argv[++i]) || 1);
-    else if (a === '--limit' && argv[i + 1]) args.limit = Math.max(1, Number(argv[++i]) || 1);
-    else if (a === '--out' && argv[i + 1]) args.outPrefix = argv[++i];
-    else if (a === '--reasoning' && argv[i + 1]) {
+    } else if (a === '--goal') args.goalNum = Math.max(1, Number(argv[++i]) || 1);
+    else if (a === '--limit') args.limit = Math.max(1, Number(argv[++i]) || 1);
+    else if (a === '--out') args.outPrefix = argv[++i];
+    else if (a === '--reasoning') {
       const r = argv[++i].toLowerCase();
       if (!['low', 'medium', 'high'].includes(r)) {
         throw new Error(`Unsupported --reasoning "${r}". Use "low", "medium", or "high".`);
       }
       args.reasoning = r;
-    } else if (a === '--timeout' && argv[i + 1]) args.timeoutSec = Math.max(10, Number(argv[++i]) || 120);
-    else if (a === '--annotations' && argv[i + 1]) args.annotationsPath = argv[++i];
-    else if (a === '--youtube' && argv[i + 1]) args.youtubeUrl = argv[++i];
+    } else if (a === '--timeout') args.timeoutSec = Math.max(10, Number(argv[++i]) || 120);
+    else if (a === '--annotations') args.annotationsPath = argv[++i];
+    else if (a === '--youtube') args.youtubeUrl = argv[++i];
     else if (a === '--validate') args.validate = true;
     else if (a === '--review') args.review = true;
     else if (a === '--open') args.open = true;
     else if (a === '--keep-temp') args.keepTemp = true;
-    else if (!a.startsWith('-')) {
+    else if (a.startsWith('-')) {
+      throw new Error(`Unknown option: "${a}". Run with --help for usage.`);
+    } else {
       if (!args.target) args.target = a;
       else throw new Error(`Unexpected extra argument: "${a}".`);
     }
@@ -103,11 +194,7 @@ function parseArgs(argv) {
 
 function resolveVideoInput(target) {
   if (!target) {
-    throw new Error(
-      'Usage: npm run analytics -- <video.mp4|watchId> [--plan file.plan.json] [--meta file.meta.json] ' +
-        '[--provider google_ai_studio|openrouter|z.ai] [--model <id>] [--mode auto|video|frames] ' +
-        '[--validate] [--review] [--annotations file.annotations.json] [--youtube <url|id>] [--goal <n>] [--limit <n>] [--out <prefix>] [--open]'
-    );
+    throw new Error(USAGE_TEXT);
   }
   if (/^\d+$/.test(target)) {
     for (const dir of ['downloads', 'benchmark']) {
@@ -139,11 +226,12 @@ export function normalizeYoutubeUrl(raw) {
   if (/^[A-Za-z0-9_-]{11}$/.test(s)) return `https://www.youtube.com/watch?v=${s}`;
   try {
     const u = new URL(s);
-    if (u.hostname === 'youtu.be' && u.pathname.length > 1) {
+    const host = u.hostname.toLowerCase();
+    if ((host === 'youtu.be' || host === 'www.youtu.be') && u.pathname.length > 1) {
       const id = u.pathname.slice(1).split('/')[0];
       if (/^[A-Za-z0-9_-]{11}$/.test(id)) return `https://www.youtube.com/watch?v=${id}`;
     }
-    if (u.hostname.endsWith('youtube.com') && u.searchParams.get('v')) {
+    if ((host === 'youtube.com' || host === 'www.youtube.com' || host === 'm.youtube.com') && u.searchParams.get('v')) {
       return `https://www.youtube.com/watch?v=${u.searchParams.get('v')}`;
     }
     if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
@@ -151,8 +239,36 @@ export function normalizeYoutubeUrl(raw) {
   return '';
 }
 
-function readConfiguredProviders() {
-  for (const envPath of [path.join(ROOT_DIR, '.auth', '.env'), path.join(ROOT_DIR, '.env')]) {
+export function normalizeSiteUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return DEFAULT_SITE_URL;
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    throw new Error(`Invalid SITE_URL "${raw}". Expected an http(s) URL.`);
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error(`Invalid SITE_URL "${raw}". Expected an http(s) URL.`);
+  }
+  return u.href.endsWith('/') ? u.href : `${u.href}/`;
+}
+
+export function getSiteUrl(override = null) {
+  return normalizeSiteUrl(override || process.env.SITE_URL || DEFAULT_SITE_URL);
+}
+
+export function slugifyTeam(team) {
+  return String(team || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export function loadEnvFiles(rootDir = ROOT_DIR) {
+  for (const envPath of [path.join(rootDir, '.auth', '.env'), path.join(rootDir, '.env')]) {
     if (!fs.existsSync(envPath)) continue;
     for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -167,6 +283,14 @@ function readConfiguredProviders() {
       if (!process.env[key]) process.env[key] = val;
     }
   }
+}
+
+export function getDefaultTeamName() {
+  return String(process.env.TEAM_NAME || process.env.ANALYTICS_TEAM || '').trim();
+}
+
+function readConfiguredProviders() {
+  loadEnvFiles();
 
   const aiPath = path.join(ROOT_DIR, '.auth', 'ai.json');
   const providers = [];
@@ -207,7 +331,7 @@ function readConfiguredProviders() {
       provider: 'z.ai',
       apiKey: process.env.ZAI_API_KEY,
       priority: providers.length + 1,
-      models: null,
+      models: process.env.ZAI_MODEL ? [process.env.ZAI_MODEL] : null,
     });
   }
 
@@ -435,7 +559,7 @@ function resolveModesToTry(provider, model, preferredMode) {
   return ['video', 'frames'];
 }
 
-async function invokeSingleModel(providerObj, model, prompt, mediaSpec, label, options = {}) {
+async function invokeSingleModel(providerObj, model, prompt, mediaSpec, options = {}) {
   const { provider, apiKey } = providerObj;
   const startMs = Date.now();
 
@@ -578,7 +702,7 @@ async function callMultimodalModel(providers, prompt, preferredMode, getClipPath
           console.log(
             `Calling ${p.provider} (${model}) for ${label} [${mode === 'video' ? 'video clip' : `${mediaSpec.framePaths.length} frames`}]...`
           );
-          const result = await invokeSingleModel(p, model, prompt, mediaSpec, label, options);
+          const result = await invokeSingleModel(p, model, prompt, mediaSpec, options);
           console.log(
             `  [tokens] ${model} (${label}, ${result.inputMode}, ${result.latencyMs}ms): in=${result.usage.promptTokens}, out=${result.usage.outputTokens}, total=${result.usage.totalTokens}`
           );
@@ -665,7 +789,7 @@ export async function extractThumbnailDataUrl(ffmpegBin, videoPath, targetTime, 
     : '';
 }
 
-async function extractGoalMedia(ffmpegBin, videoPath, rawTime, duration, goalDir, annotation = null) {
+async function extractGoalMedia(ffmpegBin, videoPath, rawTime, duration, goalDir, annotation = null, options = {}) {
   fs.mkdirSync(goalDir, { recursive: true });
   const clipPath = path.join(goalDir, 'clip.mp4');
   const framesDir = path.join(goalDir, 'frames');
@@ -674,7 +798,9 @@ async function extractGoalMedia(ffmpegBin, videoPath, rawTime, duration, goalDir
   const anchorTime = hasShotTime ? Number(annotation.shotTime) : rawTime;
 
   const thumbTime = hasShotTime ? anchorTime : Math.max(0, rawTime - 1);
-  const thumbnailDataUrl = await extractThumbnailDataUrl(ffmpegBin, videoPath, thumbTime, duration, goalDir, 'thumb.jpg');
+  const thumbnailDataUrl = options.skipThumbnail
+    ? ''
+    : await extractThumbnailDataUrl(ffmpegBin, videoPath, thumbTime, duration, goalDir, 'thumb.jpg');
 
   let clipPrepared = false;
   const getClipPath = async () => {
@@ -1003,23 +1129,6 @@ function clampCoord(val, min, max, fallback) {
   return Number(Math.max(min, Math.min(max, n)).toFixed(1));
 }
 
-function computeShotMetrics(shotLoc, shotType) {
-  const dx = 89 - shotLoc.x;
-  const dy = shotLoc.y;
-  const distanceFt = Number(Math.hypot(dx, dy).toFixed(1));
-  const angleDeg = Number(((Math.atan2(Math.abs(dy), Math.max(0.5, dx)) * 180) / Math.PI).toFixed(1));
-
-  let xg = 1 / (1 + Math.exp(0.11 * distanceFt + 0.025 * angleDeg - 0.6));
-  const t = String(shotType || '').toLowerCase();
-  if (t === 'empty-net') xg = 0.98;
-  else if (t === 'rebound' || t === 'breakaway') xg *= 1.4;
-  else if (t === 'tip-in' || t === 'wraparound') xg *= 1.2;
-  else if (t === 'slap') xg *= 0.9;
-  xg = Number(Math.max(0.01, Math.min(0.99, xg)).toFixed(3));
-
-  return { distanceFt, angleDeg, xG: xg };
-}
-
 function aggregateTeamStats(sideBoxscore, sideGoals) {
   const byKey = new Map();
   const getOrCreate = (name, jersey) => {
@@ -1209,7 +1318,7 @@ const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').
 const homeName = REPORT.boxscore.home.teamName || 'Home';
 const awayName = REPORT.boxscore.away.teamName || 'Away';
 document.getElementById('gameTitle').textContent = awayName + ' vs ' + homeName;
-document.getElementById('gameSub').textContent = [REPORT.game.date, REPORT.game.location, REPORT.game.id ? 'Game #' + REPORT.game.id : ''].filter(Boolean).join(' · ');
+document.getElementById('gameSub').textContent = [REPORT.game.date, REPORT.game.location, REPORT.game.id ? 'Video #' + REPORT.game.id : ''].filter(Boolean).join(' · ');
 document.getElementById('btnAway').textContent = awayName;
 document.getElementById('btnHome').textContent = homeName;
 
@@ -1594,8 +1703,8 @@ function renderGoalCards() {
     const yt = buildYtGoalUrl(g);
     const imgHtml = g.thumbnailDataUrl
       ? (yt
-          ? '<a href="' + esc(yt) + '" target="_blank" rel="noopener"><img class="goal-thumb" src="' + g.thumbnailDataUrl + '" alt="Goal ' + g.goalNum + '"/></a>'
-          : '<img class="goal-thumb" src="' + g.thumbnailDataUrl + '" alt="Goal ' + g.goalNum + '"/>')
+          ? '<a href="' + esc(yt) + '" target="_blank" rel="noopener"><img class="goal-thumb" src="' + esc(g.thumbnailDataUrl) + '" alt="Goal ' + g.goalNum + '"/></a>'
+          : '<img class="goal-thumb" src="' + esc(g.thumbnailDataUrl) + '" alt="Goal ' + g.goalNum + '"/>')
       : '';
     return '<div class="goal-card" id="goal-card-' + g.goalNum + '">' +
       imgHtml +
@@ -1666,7 +1775,9 @@ async function analyzeSingleGoal({
   const scoringRoster = (isHome ? boxscore.home.skaters : boxscore.away.skaters) || [];
 
   const goalDir = path.join(tempDir, `g${idx + 1}`);
-  const media = await extractGoalMedia(ffmpegBin, videoPath, goal.rawTime, duration, goalDir, annotation);
+  const media = await extractGoalMedia(ffmpegBin, videoPath, goal.rawTime, duration, goalDir, annotation, {
+    skipThumbnail: Boolean(args.v1Only),
+  });
   const prompt = buildGoalPrompt({ goal, goalIdx: idx, period, summaryItem, boxscore, plan, annotation });
 
   const aiRes = await callMultimodalModel(
@@ -1777,14 +1888,888 @@ async function analyzeSingleGoal({
       `[${entry.shotType} @ (${shotLocation.x}, ${shotLocation.y}), ${distanceFt}ft, xG=${xG}]`
   );
 
+  return entry;
+}
+
+export function normalizeIsoDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const ymd = s.match(/^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})$/);
+  if (ymd) {
+    return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+  }
+  const mdy = s.match(/^(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{2}|\d{4})$/);
+  if (mdy) {
+    const yyyy = mdy[3].length === 2 ? String(2000 + Number(mdy[3])) : mdy[3];
+    return `${yyyy}-${mdy[1].padStart(2, '0')}-${mdy[2].padStart(2, '0')}`;
+  }
+  return '';
+}
+
+export function extractTtsGameId({ override = null, meta = null, report = null } = {}) {
+  const ov = Number(override);
+  if (Number.isInteger(ov) && ov > 0) return ov;
+  for (const url of [meta?.boxscoreUrl, meta?.scoresheetUrl, report?.game?.boxscoreUrl, report?.game?.scoresheetUrl]) {
+    const m = String(url || '').match(/[?&]game_id=(\d+)/i);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+export function extractBlackbearId({ meta = null, plan = null, report = null } = {}) {
+  for (const url of [meta?.watchUrl, report?.game?.watchUrl]) {
+    const m = String(url || '').match(/\/watch\/(\d+)/i);
+    if (m) return Number(m[1]);
+  }
+  const candidates = [plan?.input ? path.basename(plan.input) : '', String(report?.game?.id || '')];
+  for (const cand of candidates) {
+    const m = cand.match(/^(\d+)(?:$|[.-])/);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+const SCHEMA_CACHE = new Map();
+let cachedBundledSchema = null;
+
+function loadBundledAnalyticsV1Schema() {
+  if (!cachedBundledSchema) {
+    cachedBundledSchema = JSON.parse(fs.readFileSync(BUNDLED_ANALYTICS_V1_SCHEMA_PATH, 'utf8'));
+  }
+  return cachedBundledSchema;
+}
+
+export function normalizeV1Period(raw) {
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (/^ot$/i.test(s)) return 'OT';
+  }
+  const n = Number(raw);
+  if (n === 1 || n === 2 || n === 3) return n;
+  if (n === 4) return 'OT';
+  return raw;
+}
+
+export function validateGamesV1(data, sourceLabel = 'games.json') {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    const err = new Error(`Refusing ${sourceLabel}: expected a JSON object with schema "games-v1".`);
+    err.code = 'GAMES_SCHEMA_INVALID';
+    err.statusCode = 400;
+    throw err;
+  }
+  if (data.schema !== 'games-v1') {
+    const err = new Error(
+      `Refusing ${sourceLabel}: expected schema "games-v1", got ${JSON.stringify(data.schema ?? null)}.`
+    );
+    err.code = 'GAMES_SCHEMA_INVALID';
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Number.isInteger(data.season) || !Array.isArray(data.games)) {
+    const err = new Error(
+      `Refusing ${sourceLabel}: "games-v1" payload must contain integer "season" and array "games".`
+    );
+    err.code = 'GAMES_SCHEMA_INVALID';
+    err.statusCode = 400;
+    throw err;
+  }
+  return data;
+}
+
+export async function fetchSiteGames(
+  siteUrl = getSiteUrl(),
+  { fetchImpl = globalThis.fetch, timeoutMs = 10000 } = {}
+) {
+  const baseUrl = normalizeSiteUrl(siteUrl);
+  const url = `${baseUrl}games.json`;
+  let res;
+  try {
+    res = await fetchImpl(url, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { Accept: 'application/json' },
+    });
+  } catch (cause) {
+    const err = new Error(`Could not fetch ${url} (${cause?.message || cause}).`);
+    err.code = 'GAMES_FETCH_FAILED';
+    err.statusCode = 502;
+    throw err;
+  }
+  if (!res.ok) {
+    const err = new Error(`Could not fetch ${url} (HTTP ${res.status} ${res.statusText || ''}).`.trim());
+    err.code = 'GAMES_FETCH_FAILED';
+    err.statusCode = 502;
+    throw err;
+  }
+  let parsed;
+  try {
+    parsed = await res.json();
+  } catch (cause) {
+    const err = new Error(`Invalid JSON from ${url} (${cause?.message || cause}).`);
+    err.code = 'GAMES_FETCH_FAILED';
+    err.statusCode = 502;
+    throw err;
+  }
+  validateGamesV1(parsed, url);
+  return { url, baseUrl, data: parsed };
+}
+
+export function lookupGameInSiteList(gamesData, { ttsGameId = null, blackbearId = null } = {}) {
+  validateGamesV1(gamesData);
+  const tts = Number.isInteger(Number(ttsGameId)) && Number(ttsGameId) > 0 ? Number(ttsGameId) : null;
+  const bb = Number.isInteger(Number(blackbearId)) && Number(blackbearId) > 0 ? Number(blackbearId) : null;
+
+  if (tts !== null) {
+    const ttsMatch = gamesData.games.find((g) => g && g.ttsGameId != null && Number(g.ttsGameId) === tts);
+    if (ttsMatch) {
+      const warnings = [];
+      if (bb !== null) {
+        const bbMatch = gamesData.games.find((g) => g && g.blackbearId != null && Number(g.blackbearId) === bb);
+        if (bbMatch && bbMatch.num !== ttsMatch.num) {
+          warnings.push(
+            `blackbearId ${bb} matched game #${bbMatch.num}, but ttsGameId ${tts} takes precedence (game #${ttsMatch.num}).`
+          );
+        }
+      }
+      return { game: ttsMatch, matchedBy: 'ttsGameId', season: gamesData.season, warnings };
+    }
+  }
+
+  if (bb !== null) {
+    const bbMatch = gamesData.games.find((g) => g && g.blackbearId != null && Number(g.blackbearId) === bb);
+    if (bbMatch) {
+      return { game: bbMatch, matchedBy: 'blackbearId', season: gamesData.season, warnings: [] };
+    }
+  }
+
+  return null;
+}
+
+export async function resolveSiteGameForExport({
+  siteUrl = getSiteUrl(),
+  ttsGameId = null,
+  blackbearId = null,
+  gameNumOverride = null,
+  date = '',
+  fetchImpl = globalThis.fetch,
+  cachedGames = null,
+  timeoutMs = 10000,
+} = {}) {
+  const baseUrl = normalizeSiteUrl(siteUrl);
+  const gamesUrl = `${baseUrl}games.json`;
+  const tts = Number.isInteger(Number(ttsGameId)) && Number(ttsGameId) > 0 ? Number(ttsGameId) : null;
+  const bb = Number.isInteger(Number(blackbearId)) && Number(blackbearId) > 0 ? Number(blackbearId) : null;
+
+  const extractSiteTeams = (gData) =>
+    [...new Set((gData?.games || []).flatMap((g) => [g?.away, g?.home]).filter(Boolean))];
+
+  if (gameNumOverride !== null && gameNumOverride !== undefined && String(gameNumOverride).trim() !== '') {
+    const n = Number(gameNumOverride);
+    if (!Number.isInteger(n) || n < 1) {
+      const err = new Error(`Invalid --game-num "${gameNumOverride}". Expected a positive integer.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    const warnings = [];
+    let gamesData = null;
+    if (cachedGames) {
+      try {
+        gamesData = validateGamesV1(cachedGames, gamesUrl);
+      } catch (err) {
+        warnings.push(err.message);
+      }
+    } else {
+      try {
+        const fetched = await fetchSiteGames(baseUrl, { fetchImpl, timeoutMs: Math.min(timeoutMs, 2500) });
+        gamesData = fetched.data;
+      } catch (err) {
+        if (err.code === 'GAMES_SCHEMA_INVALID') warnings.push(err.message);
+      }
+    }
+
+    let siteGame = null;
+    let season = null;
+    let siteTeams = [];
+    if (gamesData) {
+      siteTeams = extractSiteTeams(gamesData);
+      const cand = gamesData.games.find((g) => g && Number(g.num) === n);
+      if (cand) {
+        const matchesIdsOrDate =
+          (tts !== null && cand.ttsGameId != null && Number(cand.ttsGameId) === tts) ||
+          (bb !== null && cand.blackbearId != null && Number(cand.blackbearId) === bb) ||
+          (date && cand.date === date) ||
+          (tts === null && bb === null && !date);
+        if (matchesIdsOrDate) {
+          siteGame = cand;
+          season = gamesData.season;
+        } else {
+          warnings.push(
+            `Using --game-num ${n} as-is: ${gamesUrl} game #${n} (${cand.away} @ ${cand.home}, ${cand.date}) belongs to a different game/season.`
+          );
+        }
+      }
+    }
+
+    return {
+      num: n,
+      season,
+      siteGame,
+      siteTeams,
+      gamesData,
+      matchedBy: 'override',
+      gamesUrl,
+      warnings,
+    };
+  }
+
+  let gamesData;
+  try {
+    gamesData = cachedGames
+      ? validateGamesV1(cachedGames, gamesUrl)
+      : (await fetchSiteGames(baseUrl, { fetchImpl, timeoutMs })).data;
+  } catch (cause) {
+    const err = new Error(`${cause.message} Pass --game-num <n>.`);
+    err.code = cause.code;
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const match = lookupGameInSiteList(gamesData, { ttsGameId: tts, blackbearId: bb });
+  if (!match) {
+    const err = new Error(
+      `No game in ${gamesUrl} matches ttsGameId ${tts ?? 'none'} / blackbearId ${bb ?? 'none'}. Pass --game-num <n>.`
+    );
+    err.code = 'GAME_NOT_FOUND';
+    err.statusCode = 400;
+    throw err;
+  }
+
   return {
-    entry,
-    usage: aiRes.usage,
-    modelTag: `${aiRes.provider}:${aiRes.model} (${aiRes.inputMode})`,
+    num: match.game.num,
+    season: match.season,
+    siteGame: match.game,
+    siteTeams: extractSiteTeams(gamesData),
+    gamesData,
+    matchedBy: match.matchedBy,
+    gamesUrl,
+    warnings: match.warnings,
   };
 }
 
-export function writeAnalyticsReport({ outJsonPath, outHtmlPath, stem, plan, meta, boxscore, goals, defaultProvider = 'manual', youtubeUrl = '' }) {
+export function matchSiteTeamName(raw, { siteAway = '', siteHome = '', siteTeams = [] } = {}) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^league$/i.test(s)) return 'league';
+  const normalized = normalizeLeagueTeamName(s);
+  const candidates = [...new Set([siteAway, siteHome, ...(siteTeams || [])].filter(Boolean))];
+  const normLower = normalized.toLowerCase();
+  const normSlug = slugifyTeam(normalized);
+  const normCompact = normLower.replace(/[^a-z0-9]/g, '');
+
+  for (const cand of candidates) {
+    if (cand.toLowerCase() === normLower) return cand;
+  }
+  for (const cand of candidates) {
+    if (slugifyTeam(cand) === normSlug || cand.toLowerCase().replace(/[^a-z0-9]/g, '') === normCompact) {
+      return cand;
+    }
+  }
+  return normalized;
+}
+
+function toV1Player(p) {
+  if (!p || typeof p !== 'object') return null;
+  const rawName = p.name !== null && p.name !== undefined ? String(p.name).trim() : '';
+  const name = /^unknown$/i.test(rawName) ? '' : rawName;
+  const jersey =
+    p.jersey !== null && p.jersey !== undefined && String(p.jersey).trim() !== ''
+      ? String(p.jersey).replace(/^#/, '').trim()
+      : '';
+  if (!name && !jersey) return null;
+  return jersey ? { name, jersey } : { name };
+}
+
+export function buildAnalyticsV1(report, options = {}) {
+  const meta = options.meta || {};
+  const plan = options.plan || {};
+  const siteGame = options.siteGame || null;
+  const siteTeams = Array.isArray(options.siteTeams) ? options.siteTeams : [];
+
+  const numRaw = options.gameNum ?? siteGame?.num ?? report?.game?.num ?? null;
+  const num = Number.isInteger(Number(numRaw)) && Number(numRaw) >= 1 ? Number(numRaw) : null;
+
+  const extractedTts = extractTtsGameId({ override: options.ttsGameId, meta, report });
+  const ttsGameId = extractedTts ?? (siteGame?.ttsGameId != null ? Number(siteGame.ttsGameId) : null);
+
+  const extractedBb = extractBlackbearId({ meta, plan, report });
+  const blackbearId = extractedBb ?? (siteGame?.blackbearId != null ? Number(siteGame.blackbearId) : null);
+
+  const date =
+    siteGame?.date && /^\d{4}-\d{2}-\d{2}$/.test(siteGame.date)
+      ? siteGame.date
+      : normalizeIsoDate(report?.game?.date || plan?.date || meta?.date || '');
+
+  const teamsRaw = String(report?.game?.teams || plan?.teams || meta?.teams || '').trim();
+  const vsSplit = teamsRaw ? teamsRaw.split(/\s+vs\.?\s+/i) : [];
+  const rawAway = report?.boxscore?.away?.teamName || report?.game?.away || meta?.rightTeam || vsSplit[0] || '';
+  const rawHome = report?.boxscore?.home?.teamName || report?.game?.home || meta?.leftTeam || vsSplit[1] || '';
+
+  const away = siteGame?.away || matchSiteTeamName(rawAway, { siteTeams });
+  const home = siteGame?.home || matchSiteTeamName(rawHome, { siteTeams });
+
+  const rawYt = String(
+    options.youtubeUrl ?? (report?.game?.youtubeUrl || meta?.youtubeUrl || meta?.youtubeVideoId || '')
+  ).trim();
+  const youtubeUrl = rawYt ? normalizeYoutubeUrl(rawYt) || rawYt : null;
+
+  const rawTeamVal = String(options.submittedByTeam ?? report?.submittedBy?.team ?? '').trim();
+  const submittedTeam = !rawTeamVal
+    ? ''
+    : /^league$/i.test(rawTeamVal)
+    ? 'league'
+    : matchSiteTeamName(rawTeamVal, { siteAway: away, siteHome: home, siteTeams });
+
+  const goals = [];
+  for (const g of report?.goals || []) {
+    if (!g) continue;
+    const shotSrc =
+      g.shotLocation && Number.isFinite(Number(g.shotLocation.x)) && Number.isFinite(Number(g.shotLocation.y))
+        ? g.shotLocation
+        : g.shot;
+    if (!shotSrc || !Number.isFinite(Number(shotSrc.x)) || !Number.isFinite(Number(shotSrc.y))) continue;
+
+    const passSrc = g.passOrigin !== undefined ? g.passOrigin : g.pass;
+    const pass =
+      passSrc && Number.isFinite(Number(passSrc.x)) && Number.isFinite(Number(passSrc.y))
+        ? {
+            x: clampCoord(passSrc.x, -100, 100, 78),
+            y: clampCoord(passSrc.y, -42.5, 42.5, 0),
+          }
+        : null;
+
+    const videoTime =
+      g.editedTime !== null && g.editedTime !== undefined && Number.isFinite(Number(g.editedTime))
+        ? Math.round(Number(g.editedTime))
+        : g.videoTime !== null && g.videoTime !== undefined && Number.isFinite(Number(g.videoTime))
+        ? Math.round(Number(g.videoTime))
+        : null;
+
+    let goalTeam = matchSiteTeamName(g.team || '', { siteAway: away, siteHome: home, siteTeams });
+    if (siteGame && goalTeam !== away && goalTeam !== home) {
+      if (g.scoringSide === 'left' && home) goalTeam = home;
+      else if (g.scoringSide === 'right' && away) goalTeam = away;
+    }
+
+    goals.push({
+      period: normalizeV1Period(g.period ?? 1),
+      team: goalTeam,
+      score: String(g.score || '').trim(),
+      videoTime,
+      scorer: toV1Player(g.scorer),
+      assist1: toV1Player(g.primaryAssist ?? g.assist1),
+      assist2: toV1Player(g.secondaryAssist ?? g.assist2),
+      shot: {
+        x: clampCoord(shotSrc.x, -100, 100, 78),
+        y: clampCoord(shotSrc.y, -42.5, 42.5, 0),
+      },
+      pass,
+      verified: Boolean(options.forceVerified ? true : g.verified),
+    });
+  }
+
+  return {
+    schema: 'analytics-v1',
+    game: {
+      num,
+      ttsGameId,
+      blackbearId,
+      date,
+      away,
+      home,
+      youtubeUrl,
+    },
+    submittedBy: { team: submittedTeam },
+    goals,
+  };
+}
+
+function resolveJsonPointer(root, ref) {
+  if (!ref || typeof ref !== 'string' || !ref.startsWith('#/')) return null;
+  let cur = root;
+  for (const part of ref.slice(2).split('/')) {
+    const key = part.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (cur && typeof cur === 'object' && key in cur) cur = cur[key];
+    else return null;
+  }
+  return cur;
+}
+
+function matchesJsonType(val, expectedType) {
+  switch (expectedType) {
+    case 'null':
+      return val === null;
+    case 'boolean':
+      return typeof val === 'boolean';
+    case 'string':
+      return typeof val === 'string';
+    case 'number':
+      return typeof val === 'number' && Number.isFinite(val);
+    case 'integer':
+      return typeof val === 'number' && Number.isInteger(val);
+    case 'array':
+      return Array.isArray(val);
+    case 'object':
+      return val !== null && typeof val === 'object' && !Array.isArray(val);
+    default:
+      return true;
+  }
+}
+
+function describeJsonValue(val) {
+  if (val === null) return 'null';
+  if (Array.isArray(val)) return 'array';
+  return typeof val;
+}
+
+export function validateAgainstJsonSchema(instance, schema, rootSchema = schema, instancePath = '$') {
+  if (!schema || typeof schema !== 'object') return [];
+  const errors = [];
+
+  if (schema.$ref) {
+    const target = resolveJsonPointer(rootSchema, schema.$ref);
+    if (!target) {
+      errors.push(`${instancePath}: unresolved schema $ref "${schema.$ref}"`);
+    } else {
+      errors.push(...validateAgainstJsonSchema(instance, target, rootSchema, instancePath));
+    }
+  }
+
+  if ('const' in schema && instance !== schema.const) {
+    errors.push(`${instancePath}: expected ${JSON.stringify(schema.const)}, got ${JSON.stringify(instance)}`);
+  }
+
+  if (Array.isArray(schema.enum) && !schema.enum.includes(instance)) {
+    errors.push(
+      `${instancePath}: expected one of ${schema.enum.map((v) => JSON.stringify(v)).join(', ')}, got ${JSON.stringify(instance)}`
+    );
+  }
+
+  if (schema.type !== undefined) {
+    const allowed = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (!allowed.some((t) => matchesJsonType(instance, t))) {
+      errors.push(`${instancePath}: expected ${allowed.join(' | ')}, got ${describeJsonValue(instance)}`);
+      return errors;
+    }
+  }
+
+  if (typeof instance === 'string' && schema.pattern) {
+    if (!new RegExp(schema.pattern).test(instance)) {
+      errors.push(`${instancePath}: "${instance}" does not match pattern /${schema.pattern}/`);
+    }
+  }
+
+  if (typeof instance === 'number' && Number.isFinite(instance)) {
+    if (schema.minimum !== undefined && instance < schema.minimum) {
+      errors.push(`${instancePath}: ${instance} is less than minimum ${schema.minimum}`);
+    }
+    if (schema.maximum !== undefined && instance > schema.maximum) {
+      errors.push(`${instancePath}: ${instance} exceeds maximum ${schema.maximum}`);
+    }
+  }
+
+  if (Array.isArray(schema.oneOf)) {
+    const branchResults = schema.oneOf.map((sub) => validateAgainstJsonSchema(instance, sub, rootSchema, instancePath));
+    const passing = branchResults.filter((errs) => errs.length === 0).length;
+    if (passing === 0) {
+      const bestErrs = branchResults.find((errs) => errs.some((e) => !e.includes('expected null'))) || branchResults[0] || [];
+      errors.push(...bestErrs);
+    } else if (passing > 1) {
+      errors.push(`${instancePath}: matched ${passing} schemas in oneOf (expected exactly 1)`);
+    }
+  }
+
+  if (Array.isArray(schema.anyOf)) {
+    const branchResults = schema.anyOf.map((sub) => validateAgainstJsonSchema(instance, sub, rootSchema, instancePath));
+    if (!branchResults.some((errs) => errs.length === 0)) {
+      errors.push(...(branchResults[0] || [`${instancePath}: failed anyOf`]));
+    }
+  }
+
+  if (Array.isArray(schema.allOf)) {
+    for (const sub of schema.allOf) {
+      errors.push(...validateAgainstJsonSchema(instance, sub, rootSchema, instancePath));
+    }
+  }
+
+  if (instance !== null && typeof instance === 'object' && !Array.isArray(instance)) {
+    if (Array.isArray(schema.required)) {
+      for (const reqKey of schema.required) {
+        if (!(reqKey in instance) || instance[reqKey] === undefined) {
+          errors.push(`${instancePath}.${reqKey}: missing required property`);
+        }
+      }
+    }
+    if (schema.properties && typeof schema.properties === 'object') {
+      for (const [key, propSchema] of Object.entries(schema.properties)) {
+        if (key in instance && instance[key] !== undefined) {
+          errors.push(...validateAgainstJsonSchema(instance[key], propSchema, rootSchema, `${instancePath}.${key}`));
+        }
+      }
+    }
+    if (schema.additionalProperties === false && schema.properties) {
+      for (const key of Object.keys(instance)) {
+        if (!(key in schema.properties)) {
+          errors.push(`${instancePath}.${key}: additional property not allowed`);
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(instance) && schema.items) {
+    for (let i = 0; i < instance.length; i++) {
+      errors.push(...validateAgainstJsonSchema(instance[i], schema.items, rootSchema, `${instancePath}[${i}]`));
+    }
+  }
+
+  return errors;
+}
+
+export async function loadAnalyticsV1Schema(
+  siteUrl = getSiteUrl(),
+  { fetchImpl = globalThis.fetch, preferRemote = true, timeoutMs = 5000 } = {}
+) {
+  const baseUrl = normalizeSiteUrl(siteUrl);
+  if (SCHEMA_CACHE.has(baseUrl)) {
+    return SCHEMA_CACHE.get(baseUrl);
+  }
+  if (preferRemote && fetchImpl) {
+    try {
+      const res = await fetchImpl(`${baseUrl}formats/analytics-v1.schema.json`, {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok) {
+        const remoteSchema = await res.json();
+        if (remoteSchema && remoteSchema.properties?.schema?.const === 'analytics-v1') {
+          SCHEMA_CACHE.set(baseUrl, remoteSchema);
+          return remoteSchema;
+        }
+      }
+    } catch {}
+  }
+  return loadBundledAnalyticsV1Schema();
+}
+
+export function validateAnalyticsV1Contract(doc, { schemaObj = null, filename = null } = {}) {
+  const schema = schemaObj || loadBundledAnalyticsV1Schema();
+  const errors = validateAgainstJsonSchema(doc, schema, schema, '$');
+
+  const away = typeof doc?.game?.away === 'string' ? doc.game.away.trim() : '';
+  const home = typeof doc?.game?.home === 'string' ? doc.game.home.trim() : '';
+  if (typeof doc?.game?.away === 'string' && !away) {
+    errors.push('$.game.away: away team name cannot be empty');
+  }
+  if (typeof doc?.game?.home === 'string' && !home) {
+    errors.push('$.game.home: home team name cannot be empty');
+  }
+
+  const subTeam = typeof doc?.submittedBy?.team === 'string' ? doc.submittedBy.team.trim() : '';
+  if (typeof doc?.submittedBy?.team === 'string' && !subTeam) {
+    const choices = [away, home, 'league'].filter(Boolean).map((t) => `"${t}"`).join(', ');
+    errors.push(`$.submittedBy.team: submitting team is required (pass --team <name|league> or select ${choices}).`);
+  } else if (subTeam && away && home && subTeam !== away && subTeam !== home && subTeam !== 'league') {
+    errors.push(`$.submittedBy.team: "${subTeam}" must be "${away}", "${home}", or "league".`);
+  }
+
+  const seenScores = new Set();
+  for (let i = 0; i < (Array.isArray(doc?.goals) ? doc.goals.length : 0); i++) {
+    const g = doc.goals[i];
+    if (!g || typeof g !== 'object') continue;
+    if (typeof g.team === 'string') {
+      if (!g.team.trim()) {
+        errors.push(`$.goals[${i}].team: scoring team cannot be empty`);
+      } else if (away && home && g.team !== away && g.team !== home) {
+        errors.push(`$.goals[${i}].team: "${g.team}" must match game.away ("${away}") or game.home ("${home}").`);
+      }
+    }
+    if (typeof g.score === 'string' && g.score) {
+      if (seenScores.has(g.score)) {
+        errors.push(`$.goals[${i}].score: duplicate goal score "${g.score}".`);
+      }
+      seenScores.add(g.score);
+    }
+  }
+
+  if (filename) {
+    const m = /^(\d+)-([a-z0-9-]+)\.json$/.exec(filename);
+    if (!m) {
+      errors.push(`filename "${filename}" must be <num>-<slug>.json (lowercase alphanumeric and hyphens).`);
+    } else {
+      if (Number.isInteger(doc?.game?.num) && Number(m[1]) !== doc.game.num) {
+        errors.push(`filename number (${m[1]}) does not match game.num (${doc.game.num}).`);
+      }
+      const expectedSlug = slugifyTeam(subTeam);
+      if (expectedSlug && m[2] !== expectedSlug) {
+        errors.push(`filename slug "${m[2]}" does not match submittedBy.team "${subTeam}" (expected "${expectedSlug}").`);
+      }
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+export function validateAnalyticsV1(v1, expectedGoalCount = null, { fromSiteGame = false } = {}) {
+  const warnings = [];
+  if (!v1?.game?.ttsGameId) {
+    warnings.push('Missing ttsGameId (pass --tts-game-id <id> or ensure boxscoreUrl is in .meta.json).');
+  }
+  if (!v1?.submittedBy?.team) {
+    warnings.push('submittedBy.team is empty (run "npm run setup" to set TEAM_NAME or pass --team <name|league>).');
+  }
+  if (!v1?.game?.youtubeUrl) {
+    warnings.push('youtubeUrl is empty (pass --youtube <url> or paste it in the UI).');
+  }
+
+  if (!fromSiteGame) {
+    const checkedTeams = new Set();
+    for (const name of [v1?.game?.away, v1?.game?.home, v1?.submittedBy?.team]) {
+      if (!name || name === 'league' || checkedTeams.has(name)) continue;
+      checkedTeams.add(name);
+      if (!LEAGUE_TEAMS.includes(name)) {
+        warnings.push(`Non-canonical team name: "${name}".`);
+      }
+    }
+  }
+
+  const goals = Array.isArray(v1?.goals) ? v1.goals : [];
+  if (Number.isInteger(expectedGoalCount) && expectedGoalCount > goals.length) {
+    warnings.push(`${expectedGoalCount - goals.length} goal(s) omitted because no shot pin was placed.`);
+  }
+  const unverified = goals.filter((g) => !g?.verified).length;
+  if (unverified > 0) {
+    warnings.push(`${unverified} goal(s) are marked verified: false (site ignores unverified goals).`);
+  }
+  return warnings;
+}
+
+export function hydrateGoalsFromV1(v1, goalsMeta = []) {
+  const v1Goals = Array.isArray(v1?.goals) ? v1.goals : [];
+  if (v1Goals.length === 0 || goalsMeta.length === 0) return [];
+
+  const used = new Set();
+  const hydratePlayer = (p) =>
+    p && (p.name || p.jersey)
+      ? {
+          name: p.name ? p.name : null,
+          jersey: p.jersey ?? null,
+          confidence: 'high',
+          notes: 'Loaded from analytics-v1',
+          rosterMatched: true,
+        }
+      : null;
+
+  const hydrated = [];
+  for (let i = 0; i < goalsMeta.length; i++) {
+    const gm = goalsMeta[i];
+    let matchIdx = v1Goals.findIndex(
+      (vg, j) =>
+        !used.has(j) &&
+        normalizeV1Period(vg.period) === normalizeV1Period(gm.period) &&
+        String(vg.score || '').trim() === String(gm.score || '').trim()
+    );
+    if (matchIdx === -1 && v1Goals.length === goalsMeta.length && !used.has(i)) {
+      matchIdx = i;
+    }
+    if (matchIdx === -1) continue;
+    used.add(matchIdx);
+    const vg = v1Goals[matchIdx];
+
+    const shotLocation =
+      vg.shot && Number.isFinite(Number(vg.shot.x)) && Number.isFinite(Number(vg.shot.y))
+        ? {
+            x: clampCoord(vg.shot.x, -100, 100, 78),
+            y: clampCoord(vg.shot.y, -42.5, 42.5, 0),
+          }
+        : null;
+    const passOrigin =
+      vg.pass && Number.isFinite(Number(vg.pass.x)) && Number.isFinite(Number(vg.pass.y))
+        ? {
+            x: clampCoord(vg.pass.x, -100, 100, 78),
+            y: clampCoord(vg.pass.y, -42.5, 42.5, 0),
+          }
+        : null;
+
+    const primaryAssist = hydratePlayer(vg.assist1);
+    const secondaryAssist = hydratePlayer(vg.assist2);
+    const metrics = shotLocation ? computeShotMetrics(shotLocation, 'unknown') : { distanceFt: null, angleDeg: null, xG: null };
+
+    hydrated.push({
+      goalNum: gm.goalNum,
+      period: gm.period,
+      score: gm.score,
+      scoringSide: gm.scoringSide,
+      team: gm.team,
+      rawTime: gm.rawTime,
+      rawTimestamp: gm.rawTimestamp,
+      editedTime: vg.videoTime !== null && vg.videoTime !== undefined && Number.isFinite(Number(vg.videoTime)) ? Number(vg.videoTime) : gm.editedTime ?? null,
+      editedTimestamp: gm.editedTimestamp || gm.rawTimestamp,
+      attackingEnd: gm.scoringSide === 'left' ? 'right' : 'left',
+      jerseyColor: '',
+      scorer: hydratePlayer(vg.scorer),
+      primaryAssist,
+      secondaryAssist,
+      isUnassisted: !primaryAssist && !secondaryAssist,
+      shotType: 'unknown',
+      shotZone: shotLocation ? inferShotZone(shotLocation) : 'unknown',
+      landmarkReasoning: '',
+      shotLocation,
+      passOrigin,
+      shotDistanceFt: metrics.distanceFt,
+      shotAngleDeg: metrics.angleDeg,
+      xG: metrics.xG,
+      playDescription: '',
+      aiMeta: null,
+      thumbnailDataUrl: '',
+      verified: Boolean(vg.verified),
+    });
+  }
+  return hydrated;
+}
+
+export function formatSiteRepoDestination(season, filename) {
+  const dir = Number.isInteger(season) ? `seasons/${season}/analytics/` : 'seasons/<season>/analytics/';
+  return { dir, path: `${dir}${filename}` };
+}
+
+export function resolveAnalyticsV1Path(v1, dir, explicitOut = null) {
+  const num = v1?.game?.num;
+  const slug = slugifyTeam(v1?.submittedBy?.team);
+  if (!Number.isInteger(num) || num < 1 || !slug) {
+    const err = new Error(
+      `Cannot build <num>-<slug>.json filename (game.num=${num}, submittedBy.team=${JSON.stringify(v1?.submittedBy?.team ?? '')}).`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+  const defaultFilename = `${num}-${slug}.json`;
+
+  if (explicitOut) {
+    const resolved = path.resolve(explicitOut);
+    if (/\.json$/i.test(resolved)) return resolved;
+    return path.join(resolved, defaultFilename);
+  }
+  return path.join(dir, defaultFilename);
+}
+
+export function writeAnalyticsV1(outV1Path, v1, { schemaObj = null, checkFilename = true, skipValidation = false } = {}) {
+  if (!skipValidation) {
+    const check = validateAnalyticsV1Contract(v1, {
+      schemaObj,
+      filename: checkFilename ? path.basename(outV1Path) : null,
+    });
+    if (!check.valid) {
+      const err = new Error(`analytics-v1 validation failed (nothing written):\n  - ${check.errors.join('\n  - ')}`);
+      err.statusCode = 400;
+      err.validationErrors = check.errors;
+      throw err;
+    }
+  }
+  fs.mkdirSync(path.dirname(outV1Path), { recursive: true });
+  fs.writeFileSync(outV1Path, JSON.stringify(v1, null, 2) + '\n', 'utf8');
+  return outV1Path;
+}
+
+export async function exportAnalyticsV1({
+  report,
+  meta = {},
+  plan = {},
+  outDir,
+  explicitOut = null,
+  siteUrl = getSiteUrl(),
+  gameNumOverride = null,
+  ttsGameId = null,
+  submittedByTeam = '',
+  youtubeUrl = undefined,
+  forceVerified = false,
+  expectedGoalCount = null,
+  fetchImpl = globalThis.fetch,
+  cachedGames = null,
+  schemaObj = null,
+} = {}) {
+  const tts = extractTtsGameId({ override: ttsGameId, meta, report });
+  const bb = extractBlackbearId({ meta, plan, report });
+  const rawDate = normalizeIsoDate(report?.game?.date || plan?.date || meta?.date || '');
+
+  const resolved = await resolveSiteGameForExport({
+    siteUrl,
+    ttsGameId: tts,
+    blackbearId: bb,
+    gameNumOverride,
+    date: rawDate,
+    fetchImpl,
+    cachedGames,
+  });
+
+  const v1 = buildAnalyticsV1(report, {
+    meta,
+    plan,
+    gameNum: resolved.num,
+    siteGame: resolved.siteGame,
+    siteTeams: resolved.siteTeams,
+    submittedByTeam,
+    youtubeUrl,
+    ttsGameId: tts,
+    forceVerified,
+  });
+
+  const schema = schemaObj || (await loadAnalyticsV1Schema(siteUrl, { fetchImpl }));
+  const hasFilenameParts = Number.isInteger(v1?.game?.num) && v1.game.num >= 1 && Boolean(slugifyTeam(v1?.submittedBy?.team));
+  const outV1Path = hasFilenameParts ? resolveAnalyticsV1Path(v1, outDir, explicitOut) : null;
+  const checkFilename = Boolean(outV1Path) && !(explicitOut && /\.json$/i.test(explicitOut));
+
+  const check = validateAnalyticsV1Contract(v1, {
+    schemaObj: schema,
+    filename: checkFilename ? path.basename(outV1Path) : null,
+  });
+  if (!check.valid) {
+    const err = new Error(`analytics-v1 validation failed (nothing written):\n  - ${check.errors.join('\n  - ')}`);
+    err.statusCode = 400;
+    err.validationErrors = check.errors;
+    throw err;
+  }
+
+  const finalOutPath = outV1Path || resolveAnalyticsV1Path(v1, outDir, explicitOut);
+  writeAnalyticsV1(finalOutPath, v1, { skipValidation: true });
+
+  const warnings = [
+    ...resolved.warnings,
+    ...validateAnalyticsV1(v1, expectedGoalCount, { fromSiteGame: Boolean(resolved.siteGame) }),
+  ];
+  const repoDest = formatSiteRepoDestination(resolved.season, path.basename(finalOutPath));
+  return {
+    v1,
+    outV1Path: finalOutPath,
+    filename: path.basename(finalOutPath),
+    season: resolved.season,
+    repoDest: repoDest.path,
+    repoDir: repoDest.dir,
+    matchedBy: resolved.matchedBy,
+    warnings,
+  };
+}
+
+export function writeAnalyticsReport({
+  outJsonPath,
+  outHtmlPath,
+  stem,
+  plan = {},
+  meta = {},
+  boxscore,
+  goals,
+  defaultProvider = 'manual',
+  youtubeUrl = '',
+  submittedByTeam = '',
+  forceVerified = false,
+}) {
   const validGoals = (goals || [])
     .filter((g) => g && g.shotLocation && Number.isFinite(Number(g.shotLocation.x)) && Number.isFinite(Number(g.shotLocation.y)))
     .map((g) => {
@@ -1809,6 +2794,7 @@ export function writeAnalyticsReport({ outJsonPath, outHtmlPath, stem, plan, met
         shotAngleDeg: angleDeg,
         xG,
         isUnassisted: !g.primaryAssist && !g.secondaryAssist,
+        verified: Boolean(forceVerified ? true : g.verified),
       };
     });
 
@@ -1836,6 +2822,7 @@ export function writeAnalyticsReport({ outJsonPath, outHtmlPath, stem, plan, met
       boxscoreUrl: meta.boxscoreUrl || '',
       youtubeUrl: normalizeYoutubeUrl(youtubeUrl),
     },
+    ...(String(submittedByTeam || '').trim() ? { submittedBy: { team: String(submittedByTeam).trim() } } : {}),
     ai: {
       provider: defaultProvider,
       modelsUsed: [...modelsUsed],
@@ -1857,8 +2844,53 @@ export function writeAnalyticsReport({ outJsonPath, outHtmlPath, stem, plan, met
   return report;
 }
 
+function logV1Warnings(warnings) {
+  for (const w of warnings || []) {
+    console.warn(`  [warn] ${w}`);
+  }
+}
+
 async function main() {
+  loadEnvFiles();
   const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    console.log(USAGE_TEXT);
+    return;
+  }
+  const siteUrl = getSiteUrl(args.siteUrl);
+  if (args.exportV1Path) {
+    const srcPath = path.resolve(args.exportV1Path);
+    if (!fs.existsSync(srcPath)) {
+      throw new Error(`Analytics JSON file not found: ${srcPath}`);
+    }
+    const srcReport = JSON.parse(fs.readFileSync(srcPath, 'utf8'));
+    const guessBbId = extractBlackbearId({ report: srcReport });
+    const siblingMeta = guessBbId ? path.join(path.dirname(srcPath), `${guessBbId}.meta.json`) : null;
+    const meta = loadJsonFileSafe(
+      args.metaPath ? path.resolve(args.metaPath) : siblingMeta,
+      {}
+    );
+    const res = await exportAnalyticsV1({
+      report: srcReport,
+      meta,
+      outDir: path.dirname(srcPath),
+      explicitOut: args.outPrefix,
+      siteUrl,
+      gameNumOverride: args.gameNum,
+      ttsGameId: args.ttsGameId,
+      submittedByTeam: args.submittedByTeam || srcReport?.submittedBy?.team || getDefaultTeamName(),
+      youtubeUrl: args.youtubeUrl ?? undefined,
+      forceVerified: args.markVerified,
+    });
+    const verifiedCount = res.v1.goals.filter((g) => g.verified).length;
+    const size = fs.statSync(res.outV1Path).size;
+    console.log(
+      `Saved analytics-v1 (${res.v1.goals.length} goals, ${verifiedCount} verified, ${(size / 1024).toFixed(1)} KB) -> ${res.outV1Path}`
+    );
+    console.log(`Destination in site repo: ${res.repoDest} (copy into ${res.repoDir})`);
+    logV1Warnings(res.warnings);
+    return;
+  }
   const videoPath = resolveVideoInput(args.target);
   const stem = videoPath.replace(/(\.edited)?\.[^.]+$/, '');
   const planPath = args.planPath ? path.resolve(args.planPath) : `${stem}.plan.json`;
@@ -1917,7 +2949,73 @@ async function main() {
       ? `${stem}.analytics.json`
       : null;
     const initialReport = loadJsonFileSafe(existingReportPath, null);
-    if (args.review && !initialReport) {
+    const ttsGameId = extractTtsGameId({ override: args.ttsGameId, meta, report: initialReport });
+    const bbId = extractBlackbearId({ meta, plan, report: initialReport });
+    const rawGameDate = normalizeIsoDate(plan?.date || meta?.date || initialReport?.game?.date || '');
+
+    let prefetchedGames = null;
+    try {
+      prefetchedGames = await fetchSiteGames(siteUrl, { timeoutMs: 4000 });
+    } catch (err) {
+      if (!args.gameNum) {
+        console.warn(
+          `[warn] Could not fetch ${siteUrl}games.json (${err.message}). Enter Game # in the UI or pass --game-num <n> before exporting v1.`
+        );
+      }
+    }
+
+    let preResolvedGame = null;
+    if (prefetchedGames || args.gameNum) {
+      try {
+        preResolvedGame = await resolveSiteGameForExport({
+          siteUrl,
+          ttsGameId,
+          blackbearId: bbId,
+          gameNumOverride: args.gameNum,
+          date: rawGameDate,
+          ...(prefetchedGames
+            ? { cachedGames: prefetchedGames.data }
+            : { fetchImpl: () => Promise.reject(new Error('offline')) }),
+        });
+      } catch (err) {
+        console.warn(`[warn] ${err.message}`);
+      }
+    }
+
+    const siteTeams = preResolvedGame?.siteTeams || [];
+    const canonicalAway = preResolvedGame?.siteGame?.away || matchSiteTeamName(boxscore.away.teamName, { siteTeams });
+    const canonicalHome = preResolvedGame?.siteGame?.home || matchSiteTeamName(boxscore.home.teamName, { siteTeams });
+
+    let v1Fallback = null;
+    let foundV1Path = null;
+    if (!initialReport) {
+      const searchDirs = [...new Set([path.dirname(outJsonPath), path.dirname(videoPath)])];
+      const v1Candidates = [];
+      if (preResolvedGame?.num) {
+        const prefTeam = args.submittedByTeam || getDefaultTeamName();
+        const prefSlug = slugifyTeam(prefTeam);
+        for (const d of searchDirs) {
+          if (prefSlug) v1Candidates.push(path.join(d, `${preResolvedGame.num}-${prefSlug}.json`));
+          try {
+            const pat = new RegExp(`^${preResolvedGame.num}-[a-z0-9-]+\\.json$`);
+            for (const entry of fs.readdirSync(d)) {
+              if (pat.test(entry)) v1Candidates.push(path.join(d, entry));
+            }
+          } catch {}
+        }
+      }
+      if (ttsGameId) {
+        for (const d of searchDirs) {
+          v1Candidates.push(path.join(d, `${ttsGameId}.analytics-v1.json`));
+        }
+      }
+      foundV1Path = v1Candidates.find((p) => fs.existsSync(p)) || null;
+      if (foundV1Path) {
+        v1Fallback = loadJsonFileSafe(foundV1Path, null);
+        if (v1Fallback) console.log(`Loaded existing analytics-v1 draft -> ${foundV1Path}`);
+      }
+    }
+    if (args.review && !initialReport && !v1Fallback) {
       console.warn(`Warning: existing report not found at ${outJsonPath}; starting with empty goal drafts.`);
     }
 
@@ -1926,8 +3024,14 @@ async function main() {
     const allCalibrations = loadJsonFileSafe(calibrationsPath, {});
     const initialCalibrations = allCalibrations[arenaKey] || {};
     const initialYoutubeUrl = normalizeYoutubeUrl(
-      args.youtubeUrl || meta.youtubeUrl || meta.youtubeVideoId || initialReport?.game?.youtubeUrl || ''
+      args.youtubeUrl || meta.youtubeUrl || meta.youtubeVideoId || initialReport?.game?.youtubeUrl || v1Fallback?.game?.youtubeUrl || ''
     );
+    const rawInitTeam = String(
+      args.submittedByTeam || initialReport?.submittedBy?.team || v1Fallback?.submittedBy?.team || getDefaultTeamName() || ''
+    ).trim();
+    const initialSubmittedByTeam = /^league$/i.test(rawInitTeam)
+      ? 'league'
+      : matchSiteTeamName(rawInitTeam, { siteAway: canonicalAway, siteHome: canonicalHome, siteTeams });
 
     const goalsMeta = goalsToAnalyze.map(({ goal, idx }) => {
       const period = getGoalPeriod(goal.rawTime, plan.segments);
@@ -1947,6 +3051,7 @@ async function main() {
         officialJersey: summaryItem?.jersey || null,
       };
     });
+    const initialGoals = initialReport?.goals || (v1Fallback ? hydrateGoalsFromV1(v1Fallback, goalsMeta) : []);
 
     const firstP = providers[0];
     const defaultModel = (firstP?.models || DEFAULT_PROVIDER_MODELS[firstP?.provider] || [])[0] || 'auto';
@@ -1988,8 +3093,15 @@ async function main() {
       arenaKey,
       initialAnnotations,
       initialCalibrations,
-      initialGoals: initialReport?.goals || [],
+      initialGoals,
       initialYoutubeUrl,
+      initialSubmittedByTeam,
+      canonicalAway,
+      canonicalHome,
+      ttsGameId,
+      gameNumOverride: args.gameNum,
+      resolvedGameNum: preResolvedGame?.num ?? null,
+      resolvedSeason: preResolvedGame?.season ?? null,
       aiConfig,
       outJsonPath,
       outHtmlPath,
@@ -2016,7 +3128,7 @@ async function main() {
         }
         const tempDir = path.join(path.dirname(videoPath), `.tmp-analytics-ui-${Date.now()}`);
         try {
-          const res = await analyzeSingleGoal({
+          return await analyzeSingleGoal({
             goal: targetItem.goal,
             idx: targetItem.idx,
             plan,
@@ -2030,7 +3142,6 @@ async function main() {
             args: callArgs,
             annotation,
           });
-          return res.entry;
         } finally {
           if (!args.keepTemp && fs.existsSync(tempDir)) {
             fs.rmSync(tempDir, { recursive: true, force: true });
@@ -2039,7 +3150,49 @@ async function main() {
       },
       onSaveAnnotations: saveAnnotationsToDisk,
       onSaveCalibration: saveCalibrationToDisk,
-      onSaveFinal: async ({ annotations, goals, youtubeUrl }) => {
+      onExportV1: async ({ goals, youtubeUrl, submittedByTeam, gameNum }) => {
+        const resolvedYt = youtubeUrl !== undefined ? youtubeUrl : initialYoutubeUrl;
+        const resolvedTeam = String(submittedByTeam ?? initialSubmittedByTeam).trim();
+        const effectiveGameNum = gameNum !== undefined && gameNum !== null && String(gameNum).trim() !== '' ? gameNum : args.gameNum;
+        const res = await exportAnalyticsV1({
+          report: {
+            game: {
+              id: path.basename(stem),
+              date: plan.date || meta.date || '',
+              teams: plan.teams || meta.teams || `${boxscore.away.teamName} vs ${boxscore.home.teamName}`,
+              watchUrl: meta.watchUrl || '',
+              boxscoreUrl: meta.boxscoreUrl || '',
+              youtubeUrl: resolvedYt,
+            },
+            boxscore,
+            goals,
+          },
+          meta,
+          plan,
+          outDir: path.dirname(outJsonPath),
+          siteUrl,
+          gameNumOverride: effectiveGameNum,
+          ttsGameId: args.ttsGameId,
+          submittedByTeam: resolvedTeam,
+          youtubeUrl: resolvedYt,
+          forceVerified: args.markVerified,
+          expectedGoalCount: goalsMeta.length,
+          cachedGames: prefetchedGames?.data || null,
+        });
+        console.log(`Saved analytics-v1 -> ${res.outV1Path}`);
+        console.log(`Destination in site repo: ${res.repoDest} (copy into ${res.repoDir})`);
+        logV1Warnings(res.warnings);
+        return {
+          filename: res.filename,
+          outV1Path: res.outV1Path,
+          repoDest: res.repoDest,
+          repoDir: res.repoDir,
+          season: res.season,
+          data: res.v1,
+          warnings: res.warnings,
+        };
+      },
+      onSaveFinal: async ({ annotations, goals, youtubeUrl, submittedByTeam, gameNum }) => {
         await saveAnnotationsToDisk(annotations);
         const thumbTempDir = path.join(path.dirname(videoPath), `.tmp-analytics-thumbs-${Date.now()}`);
         const enrichedGoals = [];
@@ -2079,8 +3232,10 @@ async function main() {
             fs.rmSync(thumbTempDir, { recursive: true, force: true });
           }
         }
-        const resolvedYt = normalizeYoutubeUrl(youtubeUrl || initialYoutubeUrl);
-        writeAnalyticsReport({
+        const resolvedYt = youtubeUrl !== undefined ? youtubeUrl : initialYoutubeUrl;
+        const resolvedTeam = String(submittedByTeam ?? initialSubmittedByTeam).trim();
+        const effectiveGameNum = gameNum !== undefined && gameNum !== null && String(gameNum).trim() !== '' ? gameNum : args.gameNum;
+        const savedReport = writeAnalyticsReport({
           outJsonPath,
           outHtmlPath,
           stem,
@@ -2090,19 +3245,66 @@ async function main() {
           goals: enrichedGoals,
           defaultProvider: args.provider || providers[0]?.provider || 'manual',
           youtubeUrl: resolvedYt,
+          submittedByTeam: resolvedTeam,
+          forceVerified: args.markVerified,
         });
         console.log(`Saved analytics JSON -> ${outJsonPath}`);
         console.log(`Saved analytics HTML -> ${outHtmlPath}`);
+
+        let outV1Path = '';
+        let repoDest = '';
+        let warnings = [];
+        try {
+          const v1Res = await exportAnalyticsV1({
+            report: savedReport,
+            meta,
+            plan,
+            outDir: path.dirname(outJsonPath),
+            siteUrl,
+            gameNumOverride: effectiveGameNum,
+            ttsGameId: args.ttsGameId,
+            submittedByTeam: resolvedTeam,
+            youtubeUrl: resolvedYt,
+            forceVerified: args.markVerified,
+            expectedGoalCount: goalsMeta.length,
+            cachedGames: prefetchedGames?.data || null,
+          });
+          outV1Path = v1Res.outV1Path;
+          repoDest = v1Res.repoDest;
+          warnings = v1Res.warnings;
+          console.log(`Saved analytics-v1 -> ${outV1Path}`);
+          console.log(`Destination in site repo: ${repoDest} (copy into ${v1Res.repoDir})`);
+        } catch (err) {
+          const singleLineErr = String(err.message || err).replace(/\s*\n\s*/g, '; ');
+          warnings.push(`analytics-v1 not written: ${singleLineErr}`);
+        }
+        logV1Warnings(warnings);
         return {
           outJsonPath,
           outHtmlPath,
+          outV1Path,
+          repoDest,
           reportUrl: `file:///${outHtmlPath.replace(/\\/g, '/')}`,
+          includedGoals: savedReport.goals.length,
+          skippedGoals: Math.max(0, (goals || []).length - savedReport.goals.length),
+          warnings,
         };
       },
     });
 
     await ui.done;
     return;
+  }
+
+  let v1PreResolved = null;
+  if (args.v1Only) {
+    v1PreResolved = await resolveSiteGameForExport({
+      siteUrl,
+      ttsGameId: extractTtsGameId({ override: args.ttsGameId, meta }),
+      blackbearId: extractBlackbearId({ meta, plan, report: { game: { id: path.basename(stem) } } }),
+      gameNumOverride: args.gameNum,
+      date: normalizeIsoDate(plan.date || meta.date || ''),
+    });
   }
 
   const annotationsMap = args.annotationsPath ? loadJsonFileSafe(path.resolve(args.annotationsPath), {}) : {};
@@ -2114,7 +3316,7 @@ async function main() {
 
     for (const { goal, idx } of goalsToAnalyze) {
       const annotation = annotationsMap[String(idx + 1)] || null;
-      const res = await analyzeSingleGoal({
+      const entry = await analyzeSingleGoal({
         goal,
         idx,
         plan,
@@ -2128,12 +3330,55 @@ async function main() {
         args,
         annotation,
       });
-      analyzedGoals.push(res.entry);
+      analyzedGoals.push(entry);
     }
   } finally {
     if (!args.keepTemp && fs.existsSync(tempDir)) {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  }
+
+  const resolvedYt = args.youtubeUrl || meta.youtubeUrl || meta.youtubeVideoId || '';
+  const resolvedTeam = args.submittedByTeam || getDefaultTeamName();
+  const headlessReportInput = {
+    game: {
+      id: path.basename(stem),
+      date: plan.date || meta.date || '',
+      teams: plan.teams || meta.teams || `${boxscore.away.teamName} vs ${boxscore.home.teamName}`,
+      watchUrl: meta.watchUrl || '',
+      boxscoreUrl: meta.boxscoreUrl || '',
+      youtubeUrl: resolvedYt,
+    },
+    boxscore,
+    goals: analyzedGoals,
+  };
+
+  if (args.v1Only) {
+    const v1Res = await exportAnalyticsV1({
+      report: headlessReportInput,
+      meta,
+      plan,
+      outDir: path.dirname(outJsonPath),
+      explicitOut: args.outPrefix,
+      siteUrl,
+      gameNumOverride: args.gameNum,
+      ttsGameId: args.ttsGameId,
+      submittedByTeam: resolvedTeam,
+      youtubeUrl: resolvedYt,
+      forceVerified: args.markVerified,
+      expectedGoalCount: goalsToAnalyze.length,
+      cachedGames: v1PreResolved?.gamesData || null,
+    });
+    console.log(`\nSaved analytics-v1 -> ${v1Res.outV1Path}`);
+    console.log(`Destination in site repo: ${v1Res.repoDest} (copy into ${v1Res.repoDir})`);
+    logV1Warnings(v1Res.warnings);
+    const totalTokens = analyzedGoals.reduce((s, g) => s + (Number(g.aiMeta?.usage?.totalTokens) || 0), 0);
+    const promptTokens = analyzedGoals.reduce((s, g) => s + (Number(g.aiMeta?.usage?.promptTokens) || 0), 0);
+    const outputTokens = analyzedGoals.reduce((s, g) => s + (Number(g.aiMeta?.usage?.outputTokens) || 0), 0);
+    console.log(
+      `Total AI tokens: in=${promptTokens.toLocaleString()}, out=${outputTokens.toLocaleString()}, total=${totalTokens.toLocaleString()}`
+    );
+    return;
   }
 
   const report = writeAnalyticsReport({
@@ -2145,11 +3390,33 @@ async function main() {
     boxscore,
     goals: analyzedGoals,
     defaultProvider: args.provider || providers[0]?.provider || 'auto',
-    youtubeUrl: args.youtubeUrl || meta.youtubeUrl || meta.youtubeVideoId || '',
+    youtubeUrl: resolvedYt,
+    submittedByTeam: resolvedTeam,
+    forceVerified: args.markVerified,
   });
 
   console.log(`\nSaved analytics JSON -> ${outJsonPath}`);
   console.log(`Saved analytics HTML -> ${outHtmlPath}`);
+  try {
+    const v1Res = await exportAnalyticsV1({
+      report,
+      meta,
+      plan,
+      outDir: path.dirname(outJsonPath),
+      siteUrl,
+      gameNumOverride: args.gameNum,
+      ttsGameId: args.ttsGameId,
+      submittedByTeam: resolvedTeam,
+      youtubeUrl: resolvedYt,
+      forceVerified: args.markVerified,
+      expectedGoalCount: goalsToAnalyze.length,
+    });
+    console.log(`Saved analytics-v1 -> ${v1Res.outV1Path}`);
+    console.log(`Destination in site repo: ${v1Res.repoDest} (copy into ${v1Res.repoDir})`);
+    logV1Warnings(v1Res.warnings);
+  } catch (err) {
+    console.warn(`  [warn] Skipped analytics-v1 export: ${err.message}`);
+  }
   console.log(
     `Total AI tokens: in=${report.ai.promptTokens.toLocaleString()}, out=${report.ai.outputTokens.toLocaleString()}, total=${report.ai.totalTokens.toLocaleString()}`
   );

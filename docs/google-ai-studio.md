@@ -1,6 +1,6 @@
 # Google AI Studio Setup (`google_ai_studio`)
 
-Use Google AI Studio to get a Gemini API key for the scoreboard-less fallback analyzer.
+Use Google AI Studio to get a Gemini API key for the scoreboard-less fallback analyzer (`src/fallback.mjs`) and AI goal analytics (`src/analytics.mjs`).
 
 ## 1. Create a Google Cloud Project (if you don't have one)
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and sign in.
@@ -38,3 +38,5 @@ Add your key under `"google_ai_studio"` in `.auth/ai.json`:
   ]
 }
 ```
+
+For `npm run analytics`, `gemini-3.8-flash`, `gemini-3.1-pro-preview`, and `gemini-4-hydrogen` are recommended (`gemini-2.5-pro` is deprecated on newer API keys).

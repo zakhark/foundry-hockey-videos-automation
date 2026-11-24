@@ -8,6 +8,12 @@ benchmark/
 *.plan.json
 *.meta.json
 *.chapters.txt
+*.analytics.html
+*.analytics.json
+*.analytics-v1.json
+*.annotations.json
+*.boxscore.json
+rink-calibrations.json
 *.mp4
 *.mkv
 *.ts

@@ -21,6 +21,26 @@ export function inferShotZone(loc) {
   return y < 0 ? 'left-point' : 'right-point';
 }
 
+export function computeShotMetrics(shotLoc, shotType) {
+  const x = Number(shotLoc?.x);
+  const y = Number(shotLoc?.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return { distanceFt: null, angleDeg: null, xG: null };
+  }
+  const dx = 89 - x;
+  const dy = y;
+  const distanceFt = Number(Math.hypot(dx, dy).toFixed(1));
+  const angleDeg = Number(((Math.atan2(Math.abs(dy), Math.max(0.5, dx)) * 180) / Math.PI).toFixed(1));
+  let xg = 1 / (1 + Math.exp(0.11 * distanceFt + 0.025 * angleDeg - 0.6));
+  const t = String(shotType || '').toLowerCase();
+  if (t === 'empty-net') xg = 0.98;
+  else if (t === 'rebound' || t === 'breakaway') xg *= 1.4;
+  else if (t === 'tip-in' || t === 'wraparound') xg *= 1.2;
+  else if (t === 'slap') xg *= 0.9;
+  xg = Number(Math.max(0.01, Math.min(0.99, xg)).toFixed(3));
+  return { distanceFt, angleDeg, xG: xg };
+}
+
 export function solveHomography(srcPts, dstPts) {
   if (!Array.isArray(srcPts) || !Array.isArray(dstPts) || srcPts.length !== 4 || dstPts.length !== 4) return null;
   const M = [];
@@ -185,7 +205,7 @@ function readJsonRequest(req, res, expectedHost, uiToken) {
 
 function buildValidatorHtml(state) {
   const safeJson = JSON.stringify(state).replace(/</g, '\\u003c');
-  const clientHomographyCode = [solveHomography, applyHomography]
+  const clientSharedHelpers = [inferShotZone, computeShotMetrics, solveHomography, applyHomography]
     .map((fn) => fn.toString().replace(/^export\s+/, ''))
     .join('\n');
   return `<!doctype html>
@@ -267,9 +287,12 @@ function buildValidatorHtml(state) {
       <select id="selAiMode" style="width:auto; display:none" title="Input mode"><option value="frames">frames</option><option value="video">video</option><option value="auto">auto</option></select>
       <select id="selAiReasoning" style="width:auto; display:none" title="Reasoning effort"><option value="">Reasoning: default</option><option value="low">Reasoning: low</option><option value="medium">Reasoning: medium</option><option value="high">Reasoning: high</option></select>
       <span class="pill" id="progressPill"></span>
+      <input id="txtGameNum" type="number" min="1" step="1" placeholder="Game #" title="Optional league game # override (leave blank to auto-lookup from games.json)" style="width:92px" />
+      <select id="selSubmittedBy" style="width:auto" title="Submitting team or League (for analytics-v1)"></select>
       <input id="txtYoutubeUrl" type="text" placeholder="YouTube URL or ID (optional)" style="width:210px" />
       <button type="button" class="ai-btn" id="btnAnalyzeAll">Analyze All Remaining</button>
       <button type="button" id="btnSaveAnn">Save Annotations</button>
+      <button type="button" id="btnExportV1" title="Export &amp; download compact analytics-v1 JSON for website import">Export v1 JSON</button>
       <button type="button" class="primary" id="btnSaveReport">Save &amp; Generate Final Report</button>
       <button type="button" class="warn" id="btnClose">Close Server</button>
     </div>
@@ -342,7 +365,7 @@ function buildValidatorHtml(state) {
         </select>
         <label class="chk"><input type="checkbox" id="chkLoop" /> Loop (-8s..+3s)</label>
       </div>
-      <div class="hint">Click the video at the exact shot release to mark shooter + yellow AI crop preview. Shortcuts: <b>Space</b> play/pause, <b>, / .</b> -/+1f, <b>Left/Right</b> -/+0.5s, <b>Shift+Left/Right</b> -/+0.1s, <b>M</b> mark shot, <b>[ / ]</b> prev/next goal.</div>
+      <div class="hint">Click the video at the exact shot release to mark shooter + yellow AI crop preview. Shortcuts: <b>Space</b> play/pause, <b>, / .</b> -/+1f, <b>Left/Right</b> -/+0.5s, <b>Shift+Left/Right</b> -/+0.1s, <b>M</b> mark shot, <b>V</b> toggle verified, <b>[ / ]</b> prev/next goal.</div>
     </div>
 
     <div class="card">
@@ -362,6 +385,8 @@ function buildValidatorHtml(state) {
       </div>
       <div class="controls" style="margin-top:6px;">
         <label class="chk"><input type="checkbox" id="chkLockPin" /> Lock Pin (keep my coords on AI run)</label>
+        <label class="chk"><input type="checkbox" id="chkVerified" /> Verified (V)</label>
+        <button type="button" id="btnVerifyAll">Verify All</button>
         <button type="button" id="btnClearPass" style="margin-left:auto">Clear Pass Origin</button>
       </div>
       <div class="rink-wrap">
@@ -415,42 +440,10 @@ function buildValidatorHtml(state) {
 const STATE = ${safeJson};
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
-${clientHomographyCode}
+${clientSharedHelpers}
 
 const SHOT_TYPES = ['wrist', 'snap', 'slap', 'backhand', 'tip-in', 'rebound', 'wraparound', 'breakaway', 'empty-net', 'unknown'];
 const SHOT_ZONES = ['crease', 'low-slot', 'high-slot', 'left-circle', 'right-circle', 'left-goal-line', 'right-goal-line', 'left-point', 'right-point', 'center-point', 'behind-net', 'neutral-zone', 'unknown'];
-
-function inferZoneClient(loc) {
-  if (!loc || !Number.isFinite(loc.x) || !Number.isFinite(loc.y)) return 'unknown';
-  const x = Number(loc.x), y = Number(loc.y);
-  if (x < 25) return 'neutral-zone';
-  if (x > 89.5) return 'behind-net';
-  if (Math.hypot(89 - x, y) <= 7.5) return 'crease';
-  if (x >= 80 && Math.abs(y) > 7.5) return y < 0 ? 'left-goal-line' : 'right-goal-line';
-  if (x >= 72 && Math.abs(y) <= 13) return 'low-slot';
-  if (x >= 54 && Math.abs(y) <= 13) return 'high-slot';
-  if (x >= 54) return y < 0 ? 'left-circle' : 'right-circle';
-  if (Math.abs(y) <= 12) return 'center-point';
-  return y < 0 ? 'left-point' : 'right-point';
-}
-
-function calcMetricsClient(shotLoc, shotType) {
-  if (!shotLoc || !Number.isFinite(shotLoc.x) || !Number.isFinite(shotLoc.y)) {
-    return { distanceFt: null, angleDeg: null, xG: null };
-  }
-  const dx = 89 - shotLoc.x;
-  const dy = shotLoc.y;
-  const distanceFt = Number(Math.hypot(dx, dy).toFixed(1));
-  const angleDeg = Number(((Math.atan2(Math.abs(dy), Math.max(0.5, dx)) * 180) / Math.PI).toFixed(1));
-  let xg = 1 / (1 + Math.exp(0.11 * distanceFt + 0.025 * angleDeg - 0.6));
-  const t = String(shotType || '').toLowerCase();
-  if (t === 'empty-net') xg = 0.98;
-  else if (t === 'rebound' || t === 'breakaway') xg *= 1.4;
-  else if (t === 'tip-in' || t === 'wraparound') xg *= 1.2;
-  else if (t === 'slap') xg *= 0.9;
-  xg = Number(Math.max(0.01, Math.min(0.99, xg)).toFixed(3));
-  return { distanceFt, angleDeg, xG: xg };
-}
 
 function fmtTime(sec) {
   const s = Math.max(0, Number(sec) || 0);
@@ -468,7 +461,7 @@ for (const gm of (STATE.goalsMeta || [])) {
   const ann = annotations[String(gm.goalNum)] || {};
   const fallbackEnd = ann.attackingEnd || existing?.attackingEnd || (gm.scoringSide === 'left' ? 'right' : 'left');
   goalsByNum[gm.goalNum] = existing
-    ? Object.assign({}, existing)
+    ? Object.assign({}, existing, { verified: Boolean(existing.verified) })
     : {
         goalNum: gm.goalNum,
         period: gm.period,
@@ -496,6 +489,7 @@ for (const gm of (STATE.goalsMeta || [])) {
         playDescription: '',
         aiMeta: null,
         thumbnailDataUrl: '',
+        verified: false,
       };
 }
 
@@ -521,14 +515,47 @@ const txtYoutubeUrl = document.getElementById('txtYoutubeUrl');
 const selAiModel = document.getElementById('selAiModel');
 const selAiMode = document.getElementById('selAiMode');
 const selAiReasoning = document.getElementById('selAiReasoning');
+const txtGameNum = document.getElementById('txtGameNum');
+const selSubmittedBy = document.getElementById('selSubmittedBy');
 const chkAutoPin = document.getElementById('chkAutoPin');
 const chkIceGrid = document.getElementById('chkIceGrid');
 
 txtYoutubeUrl.value = STATE.youtubeUrl || '';
+txtGameNum.value = STATE.gameNumOverride ? String(STATE.gameNumOverride) : '';
+txtGameNum.placeholder = STATE.resolvedGameNum ? ('Auto #' + STATE.resolvedGameNum) : 'Game #';
 const homeName = STATE.boxscore?.home?.teamName || 'Home';
 const awayName = STATE.boxscore?.away?.teamName || 'Away';
+const awayTeamOpt = STATE.canonicalAway || awayName;
+const homeTeamOpt = STATE.canonicalHome || homeName;
+[
+  { v: '', t: 'Submitter: (pick team)' },
+  { v: awayTeamOpt, t: 'Team: ' + awayTeamOpt },
+  { v: homeTeamOpt, t: 'Team: ' + homeTeamOpt },
+  { v: 'league', t: 'League (official)' },
+].forEach((opt) => {
+  const o = document.createElement('option');
+  o.value = opt.v;
+  o.textContent = opt.t;
+  selSubmittedBy.appendChild(o);
+});
+if (STATE.submittedByTeam) {
+  const wanted = String(STATE.submittedByTeam).toLowerCase() === 'league' ? 'league' : STATE.submittedByTeam;
+  if (![...selSubmittedBy.options].some((o) => o.value === wanted)) {
+    const o = document.createElement('option');
+    o.value = wanted;
+    o.textContent = 'Team: ' + wanted;
+    selSubmittedBy.appendChild(o);
+  }
+  selSubmittedBy.value = wanted;
+}
+document.getElementById('btnExportV1').disabled = !STATE.canExportV1;
 document.getElementById('gameTitle').textContent = awayName + ' vs ' + homeName + ' — Validator & Review';
-document.getElementById('gameSub').textContent = [STATE.game?.date, STATE.game?.location, STATE.game?.id ? 'Game #' + STATE.game.id : ''].filter(Boolean).join(' · ');
+document.getElementById('gameSub').textContent = [
+  STATE.resolvedGameNum ? ('League #' + STATE.resolvedGameNum + (STATE.resolvedSeason ? ' (S' + STATE.resolvedSeason + ')' : '')) : '',
+  STATE.game?.date,
+  STATE.game?.location,
+  STATE.game?.id ? 'Video #' + STATE.game.id : '',
+].filter(Boolean).join(' · ');
 document.getElementById('aiPill').textContent = STATE.aiConfig?.enabled
   ? 'AI: ' + STATE.aiConfig.provider + ':' + STATE.aiConfig.model + ' (' + STATE.aiConfig.mode + ')'
   : 'Review Only (no AI configured)';
@@ -624,13 +651,14 @@ function clipWindow() {
 
 function updateProgressPill() {
   const total = STATE.goalsMeta.length;
-  let marked = 0, analyzed = 0;
+  let marked = 0, verified = 0, analyzed = 0;
   for (const gm of STATE.goalsMeta) {
     const ann = annotations[String(gm.goalNum)];
     if (ann && Number.isFinite(ann.shotTime)) marked++;
+    if (goalsByNum[gm.goalNum]?.verified) verified++;
     if (goalsByNum[gm.goalNum]?.aiMeta?.model) analyzed++;
   }
-  document.getElementById('progressPill').textContent = marked + '/' + total + ' shot frames marked · ' + analyzed + '/' + total + ' AI analyzed';
+  document.getElementById('progressPill').textContent = marked + '/' + total + ' frames · ' + verified + '/' + total + ' verified · ' + analyzed + '/' + total + ' AI';
 }
 
 function renderGoalStrip() {
@@ -643,6 +671,7 @@ function renderGoalStrip() {
     if (Number.isFinite(ann.shotTime)) badges.push('<span class="gbadge marked">' + (ann.clickNorm ? 'Shot+XY' : 'Frame') + '</span>');
     if (g.aiMeta?.model) badges.push('<span class="gbadge done">AI</span>');
     if (ann.pinLocked) badges.push('<span class="gbadge locked">Lock</span>');
+    if (g.verified) badges.push('<span class="gbadge done">&#10003;</span>');
     return '<button type="button" class="gpill' + (i === activeIdx ? ' active' : '') + '" onclick="selectGoal(' + i + ')">' +
       '<span class="gdot" style="background:' + dotColor + '"></span>' +
       '<span>G' + gm.goalNum + ' (' + esc(gm.score) + ')</span>' + badges.join('') + '</button>';
@@ -809,14 +838,14 @@ function renderRink() {
     parts.push('<text x="56" y="-36.5" text-anchor="middle" font-size="3" font-weight="700" fill="' + (ends.homeNet === 'right' ? '#2563eb' : '#ea580c') + '">' + esc(ends.homeNet === 'right' ? homeName : awayName) + ' &rarr;</text>');
   }
 
-  for (const gm of STATE.goalsMeta) {
-    if (gm.goalNum === ag.goalNum) continue;
+  STATE.goalsMeta.forEach((gm, idx) => {
+    if (gm.goalNum === ag.goalNum) return;
     const og = goalsByNum[gm.goalNum];
     const dp = toDisplay(og?.shotLocation, getPlotEnd(og));
-    if (!dp) continue;
+    if (!dp) return;
     const fill = og.scoringSide === 'left' ? '#2563eb' : '#ea580c';
-    parts.push('<circle cx="' + dp.x.toFixed(2) + '" cy="' + dp.y.toFixed(2) + '" r="2.2" fill="' + fill + '" opacity="0.32" stroke="#fff" stroke-width="0.4" style="cursor:pointer" onclick="selectGoal(' + (gm.goalNum - 1) + ')"/>');
-  }
+    parts.push('<circle class="other-goal-pin" data-goal-idx="' + idx + '" cx="' + dp.x.toFixed(2) + '" cy="' + dp.y.toFixed(2) + '" r="2.2" fill="' + fill + '" opacity="0.32" stroke="#fff" stroke-width="0.4" style="cursor:pointer"/>');
+  });
 
   const plotEnd = getPlotEnd(ag);
   const dp = toDisplay(ag.shotLocation, plotEnd);
@@ -891,7 +920,7 @@ function parsePlayerOption(val) {
 
 function updateMetricsBar() {
   const ag = activeGoal();
-  const m = calcMetricsClient(ag.shotLocation, ag.shotType);
+  const m = computeShotMetrics(ag.shotLocation, ag.shotType);
   ag.shotDistanceFt = m.distanceFt;
   ag.shotAngleDeg = m.angleDeg;
   ag.xG = m.xG;
@@ -908,6 +937,7 @@ function renderActiveEditor(seekVideo = false) {
   document.getElementById('activeGoalHeader').textContent = 'G' + gm.goalNum + ' (' + gm.score + ') · ' + gm.team + ' · P' + gm.period + ' ' + gm.rawTimestamp;
   document.querySelectorAll('#netToggle button').forEach((b) => b.classList.toggle('active', b.dataset.end === ag.attackingEnd));
   document.getElementById('chkLockPin').checked = Boolean(ann.pinLocked);
+  document.getElementById('chkVerified').checked = Boolean(ag.verified);
   populateRosterSelects();
   selShotType.value = SHOT_TYPES.includes(ag.shotType) ? ag.shotType : 'unknown';
   selShotZone.value = SHOT_ZONES.includes(ag.shotZone) ? ag.shotZone : 'unknown';
@@ -928,6 +958,7 @@ function renderActiveEditor(seekVideo = false) {
 }
 
 window.selectGoal = function(i) {
+  if (calState.active) calState.active = false;
   activeIdx = clamp(i, 0, STATE.goalsMeta.length - 1);
   vid.pause();
   document.getElementById('btnPlay').textContent = 'Play';
@@ -1102,11 +1133,12 @@ vidOverlay.addEventListener('click', async (e) => {
     ann.clickNorm = { u, v };
     if (projPt) {
       ag.shotLocation = projPt;
-      ag.shotZone = inferZoneClient(projPt);
+      ag.shotZone = inferShotZone(projPt);
       selShotZone.value = ag.shotZone;
       ann.pinLocked = true;
       ann.lockedShotLocation = Object.assign({}, projPt);
       document.getElementById('chkLockPin').checked = true;
+      markActiveVerified();
       updateMetricsBar();
       renderRink();
       setStatus('Marked G' + activeMeta().goalNum + ' at ' + fmtTime(t) + ' & auto-pinned -> (' + projPt.x + ', ' + projPt.y + ')', 'ok');
@@ -1119,6 +1151,7 @@ vidOverlay.addEventListener('click', async (e) => {
     if (projPt) {
       ag.passOrigin = projPt;
       if (ann.pinLocked) ann.lockedPassOrigin = Object.assign({}, projPt);
+      markActiveVerified();
       updateMetricsBar();
       renderRink();
       setStatus('Marked G' + activeMeta().goalNum + ' passer at ' + fmtTime(t) + ' & auto-pinned pass -> (' + projPt.x + ', ' + projPt.y + ')', 'ok');
@@ -1148,18 +1181,45 @@ document.querySelectorAll('#pinModeToggle button').forEach((b) => {
 });
 document.querySelectorAll('#netToggle button').forEach((b) => {
   b.addEventListener('click', () => {
+    if (calState.active) calState.active = false;
     const ag = activeGoal(), ann = activeAnn();
     ag.attackingEnd = b.dataset.end;
     ann.attackingEnd = b.dataset.end;
     renderActiveEditor(false);
   });
 });
+function markActiveVerified() {
+  const ag = activeGoal();
+  document.getElementById('chkVerified').checked = true;
+  if (!ag.verified) {
+    ag.verified = true;
+    renderGoalStrip();
+  }
+}
+
 document.getElementById('chkLockPin').addEventListener('change', (e) => {
   const ann = activeAnn(), ag = activeGoal();
   ann.pinLocked = e.target.checked;
   if (ann.pinLocked && ag.shotLocation) ann.lockedShotLocation = Object.assign({}, ag.shotLocation);
   if (ann.pinLocked && ag.passOrigin) ann.lockedPassOrigin = Object.assign({}, ag.passOrigin);
   renderGoalStrip();
+});
+document.getElementById('chkVerified').addEventListener('change', (e) => {
+  activeGoal().verified = e.target.checked;
+  renderGoalStrip();
+});
+document.getElementById('btnVerifyAll').addEventListener('click', () => {
+  let n = 0;
+  for (const gm of STATE.goalsMeta) {
+    const g = goalsByNum[gm.goalNum];
+    if (g && g.shotLocation) {
+      g.verified = true;
+      n++;
+    }
+  }
+  document.getElementById('chkVerified').checked = Boolean(activeGoal().verified);
+  renderGoalStrip();
+  setStatus('Marked ' + n + ' goal(s) with pins as verified.', 'ok');
 });
 document.getElementById('btnClearPass').addEventListener('click', () => {
   activeGoal().passOrigin = null;
@@ -1188,30 +1248,41 @@ function applyRinkPoint(e) {
   const ag = activeGoal(), ann = activeAnn();
   if (pinMode === 'shot') {
     ag.shotLocation = norm;
-    ag.shotZone = inferZoneClient(norm);
+    ag.shotZone = inferShotZone(norm);
     selShotZone.value = ag.shotZone;
     if (ann.pinLocked) ann.lockedShotLocation = Object.assign({}, norm);
   } else {
     ag.passOrigin = norm;
     if (ann.pinLocked) ann.lockedPassOrigin = Object.assign({}, norm);
   }
+  markActiveVerified();
   updateMetricsBar();
   renderRink();
 }
-rinkSvg.addEventListener('pointerdown', (e) => { draggingPin = true; rinkSvg.setPointerCapture(e.pointerId); applyRinkPoint(e); });
+rinkSvg.addEventListener('pointerdown', (e) => {
+  if (!calState.active && e.target?.dataset?.goalIdx !== undefined) {
+    selectGoal(Number(e.target.dataset.goalIdx));
+    return;
+  }
+  draggingPin = true;
+  rinkSvg.setPointerCapture(e.pointerId);
+  applyRinkPoint(e);
+});
 rinkSvg.addEventListener('pointermove', (e) => { if (draggingPin) applyRinkPoint(e); });
 rinkSvg.addEventListener('pointerup', () => { draggingPin = false; });
 
-document.getElementById('selScorer').addEventListener('change', (e) => { activeGoal().scorer = parsePlayerOption(e.target.value); renderRink(); });
+document.getElementById('selScorer').addEventListener('change', (e) => { activeGoal().scorer = parsePlayerOption(e.target.value); markActiveVerified(); renderRink(); });
 document.getElementById('selA1').addEventListener('change', (e) => {
   const p = parsePlayerOption(e.target.value);
   activeGoal().primaryAssist = p;
   activeGoal().isUnassisted = !p && !activeGoal().secondaryAssist;
+  markActiveVerified();
 });
 document.getElementById('selA2').addEventListener('change', (e) => {
   const p = parsePlayerOption(e.target.value);
   activeGoal().secondaryAssist = p;
   activeGoal().isUnassisted = !p && !activeGoal().primaryAssist;
+  markActiveVerified();
 });
 selShotType.addEventListener('change', (e) => { activeGoal().shotType = e.target.value; updateMetricsBar(); });
 selShotZone.addEventListener('change', (e) => { activeGoal().shotZone = e.target.value; });
@@ -1238,7 +1309,7 @@ async function analyzeGoalByIdx(idx) {
   const ov = getAiOverride();
   setStatus('Analyzing G' + gm.goalNum + ' (' + gm.score + ') with ' + (ov ? ov.model : 'AI') + '...');
   const data = await apiPost('/api/analyze-goal', { goalNum: gm.goalNum, annotation: ann, aiOverride: ov });
-  goalsByNum[gm.goalNum] = data.goal;
+  goalsByNum[gm.goalNum] = Object.assign({}, data.goal, { verified: false });
   if (idx === activeIdx) renderActiveEditor(false);
   else renderGoalStrip();
   setStatus('G' + gm.goalNum + ' analyzed (' + (data.goal?.shotLocation ? '(' + data.goal.shotLocation.x + ', ' + data.goal.shotLocation.y + ')' : 'ok') + ').', 'ok');
@@ -1284,12 +1355,49 @@ document.getElementById('btnSaveAnn').addEventListener('click', async () => {
   } catch (err) { setStatus('Save failed: ' + err.message, 'err'); }
 });
 
+document.getElementById('btnExportV1').addEventListener('click', async () => {
+  try {
+    const goalsList = STATE.goalsMeta.map((gm) => goalsByNum[gm.goalNum]);
+    const yt = txtYoutubeUrl.value.trim();
+    const submittedByTeam = selSubmittedBy.value;
+    const rawNum = txtGameNum.value.trim();
+    const gameNum = rawNum ? Number(rawNum) : null;
+    const d = await apiPost('/api/export-v1', { goals: goalsList, youtubeUrl: yt, submittedByTeam, gameNum });
+    const jsonStr = JSON.stringify(d.data, null, 2) + '\\n';
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = d.filename || 'analytics-v1.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    const vCount = (d.data?.goals || []).filter((g) => g.verified).length;
+    const destNote = d.repoDest ? (' · Site repo: ' + d.repoDest) : '';
+    const warnNote = Array.isArray(d.warnings) && d.warnings.length > 0 ? (' · Warnings: ' + d.warnings.join(' | ')) : '';
+    setStatus(
+      'Exported ' + (d.filename || 'analytics-v1.json') + ' (' + (d.data?.goals?.length || 0) + ' goals, ' + vCount + ' verified, ' + (jsonStr.length / 1024).toFixed(1) + ' KB)' + (d.outV1Path ? ' -> ' + d.outV1Path : '') + destNote + warnNote,
+      'ok'
+    );
+  } catch (err) { setStatus('Export v1 failed: ' + err.message, 'err'); }
+});
+
 document.getElementById('btnSaveReport').addEventListener('click', async () => {
   try {
     const goalsList = STATE.goalsMeta.map((gm) => goalsByNum[gm.goalNum]);
     const yt = txtYoutubeUrl.value.trim();
-    const d = await apiPost('/api/save-report', { annotations, goals: goalsList, youtubeUrl: yt });
-    setStatus('Saved report JSON & HTML -> ' + (d.outHtmlPath || STATE.outHtmlPath), 'ok', d.reportUrl || '');
+    const submittedByTeam = selSubmittedBy.value;
+    const rawNum = txtGameNum.value.trim();
+    const gameNum = rawNum ? Number(rawNum) : null;
+    const d = await apiPost('/api/save-report', { annotations, goals: goalsList, youtubeUrl: yt, submittedByTeam, gameNum });
+    const v1Note = d.outV1Path ? (' + ' + d.outV1Path + (d.repoDest ? ' (site repo: ' + d.repoDest + ')' : '')) : '';
+    const warnNote = Array.isArray(d.warnings) && d.warnings.length > 0 ? (' · Warnings: ' + d.warnings.join(' | ')) : '';
+    const msg = (d.skippedGoals > 0
+      ? ('Saved ' + d.includedGoals + ' goal(s) (' + d.skippedGoals + ' skipped without shot pin) -> ' + (d.outHtmlPath || STATE.outHtmlPath) + v1Note)
+      : ('Saved report JSON & HTML' + (d.outV1Path ? ' & analytics-v1' : '') + ' -> ' + (d.outHtmlPath || STATE.outHtmlPath) + v1Note)) + warnNote;
+    const kind = d.skippedGoals > 0 && !(d.includedGoals > 0) ? 'err' : 'ok';
+    setStatus(msg, kind, d.reportUrl || '');
   } catch (err) { setStatus('Report save failed: ' + err.message, 'err'); }
 });
 
@@ -1308,6 +1416,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.code === 'ArrowLeft') { e.preventDefault(); stepVideo(e.shiftKey ? -0.1 : -0.5); }
   else if (e.code === 'ArrowRight') { e.preventDefault(); stepVideo(e.shiftKey ? 0.1 : 0.5); }
   else if (e.code === 'KeyM') { e.preventDefault(); document.getElementById('btnMarkShot').click(); }
+  else if (e.code === 'KeyV') { e.preventDefault(); const chk = document.getElementById('chkVerified'); chk.checked = !chk.checked; chk.dispatchEvent(new Event('change')); }
   else if (e.key === '[' && activeIdx > 0) { e.preventDefault(); selectGoal(activeIdx - 1); }
   else if (e.key === ']' && activeIdx + 1 < STATE.goalsMeta.length) { e.preventDefault(); selectGoal(activeIdx + 1); }
 });
@@ -1330,6 +1439,13 @@ export async function startAnalyticsUiServer({
   initialCalibrations = {},
   initialGoals = [],
   initialYoutubeUrl = '',
+  initialSubmittedByTeam = '',
+  canonicalAway = '',
+  canonicalHome = '',
+  ttsGameId = null,
+  gameNumOverride = null,
+  resolvedGameNum = null,
+  resolvedSeason = null,
   aiConfig = { enabled: false },
   outJsonPath,
   outHtmlPath,
@@ -1339,6 +1455,7 @@ export async function startAnalyticsUiServer({
   onAnalyzeGoal,
   onSaveAnnotations,
   onSaveCalibration,
+  onExportV1 = null,
   onSaveFinal,
 }) {
   const token = crypto.randomBytes(24).toString('hex');
@@ -1352,6 +1469,14 @@ export async function startAnalyticsUiServer({
     calibrationsPath,
     arenaKey,
     youtubeUrl: initialYoutubeUrl,
+    submittedByTeam: initialSubmittedByTeam,
+    canonicalAway,
+    canonicalHome,
+    ttsGameId,
+    gameNumOverride,
+    resolvedGameNum,
+    resolvedSeason,
+    canExportV1: Boolean(onExportV1),
     aiConfig,
     game: {
       id: path.basename(videoPath, path.extname(videoPath)),
@@ -1433,6 +1558,13 @@ export async function startAnalyticsUiServer({
           res.end('{"error":"Calibration must contain 4 valid {u,v,x,y} pairs."}');
           return;
         }
+        const vidPts = pairs.map((p) => ({ x: Number(p.u), y: Number(p.v) }));
+        const rinkPts = pairs.map((p) => ({ x: Number(p.x), y: Number(p.y) }));
+        if (!solveHomography(vidPts, rinkPts) || !solveHomography(rinkPts, vidPts)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end('{"error":"Calibration points are collinear or degenerate."}');
+          return;
+        }
       }
       try {
         await onSaveCalibration?.({ arenaKey, end, calibration: body.calibration });
@@ -1474,6 +1606,42 @@ export async function startAnalyticsUiServer({
       return;
     }
 
+    if (req.method === 'POST' && reqUrl.pathname === '/api/export-v1') {
+      const body = await readJsonRequest(req, res, expectedHost, token);
+      if (!body) return;
+      if (!onExportV1) {
+        res.writeHead(501, { 'Content-Type': 'application/json' });
+        res.end('{"error":"analytics-v1 export callback not configured."}');
+        return;
+      }
+      try {
+        const result = await onExportV1({
+          goals: Array.isArray(body.goals) ? body.goals : [],
+          youtubeUrl: String(body.youtubeUrl || '').trim(),
+          submittedByTeam: String(body.submittedByTeam || '').trim(),
+          gameNum: body.gameNum ?? null,
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            filename: result?.filename || 'analytics-v1.json',
+            outV1Path: result?.outV1Path || '',
+            repoDest: result?.repoDest || '',
+            repoDir: result?.repoDir || '',
+            season: result?.season ?? null,
+            data: result?.data || null,
+            warnings: Array.isArray(result?.warnings) ? result.warnings : [],
+          })
+        );
+      } catch (err) {
+        const status = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: sanitizeUiError(err.message) }));
+      }
+      return;
+    }
+
     if (req.method === 'POST' && reqUrl.pathname === '/api/save-report') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
@@ -1482,6 +1650,8 @@ export async function startAnalyticsUiServer({
           annotations: body.annotations || {},
           goals: Array.isArray(body.goals) ? body.goals : [],
           youtubeUrl: String(body.youtubeUrl || '').trim(),
+          submittedByTeam: String(body.submittedByTeam || '').trim(),
+          gameNum: body.gameNum ?? null,
         })) || {};
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
@@ -1489,7 +1659,12 @@ export async function startAnalyticsUiServer({
             ok: true,
             outJsonPath: result.outJsonPath || outJsonPath,
             outHtmlPath: result.outHtmlPath || outHtmlPath,
+            outV1Path: result.outV1Path || '',
+            repoDest: result.repoDest || '',
             reportUrl: result.reportUrl || '',
+            includedGoals: result.includedGoals,
+            skippedGoals: result.skippedGoals,
+            warnings: Array.isArray(result.warnings) ? result.warnings : [],
           })
         );
       } catch (err) {

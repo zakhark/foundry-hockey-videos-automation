@@ -37,10 +37,21 @@
 ## 3. Code Cleanup & Maintainability
 
 - **Shared timestamp utilities (`src/time.mjs`)**
-  - Deduplicate `formatTimestamp` / `formatSec` and `parseTimestampInput` / `parseMmSs` currently repeated across `src/process.mjs`, `src/fallback.mjs`, `src/benchmark.mjs`, and `src/review-ui.mjs`.
+  - Deduplicate `formatTimestamp` / `formatSec` / `fmtTime` and `parseTimestampInput` / `parseMmSs` currently repeated across `src/process.mjs`, `src/fallback.mjs`, `src/benchmark.mjs`, `src/review-ui.mjs`, `src/analytics.mjs`, and `src/analytics-ui.mjs`.
 
 - **Forward remaining CLI flags in `src/run.mjs`**
   - Forward `--plan`, `--keep-temp`, `--force-fallback`, `--chapters`, and `--sniff-only` through `npm run game`.
 
 - **Further AI fallback tuning for dense multi-goal bursts (`src/fallback.mjs`)**
   - In periods with 4+ goals in a ~3-minute span (such as `110385` Period 2), pre-filter candidate faceoffs by checking that the audio immediately preceding the candidate faceoff has a quiet stoppage (`[faceoffTime - 5s, faceoffTime]`) so mid-play neutral-zone frames are rejected before Vision verification.
+
+## 4. Goal Analytics (Phase 2 Backlog)
+
+- **Multi-game / season dashboard**
+  - Aggregate `downloads/*.analytics.json` files into a season-level shot heatmap, shooting%, xG totals, and player leaderboard across games.
+
+- **Auto-detect `<id>.annotations.json` in headless mode**
+  - Automatically load an existing `<id>.annotations.json` when running `npm run analytics` without `--validate` (with a flag such as `--ignore-annotations` to opt out).
+
+- **Non-goal event tracking**
+  - Extend manual/AI tagging beyond goals to all shots on goal, saves, and offensive-zone faceoffs for fuller xG and goalie shot charts.

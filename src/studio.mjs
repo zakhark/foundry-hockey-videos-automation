@@ -36,6 +36,7 @@ import {
   generateChaptersFromPlan,
   parseChaptersText,
   scanGames,
+  scanSingleGame,
 } from './studio-jobs.mjs';
 import { buildStudioHtml } from './studio-ui.mjs';
 
@@ -490,7 +491,8 @@ export async function startStudioServer({
       return;
     }
     if (req.method === 'GET' && pathname === '/api/setup') {
-      sendJson(res, 200, collectSetupStatus(rootDir));
+      const refreshDeps = reqUrl.searchParams.get('refresh') === '1';
+      sendJson(res, 200, collectSetupStatus(rootDir, { refreshDependencies: refreshDeps }));
       return;
     }
 
@@ -508,10 +510,10 @@ export async function startStudioServer({
         sendJson(res, 400, { error: 'Invalid game id' });
         return;
       }
-      const state = buildAppState();
-      let summary = state.games.find((g) => g.id === id);
+      let summary = scanSingleGame({ id, downloadsDir, siteGames: siteGamesData });
       if (!summary) {
-        const siteMatch = (state.availableFromSite || []).find((sg) => String(sg.blackbearId) === id);
+        const siteList = Array.isArray(siteGamesData?.games) ? siteGamesData.games : [];
+        const siteMatch = siteList.find((sg) => sg && String(sg.blackbearId) === id);
         const stubTeams = siteMatch ? `${siteMatch.away} vs ${siteMatch.home}` : `Game ${id}`;
         summary = {
           id,
@@ -521,7 +523,7 @@ export async function startStudioServer({
           home: siteMatch?.home || '',
           location: '',
           leagueGameNum: siteMatch?.num ?? null,
-          season: siteMatch?.season ?? null,
+          season: siteGamesData?.season ?? null,
           ttsGameId: siteMatch?.ttsGameId ?? null,
           blackbearId: /^\d+$/.test(id) ? Number(id) : null,
           youtubeUrl: '',

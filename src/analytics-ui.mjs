@@ -1508,7 +1508,20 @@ document.getElementById('btnAnalyzeAll').addEventListener('click', async () => {
   document.getElementById('btnAnalyzeOne').disabled = true;
   document.getElementById('btnAnalyzeAll').disabled = true;
   try {
-    for (const item of todo) await analyzeGoalByIdx(item.i);
+    const queue = todo.slice();
+    let firstErr = null;
+    const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
+      while (queue.length > 0 && !firstErr) {
+        const item = queue.shift();
+        try {
+          await analyzeGoalByIdx(item.i);
+        } catch (err) {
+          if (!firstErr) firstErr = err;
+        }
+      }
+    });
+    await Promise.all(workers);
+    if (firstErr) throw firstErr;
     setStatus('Finished analyzing ' + todo.length + ' goal(s).', 'ok');
   } catch (err) {
     setStatus('Batch stopped: ' + err.message, 'err');
@@ -1672,7 +1685,7 @@ export function createAnalyticsUiHandler({
     initialGoals,
   };
 
-  let analyzing = false;
+  const analyzingGoals = new Set();
 
   const handleRequest = async (req, res, expectedHost) => {
     if (req.headers.host !== expectedHost) {
@@ -1753,18 +1766,18 @@ export function createAnalyticsUiHandler({
     if (req.method === 'POST' && subPath === '/api/analyze-goal') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
-      if (analyzing) {
-        res.writeHead(409, { 'Content-Type': 'application/json' });
-        res.end('{"error":"Another goal analysis is already running."}');
-        return;
-      }
       const goalNum = Number(body.goalNum);
       if (!Number.isInteger(goalNum) || goalNum < 1) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end('{"error":"Invalid goalNum."}');
         return;
       }
-      analyzing = true;
+      if (analyzingGoals.has(goalNum)) {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: `Goal #${goalNum} analysis is already running.` }));
+        return;
+      }
+      analyzingGoals.add(goalNum);
       try {
         if (!onAnalyzeGoal) throw new Error('AI analysis callback not configured.');
         const goal = await onAnalyzeGoal(goalNum, body.annotation || {}, body.aiOverride || null);
@@ -1774,7 +1787,7 @@ export function createAnalyticsUiHandler({
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: sanitizeUiError(err.message) }));
       } finally {
-        analyzing = false;
+        analyzingGoals.delete(goalNum);
       }
       return;
     }

@@ -4,7 +4,7 @@ import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
 import { PNG } from 'pngjs';
 import { createWorker } from 'tesseract.js';
-import { probeVideo, resolveBinary, runCommand } from './ffmpeg.mjs';
+import { detectHardwareVideoEncoder, probeVideo, resolveBinary, runCommand } from './ffmpeg.mjs';
 import { analyzeWithoutScoreboard, hasVisionKey } from './fallback.mjs';
 import { openReviewUI, validateProcessSegments } from './review-ui.mjs';
 
@@ -32,6 +32,7 @@ function parseArgs(argv) {
     keepTemp: false,
     forceFallback: false,
     upscale: null,
+    hwaccel: true,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -62,6 +63,7 @@ function parseArgs(argv) {
     else if (a === '--no-ui') args.useUi = false;
     else if (a === '--keep-temp') args.keepTemp = true;
     else if (a === '--force-fallback') args.forceFallback = true;
+    else if (a === '--no-hwaccel') args.hwaccel = false;
     else if (!a.startsWith('-')) {
       if (!args.input) args.input = a;
       else {
@@ -900,7 +902,87 @@ const UPSCALE_DIMENSIONS = {
   '4k': '3840:2160',
 };
 
-async function renderEditedVideo(ffmpegBin, plan, outPath, upscale = null) {
+export function getVideoEncoderArgs(encoderName, upscale = null) {
+  const rateCaps =
+    upscale === '4k'
+      ? { maxrate: '24M', bufsize: '48M', cq: '21' }
+      : upscale === '1440p'
+        ? { maxrate: '14M', bufsize: '28M', cq: '21' }
+        : { maxrate: '8M', bufsize: '16M', cq: '21' };
+
+  if (encoderName === 'h264_nvenc') {
+    return [
+      '-c:v',
+      'h264_nvenc',
+      '-preset',
+      'p4',
+      '-rc',
+      'vbr',
+      '-cq',
+      rateCaps.cq,
+      '-b:v',
+      '0',
+      '-maxrate',
+      rateCaps.maxrate,
+      '-bufsize',
+      rateCaps.bufsize,
+      '-pix_fmt',
+      'yuv420p',
+    ];
+  }
+  if (encoderName === 'h264_qsv') {
+    return [
+      '-c:v',
+      'h264_qsv',
+      '-preset',
+      'medium',
+      '-global_quality',
+      rateCaps.cq,
+      '-maxrate',
+      rateCaps.maxrate,
+      '-bufsize',
+      rateCaps.bufsize,
+      '-pix_fmt',
+      'yuv420p',
+    ];
+  }
+  if (encoderName === 'h264_amf') {
+    return [
+      '-c:v',
+      'h264_amf',
+      '-quality',
+      'balanced',
+      '-rc',
+      'vbr_peak',
+      '-qp_i',
+      rateCaps.cq,
+      '-qp_p',
+      rateCaps.cq,
+      '-maxrate',
+      rateCaps.maxrate,
+      '-bufsize',
+      rateCaps.bufsize,
+      '-pix_fmt',
+      'yuv420p',
+    ];
+  }
+  return [
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    '20',
+    '-maxrate',
+    rateCaps.maxrate,
+    '-bufsize',
+    rateCaps.bufsize,
+    '-pix_fmt',
+    'yuv420p',
+  ];
+}
+
+export async function renderEditedVideo(ffmpegBin, plan, outPath, upscale = null, options = {}) {
   const { segments, date, teams } = plan;
   const fadeSec = plan.transitionSec ?? 1.0;
   const endBlurSec = plan.endBlurSec ?? 1.5;
@@ -908,12 +990,15 @@ async function renderEditedVideo(ffmpegBin, plan, outPath, upscale = null) {
     throw new Error('No active periods found to render.');
   }
 
+  const inputArgs = [];
   const filterParts = [];
 
   segments.forEach((seg, idx) => {
+    const segDur = Math.max(0.05, Number((seg.end - seg.start).toFixed(3)));
+    inputArgs.push('-ss', String(seg.start), '-t', String(segDur), '-i', plan.input);
     filterParts.push(
-      `[0:v]trim=start=${seg.start}:end=${seg.end},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[v${idx}]`,
-      `[0:a]atrim=start=${seg.start}:end=${seg.end},asetpts=PTS-STARTPTS[a${idx}]`
+      `[${idx}:v]settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[v${idx}]`,
+      `[${idx}:a]asetpts=PTS-STARTPTS[a${idx}]`
     );
   });
 
@@ -969,9 +1054,12 @@ async function renderEditedVideo(ffmpegBin, plan, outPath, upscale = null) {
   if (endBlurSec > 0 && totalDuration > endBlurSec) {
     const blurStart = Number((totalDuration - endBlurSec).toFixed(3));
     filterParts.push(
-      `${currentVideoLabel}split[vsharp][vblursrc]`,
-      `[vblursrc]gblur=sigma=22,format=yuva420p,fade=t=in:st=${blurStart}:d=${endBlurSec}:alpha=1[vblur]`,
-      `[vsharp][vblur]overlay=0:0:eof_action=pass[vout]`,
+      `${currentVideoLabel}split=2[vpre_src][vtail_src]`,
+      `[vpre_src]trim=end=${blurStart},setpts=PTS-STARTPTS[vpre]`,
+      `[vtail_src]trim=start=${blurStart},setpts=PTS-STARTPTS,split=2[vtail_sharp][vtail_blursrc]`,
+      `[vtail_blursrc]gblur=sigma=22,format=yuva420p,fade=t=in:st=0:d=${endBlurSec}:alpha=1[vtail_blur]`,
+      `[vtail_sharp][vtail_blur]overlay=0:0:eof_action=pass,format=yuv420p[vtail_out]`,
+      `[vpre][vtail_out]concat=n=2:v=1:a=0,format=yuv420p[vout]`,
       `${joinedAudioLabel}afade=t=out:st=${blurStart}:d=${endBlurSec}[aout]`
     );
     currentVideoLabel = '[vout]';
@@ -987,37 +1075,40 @@ async function renderEditedVideo(ffmpegBin, plan, outPath, upscale = null) {
     currentVideoLabel = '[vscaled]';
   }
 
+  const useHwaccel = options.hwaccel !== false;
+  const hwEncoder = useHwaccel ? detectHardwareVideoEncoder(ffmpegBin) : null;
+  const activeEncoder = hwEncoder || 'libx264';
+
   console.log(
-    `\nRendering edited video (${fadeSec > 0 ? `${fadeSec}s cross-dissolve` : 'hard cuts'}, ${endBlurSec}s end blur${scaleDims ? `, upscale ${upscale} (${scaleDims})` : ''}) -> ${outPath}`
+    `\nRendering edited video (${fadeSec > 0 ? `${fadeSec}s cross-dissolve` : 'hard cuts'}, ${endBlurSec}s end blur${scaleDims ? `, upscale ${upscale} (${scaleDims})` : ''}, encoder=${activeEncoder}) -> ${outPath}`
   );
-  await runCommand(
-    ffmpegBin,
-    [
-      '-y',
-      '-i',
-      plan.input,
-      '-filter_complex',
-      filterParts.join(';'),
-      '-map',
-      currentVideoLabel,
-      '-map',
-      finalAudioLabel,
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '17',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '192k',
-      '-movflags',
-      '+faststart',
-      outPath,
-    ],
-    { inheritStdio: true }
-  );
+
+  const buildRenderArgs = (encName) => [
+    '-y',
+    ...inputArgs,
+    '-filter_complex',
+    filterParts.join(';'),
+    '-map',
+    currentVideoLabel,
+    '-map',
+    finalAudioLabel,
+    ...getVideoEncoderArgs(encName, upscale),
+    '-c:a',
+    'aac',
+    '-b:a',
+    '192k',
+    '-movflags',
+    '+faststart',
+    outPath,
+  ];
+
+  try {
+    await runCommand(ffmpegBin, buildRenderArgs(hwEncoder), { inheritStdio: true });
+  } catch (err) {
+    if (!hwEncoder) throw err;
+    console.warn(`\nHardware encoder ${hwEncoder} failed (${err.message}); retrying with libx264...`);
+    await runCommand(ffmpegBin, buildRenderArgs(null), { inheritStdio: true });
+  }
 }
 
 function parseTimestampInput(str) {
@@ -1227,7 +1318,7 @@ async function main() {
       console.log('--------------------------');
     }
 
-    await renderEditedVideo(ffmpegBin, plan, outPath, args.upscale);
+    await renderEditedVideo(ffmpegBin, plan, outPath, args.upscale, { hwaccel: args.hwaccel });
     console.log(`\nDone! Edited video saved to: ${outPath}`);
   } finally {
     if (!args.keepTemp && fs.existsSync(tempDir)) {
@@ -1236,7 +1327,10 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+if (isCliEntry) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

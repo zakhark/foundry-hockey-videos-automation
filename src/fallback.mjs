@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { runCommand } from './ffmpeg.mjs';
+import { spawn, spawnSync } from 'node:child_process';
+import { runCommand, runWithConcurrency } from './ffmpeg.mjs';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const FONT_PATH = 'C\\:/Windows/Fonts/segoeui.ttf';
@@ -156,6 +156,7 @@ async function callVisionModel(prompt, imagePaths, label = 'vision', opts = {}) 
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
+              signal: AbortSignal.timeout(120_000),
               body: JSON.stringify({
                 contents: [{ parts }],
                 generationConfig: { temperature: 0 },
@@ -194,6 +195,7 @@ async function callVisionModel(prompt, imagePaths, label = 'vision', opts = {}) 
               Authorization: `Bearer ${p.apiKey}`,
               'Content-Type': 'application/json',
             },
+            signal: AbortSignal.timeout(120_000),
             body: JSON.stringify({
               model,
               messages: [{ role: 'user', content }],
@@ -347,6 +349,139 @@ async function refinePeriodStartsWithVision(ffmpegBin, inputPath, segments, temp
   }
 }
 
+function escapeGridDrawtext(text) {
+  return String(text || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/:/g, '\\:');
+}
+
+export async function buildStackedGridSheet(ffmpegBin, inputPath, tiles, cols, outPath, options = {}) {
+  if (!Array.isArray(tiles) || tiles.length === 0) return null;
+  const width = options.width ?? 320;
+  const height = options.height ?? 180;
+  const fontSize = options.fontSize ?? 16;
+  const safeCols = Math.max(1, Number(cols) || 1);
+
+  const inputArgs = [];
+  const filterParts = [];
+  const stackInputs = [];
+  const layoutParts = [];
+
+  tiles.forEach((tile, i) => {
+    inputArgs.push('-ss', String(Math.max(0, tile.t)), '-t', '0.5', '-i', inputPath);
+    const escapedLabel = escapeGridDrawtext(tile.label);
+    const vf = `trim=end_frame=1,setpts=PTS-STARTPTS,scale=${width}:${height},drawtext=fontfile='${FONT_PATH}':text='${escapedLabel}':fontsize=${fontSize}:fontcolor=yellow:box=1:boxcolor=black@0.75:x=4:y=4`;
+    filterParts.push(`[${i}:v]${vf}[t${i}]`);
+    stackInputs.push(`[t${i}]`);
+    const col = i % safeCols;
+    const row = Math.floor(i / safeCols);
+    const xExpr = col === 0 ? '0' : Array.from({ length: col }, () => 'w0').join('+');
+    const yExpr = row === 0 ? '0' : Array.from({ length: row }, () => 'h0').join('+');
+    layoutParts.push(`${xExpr}_${yExpr}`);
+  });
+
+  if (tiles.length === 1) {
+    await runCommand(ffmpegBin, [
+      '-y',
+      ...inputArgs,
+      '-filter_complex',
+      `${filterParts[0]}`,
+      '-map',
+      '[t0]',
+      '-frames:v',
+      '1',
+      '-q:v',
+      '4',
+      outPath,
+    ]);
+  } else {
+    filterParts.push(`${stackInputs.join('')}xstack=inputs=${tiles.length}:layout=${layoutParts.join('|')}[grid]`);
+    await runCommand(ffmpegBin, [
+      '-y',
+      ...inputArgs,
+      '-filter_complex',
+      filterParts.join(';'),
+      '-map',
+      '[grid]',
+      '-frames:v',
+      '1',
+      '-q:v',
+      '4',
+      outPath,
+    ]);
+  }
+
+  return fs.existsSync(outPath) ? outPath : null;
+}
+
+export async function decodeGameAudioBands(ffmpegBin, inputPath) {
+  const sampleRate = 16000;
+  const bytesPerFrame = 4; // 2 interleaved s16le channels: broadband + whistle
+  const framesPerSec = sampleRate;
+  const filterComplex =
+    '[0:a]aresample=16000:ochl=mono:rematrix_maxval=1.0,asplit=2[ab][aw];' +
+    '[ab]aresample=8000,aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono[ab8];' +
+    '[aw]highpass=f=2200,lowpass=f=4800,aformat=sample_fmts=s16:channel_layouts=mono[awf];' +
+    '[ab8][awf]amerge=inputs=2[aout]';
+
+  return new Promise((resolve) => {
+    const proc = spawn(
+      ffmpegBin,
+      ['-v', 'error', '-i', inputPath, '-vn', '-filter_complex', filterComplex, '-map', '[aout]', '-f', 's16le', 'pipe:1'],
+      { stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    proc.stderr?.resume();
+
+    const broadband = [];
+    const whistle = [];
+    let frameCount = 0;
+    let sumSq0 = 0;
+    let sumSq1 = 0;
+    let leftover = Buffer.alloc(0);
+
+    proc.stdout.on('data', (chunk) => {
+      const buf = leftover.length > 0 ? Buffer.concat([leftover, chunk]) : chunk;
+      const alignedLen = Math.floor(buf.length / bytesPerFrame) * bytesPerFrame;
+      for (let off = 0; off < alignedLen; off += bytesPerFrame) {
+        const s0 = buf.readInt16LE(off) / 32768;
+        const s1 = buf.readInt16LE(off + 2) / 32768;
+        sumSq0 += s0 * s0;
+        sumSq1 += s1 * s1;
+        frameCount++;
+        if (frameCount === framesPerSec) {
+          broadband.push(Math.sqrt(sumSq0 / framesPerSec));
+          whistle.push(Math.sqrt(sumSq1 / framesPerSec));
+          frameCount = 0;
+          sumSq0 = 0;
+          sumSq1 = 0;
+        }
+      }
+      leftover = alignedLen < buf.length ? Buffer.from(buf.subarray(alignedLen)) : Buffer.alloc(0);
+    });
+
+    proc.on('error', () => resolve(null));
+    proc.on('close', (code) => {
+      if (broadband.length === 0 || (code !== 0 && broadband.length < 10)) {
+        resolve(null);
+        return;
+      }
+      resolve({
+        broadband: Float32Array.from(broadband),
+        whistle: Float32Array.from(whistle),
+      });
+    });
+  });
+}
+
+export function sliceAudioRms(bandArray, winStart, dur) {
+  if (!bandArray || bandArray.length === 0) return [];
+  const startIdx = Math.max(0, Math.floor(winStart));
+  const endIdx = Math.min(bandArray.length, Math.floor(winStart + dur));
+  if (endIdx <= startIdx) return [];
+  return Array.from(bandArray.subarray(startIdx, endIdx));
+}
+
 function extractAudioRms(ffmpegBin, inputPath, winStart, dur, audioFilter = null) {
   const sampleRate = audioFilter ? 16000 : 8000;
   const args = ['-ss', String(winStart), '-t', String(dur), '-i', inputPath, '-vn'];
@@ -374,11 +509,13 @@ function extractAudioRms(ffmpegBin, inputPath, winStart, dur, audioFilter = null
  * Searches [approxEnd - 105s, approxEnd + 90s] for a 2-second sustained arena horn
  * with active play before it and quiet intermission/stoppage after it.
  */
-function refinePeriodEndWithHorn(ffmpegBin, inputPath, approxEnd, duration, isFinalPeriod) {
+function refinePeriodEndWithHorn(ffmpegBin, inputPath, approxEnd, duration, isFinalPeriod, audioBands = undefined) {
   const winStart = Math.max(0, approxEnd - 105);
   const winEnd = Math.min(duration, approxEnd + (isFinalPeriod ? 150 : 120));
   const dur = Math.max(10, winEnd - winStart);
-  const rms = extractAudioRms(ffmpegBin, inputPath, winStart, dur);
+  const rms = audioBands?.broadband
+    ? sliceAudioRms(audioBands.broadband, winStart, dur)
+    : extractAudioRms(ffmpegBin, inputPath, winStart, dur);
   const afterWindow = isFinalPeriod ? 18 : 42;
   if (rms.length < 20 + afterWindow) return approxEnd;
 
@@ -411,14 +548,16 @@ function refinePeriodEndWithHorn(ffmpegBin, inputPath, approxEnd, duration, isFi
 /**
  * Returns up to `topK` separated (>= 15s apart) whistle/cheer + quiet-stoppage candidates near estimatedRawTime.
  */
-function findGoalCandidatesAudio(ffmpegBin, inputPath, estimatedRawTime, minStart, segEnd, topK = 3, searchHalfWin = 120) {
+function findGoalCandidatesAudio(ffmpegBin, inputPath, estimatedRawTime, minStart, segEnd, topK = 3, searchHalfWin = 120, audioBands = undefined) {
   const winStart = Math.max(minStart, estimatedRawTime - searchHalfWin);
   const winEnd = Math.min(segEnd, estimatedRawTime + searchHalfWin);
   if (winEnd <= winStart + 15) {
     return [{ rawTime: Math.round(Math.max(minStart, estimatedRawTime)), method: 'clock-estimate' }];
   }
 
-  const rms = extractAudioRms(ffmpegBin, inputPath, winStart, winEnd - winStart);
+  const rms = audioBands?.broadband
+    ? sliceAudioRms(audioBands.broadband, winStart, winEnd - winStart)
+    : extractAudioRms(ffmpegBin, inputPath, winStart, winEnd - winStart);
   if (rms.length < 15) {
     return [{ rawTime: Math.round(estimatedRawTime), method: 'clock-estimate' }];
   }
@@ -453,55 +592,31 @@ async function pickGoalsWithVision(ffmpegBin, inputPath, goalItems, tempDir) {
   const goalDir = path.join(tempDir, 'goal-cands');
   fs.mkdirSync(goalDir, { recursive: true });
 
-  const sheetPaths = [];
-  const multiCandIndices = [];
+  const workItems = goalItems
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => item.candidates.length >= 2);
 
-  for (let idx = 0; idx < goalItems.length; idx++) {
-    const cands = goalItems[idx].candidates;
-    if (cands.length < 2) continue;
-
-    const tilePaths = [];
+  const built = await runWithConcurrency(workItems, 3, async ({ item, idx }) => {
+    const cands = item.candidates;
     const labels = ['A', 'B', 'C'];
+    const tiles = [];
     for (let c = 0; c < Math.min(3, cands.length); c++) {
       const tBase = cands[c].rawTime;
       for (const offset of [1, 5, 12]) {
-        const t = Math.max(0, tBase + offset);
-        const outTile = path.join(goalDir, `g${idx}_c${c}_${offset}.jpg`);
-        await runCommand(ffmpegBin, [
-          '-y',
-          '-ss',
-          String(t),
-          '-i',
-          inputPath,
-          '-frames:v',
-          '1',
-          '-vf',
-          `scale=320:180,drawtext=fontfile='${FONT_PATH}':text='G${idx + 1} ${labels[c]} (${offset >= 0 ? `+${offset}` : offset}s)':fontsize=16:fontcolor=yellow:box=1:boxcolor=black@0.75:x=4:y=4`,
-          '-q:v',
-          '4',
-          outTile,
-        ]);
-        if (fs.existsSync(outTile)) tilePaths.push(outTile);
+        tiles.push({
+          t: Math.max(0, tBase + offset),
+          label: `G${idx + 1} ${labels[c]} (${offset >= 0 ? `+${offset}` : offset}s)`,
+        });
       }
     }
+    const sheetPath = path.join(goalDir, `goal_${idx + 1}.jpg`);
+    const created = await buildStackedGridSheet(ffmpegBin, inputPath, tiles, 3, sheetPath, { width: 320, height: 180, fontSize: 16 });
+    return created ? { idx, sheetPath: created } : null;
+  });
 
-    if (tilePaths.length === cands.length * 3) {
-      const sheetPath = path.join(goalDir, `goal_${idx + 1}.jpg`);
-      await runCommand(ffmpegBin, [
-        '-y',
-        ...tilePaths.flatMap((p) => ['-i', p]),
-        '-filter_complex',
-        `xstack=inputs=${tilePaths.length}:layout=0_0|w0_0|w0+w0_0|0_h0|w0_h0|w0+w0_h0${cands.length === 3 ? '|0_h0+h0|w0_h0+h0|w0+w0_h0+h0' : ''}`,
-        '-q:v',
-        '4',
-        sheetPath,
-      ]);
-      if (fs.existsSync(sheetPath)) {
-        sheetPaths.push(sheetPath);
-        multiCandIndices.push(idx);
-      }
-    }
-  }
+  const valid = built.filter(Boolean);
+  const sheetPaths = valid.map((v) => v.sheetPath);
+  const multiCandIndices = valid.map((v) => v.idx);
 
   if (sheetPaths.length === 0) return;
 
@@ -537,7 +652,7 @@ async function pickGoalsWithVision(ffmpegBin, inputPath, goalItems, tempDir) {
  * Looks backward [faceoffTime - 58s, faceoffTime - 6s] for the whistle/horn/cheer spike
  * right before teams skate to center ice, combining broadband + whistle-band (2.2-4.8kHz) RMS.
  */
-function findGoalBeforeFaceoffAudio(ffmpegBin, inputPath, faceoffTime, minStart, maxEnd) {
+function findGoalBeforeFaceoffAudio(ffmpegBin, inputPath, faceoffTime, minStart, maxEnd, audioBands = undefined) {
   const winStart = Math.max(minStart, faceoffTime - 58);
   const winEnd = Math.min(maxEnd, faceoffTime - 6);
   if (winEnd <= winStart + 6) {
@@ -545,8 +660,12 @@ function findGoalBeforeFaceoffAudio(ffmpegBin, inputPath, faceoffTime, minStart,
   }
 
   const dur = winEnd - winStart;
-  const rms = extractAudioRms(ffmpegBin, inputPath, winStart, dur);
-  const whistleRms = extractAudioRms(ffmpegBin, inputPath, winStart, dur, 'highpass=f=2200,lowpass=f=4800');
+  const rms = audioBands?.broadband
+    ? sliceAudioRms(audioBands.broadband, winStart, dur)
+    : extractAudioRms(ffmpegBin, inputPath, winStart, dur);
+  const whistleRms = audioBands?.whistle
+    ? sliceAudioRms(audioBands.whistle, winStart, dur)
+    : extractAudioRms(ffmpegBin, inputPath, winStart, dur, 'highpass=f=2200,lowpass=f=4800');
   if (rms.length < 6) {
     return Math.round(Math.max(minStart, faceoffTime - 15));
   }
@@ -584,55 +703,29 @@ function findGoalBeforeFaceoffAudio(ffmpegBin, inputPath, faceoffTime, minStart,
 /**
  * Second-stage zoom verification when Gemini finds extra candidate faceoffs in a period.
  */
-async function verifyFaceoffCandidatesWithVision(ffmpegBin, inputPath, pNum, candidates, periodGoals, seg, periodLenSec, tempDir, formatFn) {
+async function verifyFaceoffCandidatesWithVision(ffmpegBin, inputPath, pNum, candidates, periodGoals, seg, periodLenSec, tempDir, formatFn, audioBands = undefined) {
   const expectedCount = periodGoals.length;
   const verDir = path.join(tempDir, 'faceoff-verify', `p${pNum}`);
   fs.mkdirSync(verDir, { recursive: true });
 
-  const stripPaths = [];
-  for (let c = 0; c < candidates.length; c++) {
-    const tBase = candidates[c];
-    const estGoalTime = findGoalBeforeFaceoffAudio(ffmpegBin, inputPath, tBase, seg.start, tBase);
+  const built = await runWithConcurrency(candidates, 3, async (tBase, c) => {
+    const estGoalTime = findGoalBeforeFaceoffAudio(ffmpegBin, inputPath, tBase, seg.start, tBase, audioBands);
     const sampleFrames = [
       { t: Math.max(0, estGoalTime + 1), tag: 'Whistle+1s' },
       { t: Math.max(0, estGoalTime + 5), tag: 'Whistle+5s' },
       { t: Math.max(0, tBase), tag: 'Faceoff' },
       { t: Math.max(0, tBase + 4), tag: 'Faceoff+4s' },
     ];
-    const tilePaths = [];
-    for (let fIdx = 0; fIdx < sampleFrames.length; fIdx++) {
-      const { t, tag } = sampleFrames[fIdx];
-      const outTile = path.join(verDir, `c${c}_${fIdx}.jpg`);
-      await runCommand(ffmpegBin, [
-        '-y',
-        '-ss',
-        String(t),
-        '-i',
-        inputPath,
-        '-frames:v',
-        '1',
-        '-vf',
-        `scale=480:270,drawtext=fontfile='${FONT_PATH}':text='Cand ${c + 1} ${tag} (${formatFn(t).replace(/:/g, '\\:')})':fontsize=18:fontcolor=yellow:box=1:boxcolor=black@0.75:x=6:y=6`,
-        '-q:v',
-        '4',
-        outTile,
-      ]);
-      if (fs.existsSync(outTile)) tilePaths.push(outTile);
-    }
-    if (tilePaths.length === 4) {
-      const stripPath = path.join(verDir, `strip_${c + 1}.jpg`);
-      await runCommand(ffmpegBin, [
-        '-y',
-        ...tilePaths.flatMap((p) => ['-i', p]),
-        '-filter_complex',
-        'xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0',
-        '-q:v',
-        '4',
-        stripPath,
-      ]);
-      if (fs.existsSync(stripPath)) stripPaths.push({ time: tBase, path: stripPath });
-    }
-  }
+    const tiles = sampleFrames.map(({ t, tag }) => ({
+      t,
+      label: `Cand ${c + 1} ${tag} (${formatFn(t)})`,
+    }));
+    const stripPath = path.join(verDir, `strip_${c + 1}.jpg`);
+    const created = await buildStackedGridSheet(ffmpegBin, inputPath, tiles, 2, stripPath, { width: 480, height: 270, fontSize: 18 });
+    return created ? { time: tBase, path: created } : null;
+  });
+
+  const stripPaths = built.filter(Boolean);
 
   if (stripPaths.length < expectedCount) return candidates.slice(0, expectedCount);
 
@@ -707,7 +800,7 @@ function alignFaceoffsToGoals(faceoffTimes, periodGoals, seg, periodLenSec) {
  * Finds post-goal center-ice faceoffs per period on 5-second high-res contact sheets.
  * Returns a Map from summary index -> faceoff raw timestamp.
  */
-async function detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments, summary, tempDir, formatFn) {
+async function detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments, summary, tempDir, formatFn, audioBands = undefined) {
   const faceoffByGoalIdx = new Map();
   if (!hasVisionKey()) return faceoffByGoalIdx;
 
@@ -764,10 +857,17 @@ async function detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments,
 
     const rawTimes = [];
     const chunkSize = 5;
+    const chunks = [];
     for (let cStart = 0; cStart < sheets.length; cStart += chunkSize) {
-      const chunk = sheets.slice(cStart, cStart + chunkSize);
-      const chunkNum = Math.floor(cStart / chunkSize) + 1;
-      const totalChunks = Math.ceil(sheets.length / chunkSize);
+      chunks.push({
+        chunk: sheets.slice(cStart, cStart + chunkSize),
+        chunkNum: Math.floor(cStart / chunkSize) + 1,
+        totalChunks: Math.ceil(sheets.length / chunkSize),
+      });
+    }
+
+    const chunkTimes = await runWithConcurrency(chunks, 3, async ({ chunk, chunkNum, totalChunks }) => {
+      const found = [];
       const prompt =
         `These contact sheets (part ${chunkNum}/${totalChunks} of Period ${pNum}) show frames every 5 seconds.\n` +
         `After EVERY goal (and ONLY after a goal), both teams skate to the CENTER ICE red line/circle and line up for a faceoff (wide mid-rink camera view with NO goal net or goalie crease visible; do NOT pick end-zone faceoffs where a goal net is visible or blue-line faceoffs, and ignore the opening faceoff).\n` +
@@ -777,16 +877,20 @@ async function detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments,
       try {
         const raw = await callVisionModel(prompt, chunk, `P${pNum} center-ice faceoffs (${chunkNum}/${totalChunks})`);
         const match = raw?.match(/\{[\s\S]*\}/);
-        if (!match) continue;
+        if (!match) return found;
         const parsed = JSON.parse(match[0]);
-        if (!Array.isArray(parsed.faceoffs)) continue;
+        if (!Array.isArray(parsed.faceoffs)) return found;
         for (const s of parsed.faceoffs) {
           const t = parseMmSs(s);
-          if (t !== null && t >= winStart && t <= seg.end) rawTimes.push(t);
+          if (t !== null && t >= winStart && t <= seg.end) found.push(t);
         }
       } catch (err) {
         console.warn(`P${pNum} center-ice faceoff chunk ${chunkNum} failed (${err.message}).`);
       }
+      return found;
+    });
+    for (const times of chunkTimes) {
+      rawTimes.push(...times);
     }
 
     rawTimes.sort((a, b) => a - b);
@@ -808,7 +912,8 @@ async function detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments,
         seg,
         periodLenSec,
         tempDir,
-        formatFn
+        formatFn,
+        audioBands
       );
     }
 
@@ -829,6 +934,7 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
   tokenTotals.output = 0;
   tokenTotals.total = 0;
   let segments = null;
+  const audioBands = await decodeGameAudioBands(ffmpegBin, inputPath);
 
   if (hasVisionKey()) {
     try {
@@ -860,7 +966,7 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
         }
         let refined = parsed.periods.map((seg, idx) => {
           const isFinal = idx === parsed.periods.length - 1;
-          const refinedEnd = refinePeriodEndWithHorn(ffmpegBin, inputPath, seg.end, duration, isFinal);
+          const refinedEnd = refinePeriodEndWithHorn(ffmpegBin, inputPath, seg.end, duration, isFinal, audioBands);
           const chosenEnd = isFinal && parsed.hasHandshakeEnd ? Math.max(seg.end, refinedEnd) : refinedEnd;
           return { start: seg.start, end: Math.max(seg.start + 60, chosenEnd) };
         });
@@ -892,7 +998,7 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
   const goals = [];
   const summary = Array.isArray(args.scoringSummary) ? args.scoringSummary : [];
   if (summary.length > 0) {
-    const faceoffMap = await detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments, summary, tempDir, formatFn);
+    const faceoffMap = await detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments, summary, tempDir, formatFn, audioBands);
     const maxClock = summary.reduce((m, g) => Math.max(m, parseGoalClockSec(g.clockTime) || 0), 0);
     const periodLenSec = maxClock > 900 ? 1200 : 900;
 
@@ -905,7 +1011,7 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
       const pIdx = Math.max(0, (Number(item.period) || 1) - 1);
       const seg = segments[Math.min(pIdx, segments.length - 1)];
       const minStart = lastAnchorByPeriod[pIdx] !== undefined ? Math.min(seg.end - 5, lastAnchorByPeriod[pIdx] + 8) : seg.start;
-      const rawTime = findGoalBeforeFaceoffAudio(ffmpegBin, inputPath, faceoffMap.get(idx), minStart, seg.end);
+      const rawTime = findGoalBeforeFaceoffAudio(ffmpegBin, inputPath, faceoffMap.get(idx), minStart, seg.end, audioBands);
       anchorRawByIdx.set(idx, rawTime);
       lastAnchorByPeriod[pIdx] = rawTime;
     }
@@ -980,7 +1086,7 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
         const clampedEst = Math.min(maxEnd - 4, Math.max(estRaw, minStart + 4));
         const anchorGap = anchorDistByIdx.get(idx) ?? 0;
         const searchHalfWin = Math.min(240, 120 + Math.round(anchorGap * 0.25));
-        const candidates = findGoalCandidatesAudio(ffmpegBin, inputPath, clampedEst, minStart, maxEnd, 3, searchHalfWin);
+        const candidates = findGoalCandidatesAudio(ffmpegBin, inputPath, clampedEst, minStart, maxEnd, 3, searchHalfWin, audioBands);
         lastRawByPeriod[pIdx] = candidates[0].rawTime;
         const entry = {
           item,

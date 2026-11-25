@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { probeVideo, resolveBinary, runCommand } from './ffmpeg.mjs';
+import { probeVideo, resolveBinary, runCommand, runWithConcurrency } from './ffmpeg.mjs';
 import { openBrowser } from './review-ui.mjs';
 import { computeShotMetrics, inferShotZone, startAnalyticsUiServer } from './analytics-ui.mjs';
 import { LEAGUE_TEAMS, normalizeLeagueTeamName } from './teams.mjs';
@@ -55,6 +55,7 @@ const USAGE_TEXT =
   '  --reasoning <low|medium|high>   OpenRouter reasoning effort\n' +
   '  --timeout <sec>                 Per-request timeout in seconds (min 10)\n' +
   '  --goal <n> / --limit <n>        Analyze only goal #n (1-based) or first n goals\n' +
+  '  --concurrency <n>               Max concurrent goals in CLI analysis (default: 3)\n' +
   '  --plan <file> / --meta <file>   Override .plan.json / .meta.json input paths\n' +
   '  --annotations <file.json>       Path to .annotations.json (default: <out>.annotations.json)\n' +
   '  --out <prefix|dir|file.json>    Custom output path prefix or directory/file for v1 export\n' +
@@ -105,6 +106,7 @@ function parseArgs(argv) {
     youtubeUrl: null,
     open: false,
     keepTemp: false,
+    concurrency: 3,
   };
 
   const VALUE_FLAGS = new Set([
@@ -120,6 +122,7 @@ function parseArgs(argv) {
     '--mode',
     '--goal',
     '--limit',
+    '--concurrency',
     '--out',
     '--reasoning',
     '--timeout',
@@ -168,6 +171,7 @@ function parseArgs(argv) {
       args.mode = m;
     } else if (a === '--goal') args.goalNum = Math.max(1, Number(argv[++i]) || 1);
     else if (a === '--limit') args.limit = Math.max(1, Number(argv[++i]) || 1);
+    else if (a === '--concurrency') args.concurrency = Math.max(1, Math.min(8, Number(argv[++i]) || 3));
     else if (a === '--out') args.outPrefix = argv[++i];
     else if (a === '--reasoning') {
       const r = argv[++i].toLowerCase();
@@ -872,7 +876,7 @@ export async function extractThumbnailDataUrl(ffmpegBin, videoPath, targetTime, 
     : '';
 }
 
-async function extractGoalMedia(ffmpegBin, videoPath, rawTime, duration, goalDir, annotation = null, options = {}) {
+export async function extractGoalMedia(ffmpegBin, videoPath, rawTime, duration, goalDir, annotation = null, options = {}) {
   fs.mkdirSync(goalDir, { recursive: true });
   const clipPath = path.join(goalDir, 'clip.mp4');
   const framesDir = path.join(goalDir, 'frames');
@@ -975,15 +979,27 @@ async function extractGoalMedia(ffmpegBin, videoPath, rawTime, duration, goalDir
       });
     }
 
-    const outPaths = [];
-    for (let i = 0; i < planSpecs.length; i++) {
-      const spec = planSpecs[i];
-      const vf = buildFrameVideoFilter(spec, annotation);
-      const outPath = path.join(framesDir, `f_${String(i).padStart(2, '0')}.jpg`);
+    const indexedSpecs = planSpecs.map((spec, i) => ({
+      spec,
+      outPath: path.join(framesDir, `f_${String(i).padStart(2, '0')}.jpg`),
+    }));
+
+    const clusters = [];
+    for (const item of indexedSpecs) {
+      const cur = clusters[clusters.length - 1];
+      if (!cur || item.spec.t - cur[0].spec.t > 18 || cur.length >= 16) {
+        clusters.push([item]);
+      } else {
+        cur.push(item);
+      }
+    }
+
+    const extractSingleFrame = async (item) => {
+      const vf = buildFrameVideoFilter(item.spec, annotation);
       await runCommand(ffmpegBin, [
         '-y',
         '-ss',
-        String(spec.t),
+        String(item.spec.t),
         '-i',
         videoPath,
         '-frames:v',
@@ -992,11 +1008,54 @@ async function extractGoalMedia(ffmpegBin, videoPath, rawTime, duration, goalDir
         vf,
         '-q:v',
         '3',
-        outPath,
+        item.outPath,
       ]);
-      if (fs.existsSync(outPath)) outPaths.push(outPath);
+    };
+
+    for (const cluster of clusters) {
+      if (cluster.length === 1) {
+        await extractSingleFrame(cluster[0]);
+        continue;
+      }
+      const winStart = Math.max(0, Number((cluster[0].spec.t - 0.5).toFixed(3)));
+      const winEnd = Math.min(duration, Number((cluster[cluster.length - 1].spec.t + 1.5).toFixed(3)));
+      const winDur = Math.max(1.5, Number((winEnd - winStart).toFixed(3)));
+      const splitLabels = cluster.map((_, j) => `[s_${j}]`);
+      const filterParts = [`[0:v]split=${cluster.length}${splitLabels.join('')}`];
+      const mapArgs = [];
+
+      cluster.forEach((item, j) => {
+        const relT = Math.max(0, Number((item.spec.t - winStart).toFixed(3)));
+        const vf = buildFrameVideoFilter(item.spec, annotation);
+        filterParts.push(`[s_${j}]trim=start=${relT},setpts=PTS-STARTPTS,${vf}[f_${j}]`);
+        mapArgs.push('-map', `[f_${j}]`, '-frames:v', '1', '-q:v', '3', item.outPath);
+      });
+
+      try {
+        await runCommand(ffmpegBin, [
+          '-y',
+          '-ss',
+          String(winStart),
+          '-t',
+          String(winDur),
+          '-i',
+          videoPath,
+          '-filter_complex',
+          filterParts.join(';'),
+          ...mapArgs,
+        ]);
+      } catch {
+        // Fallback below extracts any missing frames individually.
+      }
+
+      for (const item of cluster) {
+        if (!fs.existsSync(item.outPath) || fs.statSync(item.outPath).size === 0) {
+          await extractSingleFrame(item);
+        }
+      }
     }
-    framePaths = outPaths;
+
+    framePaths = indexedSpecs.filter((item) => fs.existsSync(item.outPath)).map((item) => item.outPath);
     return framePaths;
   };
 
@@ -3282,12 +3341,11 @@ export async function createAnalyticsSession({
       const normAnnotations = normalizeAnnotationsForTimeline(annotations || {}, videoTimeline, plan);
       await saveAnnotationsToDisk(normAnnotations);
       const thumbTempDir = path.join(path.dirname(absVideo), `.tmp-analytics-thumbs-${Date.now()}`);
-      const enrichedGoals = [];
+      let enrichedGoals = [];
       try {
-        for (const g of goals || []) {
+        enrichedGoals = await runWithConcurrency(goals || [], 4, async (g) => {
           if (!g || !g.shotLocation || !Number.isFinite(Number(g.shotLocation.x)) || !Number.isFinite(Number(g.shotLocation.y))) {
-            enrichedGoals.push(g);
-            continue;
+            return g;
           }
           const ann = normAnnotations?.[String(g.goalNum)] || {};
           const defaultSeek = getGoalVideoSeekTime(g, plan, isEditedVideo);
@@ -3304,15 +3362,14 @@ export async function createAnalyticsSession({
               thumbTempDir,
               `g${g.goalNum}_thumb.jpg`
             );
-            enrichedGoals.push({
+            return {
               ...g,
               thumbnailDataUrl: dataUrl || g.thumbnailDataUrl || '',
               thumbTime: desiredTime,
-            });
-          } else {
-            enrichedGoals.push(g);
+            };
           }
-        }
+          return g;
+        });
       } finally {
         if (!keepTemp && fs.existsSync(thumbTempDir)) {
           fs.rmSync(thumbTempDir, { recursive: true, force: true });
@@ -3501,14 +3558,16 @@ async function main() {
   const rawAnnotationsMap = args.annotationsPath ? loadJsonFileSafe(path.resolve(args.annotationsPath), {}) : {};
   const annotationsMap = normalizeAnnotationsForTimeline(rawAnnotationsMap, videoTimeline, plan);
   const tempDir = path.join(path.dirname(videoPath), `.tmp-analytics-${Date.now()}`);
-  const analyzedGoals = [];
+  let analyzedGoals = [];
 
   try {
-    console.log(`\nAnalyzing ${goalsToAnalyze.length} goal(s) from ${path.basename(videoPath)} (preferred mode: ${args.mode})...`);
+    console.log(
+      `\nAnalyzing ${goalsToAnalyze.length} goal(s) from ${path.basename(videoPath)} (preferred mode: ${args.mode}, concurrency: ${args.concurrency || 3})...`
+    );
 
-    for (const { goal, idx } of goalsToAnalyze) {
+    analyzedGoals = await runWithConcurrency(goalsToAnalyze, args.concurrency || 3, async ({ goal, idx }) => {
       const annotation = annotationsMap[String(idx + 1)] || null;
-      const entry = await analyzeSingleGoal({
+      return analyzeSingleGoal({
         goal,
         idx,
         plan,
@@ -3523,8 +3582,7 @@ async function main() {
         annotation,
         isEditedVideo,
       });
-      analyzedGoals.push(entry);
-    }
+    });
   } finally {
     if (!args.keepTemp && fs.existsSync(tempDir)) {
       fs.rmSync(tempDir, { recursive: true, force: true });

@@ -282,13 +282,24 @@ function checkChromiumBinary() {
   }
 }
 
-export function collectSetupStatus(rootDir = ROOT_DIR) {
+let cachedDependencies = null;
+
+export function collectSetupStatus(rootDir = ROOT_DIR, { refreshDependencies = false } = {}) {
   const absRoot = path.resolve(rootDir);
   const envPath = path.join(absRoot, '.env');
   const aiJsonPath = path.join(absRoot, '.auth', 'ai.json');
   const browserProfileDir = path.join(absRoot, '.auth', 'browser-profile');
   const youtubeClientPath = path.join(absRoot, '.auth', 'youtube-client.json');
   const youtubeTokenPath = path.join(absRoot, '.auth', 'youtube-token.json');
+
+  if (!cachedDependencies || refreshDependencies) {
+    cachedDependencies = {
+      ffmpeg: checkFfmpegBinary('ffmpeg'),
+      ffprobe: checkFfmpegBinary('ffprobe'),
+      ytDlp: checkYtDlpBinary(),
+      chromium: checkChromiumBinary(),
+    };
+  }
 
   const envMap = parseEnvFileMap(absRoot);
   const teamName = String(envMap.TEAM_NAME || envMap.ANALYTICS_TEAM || '').trim();
@@ -341,12 +352,7 @@ export function collectSetupStatus(rootDir = ROOT_DIR) {
   return {
     rootDir: absRoot,
     nodeVersion: process.version,
-    dependencies: {
-      ffmpeg: checkFfmpegBinary('ffmpeg'),
-      ffprobe: checkFfmpegBinary('ffprobe'),
-      ytDlp: checkYtDlpBinary(),
-      chromium: checkChromiumBinary(),
-    },
+    dependencies: { ...cachedDependencies },
     envFile: {
       exists: fs.existsSync(envPath),
       path: envPath,

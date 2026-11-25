@@ -208,93 +208,223 @@ function buildValidatorHtml(state) {
   const clientSharedHelpers = [inferShotZone, computeShotMetrics, solveHomography, applyHomography]
     .map((fn) => fn.toString().replace(/^export\s+/, ''))
     .join('\n');
+  const escAttrHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const basePath = String(state.basePath || '').replace(/\/+$/, '');
+  const arrowLeftSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>';
+  const backHtml = state.returnUrl
+    ? `<div style="margin-bottom:8px;"><a class="btn sm" href="${escAttrHtml(state.returnUrl)}">${arrowLeftSvg}<span>Back to Studio</span></a></div>`
+    : '';
+  const closeBtnHtml = state.returnUrl ? '' : '<button type="button" class="warn" id="btnClose">Close server</button>';
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Hockey Goal Validator &amp; Review — ${String(state.game?.teams || state.game?.id || 'Game').replace(/</g, '&lt;')}</title>
+<title>Hockey Goal Validator — ${String(state.game?.teams || state.game?.id || 'Game').replace(/</g, '&lt;')}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
 <style>
-  :root { color-scheme: dark; --bg: #0b1120; --card: #131c31; --panel: #0f172a; --border: #26334d; --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8; --home: #2563eb; --away: #ea580c; --green: #22c55e; --amber: #f59e0b; --red: #ef4444; }
+  :root {
+    color-scheme: dark;
+    --font: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    --mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+    --deep: #0f0f10;
+    --bg: #141415;
+    --card: #19191b;
+    --raised: #232325;
+    --raised-hover: #2c2c2f;
+    --hairline: rgba(237, 237, 237, 0.08);
+    --hairline-strong: rgba(237, 237, 237, 0.16);
+    --card-shadow: none;
+    --btn-inset: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+    --text: #ededed;
+    --text-2: #a1a1a6;
+    --muted: #85858b;
+
+    --accent: #60a5fa;
+    --accent-solid: #2563eb;
+    --accent-soft: rgba(96, 165, 250, 0.12);
+    --accent-border: rgba(96, 165, 250, 0.32);
+    --accent-btn-text: #ffffff;
+
+    --primary-bg: #ededed;
+    --primary-hover: #ffffff;
+    --primary-text: #141415;
+
+    --home: #2563eb;
+    --away: #ea580c;
+    --green: #4cc38a;
+    --amber: #e5a93c;
+    --red: #e5484d;
+
+    --marked-bg: rgba(229, 169, 60, 0.14);
+    --marked-text: #e5a93c;
+    --done-bg: rgba(76, 195, 138, 0.14);
+    --done-text: #4cc38a;
+    --locked-bg: rgba(96, 165, 250, 0.14);
+    --locked-text: #60a5fa;
+    --ok-bg: rgba(76, 195, 138, 0.12);
+    --ok-border: #4cc38a;
+    --ok-text: #4cc38a;
+    --err-bg: rgba(229, 72, 77, 0.12);
+    --err-border: #e5484d;
+    --err-text: #e5484d;
+    --playhead: #ededed;
+    --rink-border: rgba(237, 237, 237, 0.22);
+    --overlay-bg: rgba(15, 15, 16, 0.92);
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --deep: #f4f4f5;
+    --bg: #fafafa;
+    --card: #ffffff;
+    --raised: #f4f4f5;
+    --raised-hover: #e4e4e7;
+    --hairline: rgba(23, 23, 23, 0.08);
+    --hairline-strong: rgba(23, 23, 23, 0.16);
+    --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    --btn-inset: none;
+
+    --text: #171717;
+    --text-2: #525252;
+    --muted: #737373;
+
+    --accent: #1d4ed8;
+    --accent-solid: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.08);
+    --accent-border: rgba(37, 99, 235, 0.28);
+    --accent-btn-text: #ffffff;
+
+    --primary-bg: #171717;
+    --primary-hover: #2e2e30;
+    --primary-text: #ffffff;
+
+    --home: #2563eb;
+    --away: #ea580c;
+    --green: #16a34a;
+    --amber: #b45309;
+    --red: #dc2626;
+
+    --marked-bg: rgba(180, 83, 9, 0.10);
+    --marked-text: #b45309;
+    --done-bg: rgba(22, 163, 74, 0.10);
+    --done-text: #16a34a;
+    --locked-bg: rgba(37, 99, 235, 0.08);
+    --locked-text: #1d4ed8;
+    --ok-bg: rgba(22, 163, 74, 0.10);
+    --ok-border: #16a34a;
+    --ok-text: #16a34a;
+    --err-bg: rgba(220, 38, 38, 0.10);
+    --err-border: #dc2626;
+    --err-text: #dc2626;
+    --playhead: #171717;
+    --rink-border: rgba(23, 23, 23, 0.16);
+    --overlay-bg: rgba(250, 250, 250, 0.94);
+  }
+
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.4; }
-  .wrap { max-width: 1720px; margin: 0 auto; padding: 14px 18px 40px; }
-  h1 { margin: 0; font-size: 20px; }
-  .sub { font-size: 12px; color: var(--muted); }
-  .topbar { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  body { margin: 0; font-family: var(--font); font-size: 14px; font-weight: 400; line-height: 1.45; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .wrap { max-width: 1720px; margin: 0 auto; padding: 16px 24px 40px; }
+  h1 { margin: 0; font-size: 20px; font-weight: 500; line-height: 1.25; }
+  .sub { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); }
+  .topbar { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; margin-bottom: 16px; }
   .top-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #1e293b; border: 1px solid var(--border); color: var(--muted); }
-  .goal-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-  .gpill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }
-  .gpill.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: #172554; }
-  .gdot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-  .gbadge { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: #1e293b; color: var(--muted); }
-  .gbadge.marked { background: rgba(245,158,11,0.2); color: #fcd34d; }
-  .gbadge.done { background: rgba(34,197,94,0.2); color: #86efac; }
-  .gbadge.locked { background: rgba(56,189,248,0.2); color: #7dd3fc; }
-  .grid { display: grid; grid-template-columns: 1.32fr 1fr; gap: 14px; align-items: start; }
+  .top-actions select, .top-actions input { width: auto; min-height: 32px; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 400; background: var(--card); border: 1px solid var(--hairline); color: var(--muted); }
+
+  .goal-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .gpill { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--card); color: var(--text-2); font-size: 12px; font-weight: 500; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease); }
+  .gpill:hover { background: var(--raised); color: var(--text); }
+  .gpill.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-border); background: var(--raised); color: var(--text); }
+  .gdot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .gbadge { font-family: var(--mono); font-size: 11px; padding: 2px 6px; border-radius: 4px; background: var(--deep); border: 1px solid var(--hairline); color: var(--muted); }
+  .gbadge.marked { background: var(--marked-bg); border-color: transparent; color: var(--marked-text); }
+  .gbadge.done { background: var(--done-bg); border-color: transparent; color: var(--done-text); }
+  .gbadge.locked { background: var(--locked-bg); border-color: transparent; color: var(--locked-text); }
+
+  .grid { display: grid; grid-template-columns: 1.32fr 1fr; gap: 16px; align-items: start; }
   @media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
-  .vid-stage { position: relative; width: 100%; background: #000; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
+  .card { background: var(--card); border: 1px solid var(--hairline); border-radius: 12px; padding: 16px; box-shadow: var(--card-shadow); }
+  .vid-stage { position: relative; width: 100%; background: #000; border-radius: 8px; overflow: hidden; border: 1px solid var(--hairline); }
   .vid-stage video { width: 100%; display: block; aspect-ratio: 16 / 9; background: #000; }
   .vid-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; cursor: crosshair; }
-  .scrub-wrap { position: relative; height: 22px; background: #080f1e; border: 1px solid var(--border); border-radius: 6px; margin-top: 8px; cursor: pointer; overflow: hidden; }
-  .scrub-fill { position: absolute; top: 0; bottom: 0; left: 0; background: rgba(56,189,248,0.2); pointer-events: none; }
+  .scrub-wrap { position: relative; height: 24px; background: var(--deep); border: 1px solid var(--hairline); border-radius: 6px; margin-top: 8px; cursor: pointer; overflow: hidden; }
+  .scrub-fill { position: absolute; top: 0; bottom: 0; left: 0; background: var(--accent-soft); pointer-events: none; }
   .scrub-mark { position: absolute; top: 2px; bottom: 2px; width: 3px; margin-left: -1.5px; pointer-events: none; border-radius: 2px; }
-  .scrub-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; pointer-events: none; }
-  .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
-  .time-readout { font-family: ui-monospace, Consolas, monospace; font-size: 14px; font-weight: 700; color: var(--accent); margin-right: auto; }
-  button { background: #1e293b; color: var(--text); border: 1px solid #334155; border-radius: 6px; padding: 5px 9px; font-size: 12px; font-weight: 600; cursor: pointer; }
-  button:hover:not(:disabled) { background: #334155; }
+  .scrub-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--playhead); pointer-events: none; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+  .time-readout { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 500; color: var(--accent); margin-right: auto; }
+
+  button, a.btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    height: 32px; padding: 0 12px; border-radius: 8px;
+    background: var(--raised); color: var(--text); border: 1px solid var(--hairline-strong); box-shadow: var(--btn-inset);
+    font-family: var(--font); font-size: 12px; font-weight: 500; cursor: pointer; text-decoration: none;
+    transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), transform 150ms var(--ease);
+  }
+  button:hover:not(:disabled), a.btn:hover { background: var(--raised-hover); }
+  button:active:not(:disabled), a.btn:active { transform: scale(0.98); }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
-  button.primary { background: var(--green); border-color: #16a34a; color: #052e16; }
-  button.primary:hover:not(:disabled) { background: #4ade80; }
-  button.ai-btn { background: #0284c7; border-color: #0ea5e9; color: #f0f9ff; }
-  button.ai-btn:hover:not(:disabled) { background: #0ea5e9; }
-  button.warn { background: #92400e; border-color: #b45309; color: #fef3c7; }
-  .btn-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
-  .btn-seg button { border: none; border-radius: 0; background: var(--panel); color: var(--muted); padding: 5px 10px; }
-  .btn-seg button.active { background: var(--accent); color: #082f49; }
-  .rink-wrap { position: relative; width: 100%; background: #f8fafc; border-radius: 12px; border: 2px solid #475569; overflow: hidden; margin-top: 8px; }
+  button.primary { background: var(--primary-bg); border-color: transparent; color: var(--primary-text); box-shadow: none; }
+  button.primary:hover:not(:disabled) { background: var(--primary-hover); }
+  button.ai-btn { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); box-shadow: none; }
+  button.ai-btn:hover:not(:disabled) { border-color: var(--accent); }
+  button.warn { background: transparent; border-color: var(--hairline-strong); color: var(--amber); box-shadow: none; }
+  button.warn:hover:not(:disabled) { background: var(--marked-bg); border-color: var(--amber); }
+
+  .btn-seg { display: inline-flex; border: 1px solid var(--hairline-strong); border-radius: 8px; overflow: hidden; background: var(--deep); }
+  .btn-seg button { border: none; border-radius: 0; background: transparent; color: var(--muted); padding: 0 12px; box-shadow: none; height: 32px; }
+  .btn-seg button:hover { background: var(--raised); color: var(--text); }
+  .btn-seg button.active { background: var(--accent-solid); color: var(--accent-btn-text); }
+
+  .rink-wrap { position: relative; width: 100%; background: #f8fafc; border-radius: 12px; border: 1px solid var(--rink-border); overflow: hidden; margin-top: 8px; }
   .rink-wrap svg { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
-  .metrics-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 7px; font-size: 12px; }
-  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
-  .field label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 3px; }
+  .metrics-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 12px; background: var(--deep); border: 1px solid var(--hairline); border-radius: 8px; font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; color: var(--text-2); }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+  .field label { display: block; font-size: 12px; font-weight: 500; color: var(--text-2); margin-bottom: 4px; }
   .field.full { grid-column: 1 / -1; }
-  select, input, textarea { width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: inherit; }
-  textarea { resize: vertical; min-height: 54px; }
-  label.chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; }
-  label.chk input { width: auto; }
-  .status-bar { margin-top: 10px; padding: 8px 12px; border-radius: 8px; font-size: 12px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .status-bar.ok { border-color: #16a34a; color: #86efac; background: rgba(20,83,45,0.28); }
-  .status-bar.err { border-color: #dc2626; color: #fca5a5; background: rgba(127,29,29,0.3); }
-  details { margin-top: 8px; font-size: 12px; color: var(--muted); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
-  summary { cursor: pointer; font-weight: 600; color: var(--text); }
-  .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
-  .done-overlay { position: fixed; inset: 0; background: rgba(11,17,32,0.92); display: none; place-items: center; font-size: 18px; z-index: 60; text-align: center; padding: 24px; }
+  select, input, textarea { width: 100%; min-height: 32px; background: var(--deep); color: var(--text); border: 1px solid var(--hairline-strong); border-radius: 8px; padding: 4px 8px; font-size: 12px; font-family: var(--font); }
+  textarea { resize: vertical; min-height: 56px; padding: 8px; }
+  label.chk { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); cursor: pointer; }
+  label.chk input { width: auto; min-height: 0; }
+  .status-bar { margin-top: 12px; padding: 8px 12px; border-radius: 8px; font-size: 12px; background: var(--deep); border: 1px solid var(--hairline); border-left: 3px solid var(--muted); color: var(--text-2); min-height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .status-bar.ok { border-left-color: var(--ok-border); color: var(--text); background: var(--ok-bg); }
+  .status-bar.err { border-left-color: var(--err-border); color: var(--err-text); background: var(--err-bg); }
+  details { margin-top: 12px; font-size: 12px; color: var(--text-2); background: var(--deep); border: 1px solid var(--hairline); border-radius: 8px; padding: 8px 12px; }
+  summary { cursor: pointer; font-weight: 500; color: var(--text); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; padding: 0 4px; border-radius: 4px; background: var(--raised); border: 1px solid var(--hairline-strong); font-family: var(--mono); font-size: 11px; color: var(--text); }
+  .done-overlay { position: fixed; inset: 0; background: var(--overlay-bg); display: none; place-items: center; font-size: 18px; z-index: 60; text-align: center; padding: 24px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="topbar">
     <div>
-      <h1 id="gameTitle">Goal Validator &amp; Review</h1>
+      ${backHtml}
+      <h1 id="gameTitle">Goal validator &amp; review</h1>
       <div class="sub" id="gameSub"></div>
     </div>
     <div class="top-actions">
       <span class="pill" id="aiPill"></span>
-      <select id="selAiModel" style="width:auto; display:none" title="AI model"></select>
-      <select id="selAiMode" style="width:auto; display:none" title="Input mode"><option value="frames">frames</option><option value="video">video</option><option value="auto">auto</option></select>
-      <select id="selAiReasoning" style="width:auto; display:none" title="Reasoning effort"><option value="">Reasoning: default</option><option value="low">Reasoning: low</option><option value="medium">Reasoning: medium</option><option value="high">Reasoning: high</option></select>
+      <select id="selAiModel" style="display:none" title="AI model"></select>
+      <select id="selAiMode" style="display:none" title="Input mode"><option value="frames">frames</option><option value="video">video</option><option value="auto">auto</option></select>
+      <select id="selAiReasoning" style="display:none" title="Reasoning effort"><option value="">Reasoning: default</option><option value="low">Reasoning: low</option><option value="medium">Reasoning: medium</option><option value="high">Reasoning: high</option></select>
       <span class="pill" id="progressPill"></span>
       <input id="txtGameNum" type="number" min="1" step="1" placeholder="Game #" title="Optional league game # override (leave blank to auto-lookup from games.json)" style="width:92px" />
-      <select id="selSubmittedBy" style="width:auto" title="Submitting team or League (for analytics-v1)"></select>
-      <input id="txtYoutubeUrl" type="text" placeholder="YouTube URL or ID (optional)" style="width:210px" />
-      <button type="button" class="ai-btn" id="btnAnalyzeAll">Analyze All Remaining</button>
-      <button type="button" id="btnSaveAnn">Save Annotations</button>
+      <select id="selSubmittedBy" title="Submitting team or League (for analytics-v1)"></select>
+      <input id="txtYoutubeUrl" type="text" placeholder="YouTube URL or ID" style="width:200px" />
+      <button type="button" class="ai-btn" id="btnAnalyzeAll">Analyze all remaining</button>
+      <button type="button" id="btnSaveAnn">Save annotations</button>
       <button type="button" id="btnExportV1" title="Export &amp; download compact analytics-v1 JSON for website import">Export v1 JSON</button>
-      <button type="button" class="primary" id="btnSaveReport">Save &amp; Generate Final Report</button>
-      <button type="button" class="warn" id="btnClose">Close Server</button>
+      <button type="button" class="primary" id="btnSaveReport">Save &amp; generate report</button>
+      <button type="button" id="btnTheme" title="Switch Light / Dark theme"></button>
+      ${closeBtnHtml}
     </div>
   </div>
 
@@ -302,47 +432,47 @@ function buildValidatorHtml(state) {
 
   <div class="grid">
     <div class="card">
-      <div class="controls" style="margin-top:0; margin-bottom:6px;">
-        <span style="font-size:12px; font-weight:700;" id="activeGoalHeader">Goal</span>
+      <div class="controls" style="margin-top:0; margin-bottom:8px;">
+        <span style="font-size:13px; font-weight:500;" id="activeGoalHeader">Goal</span>
         <div class="btn-seg" id="clickModeToggle">
           <button type="button" class="active" data-cmode="shooter">Click: Shooter</button>
           <button type="button" data-cmode="passer">Click: Passer</button>
-          <button type="button" data-cmode="view">View Only</button>
+          <button type="button" data-cmode="view">View only</button>
         </div>
-        <button type="button" id="btnJumpGoal">Jump to Goal</button>
-        <button type="button" id="btnMarkShot">Mark Shot Frame (M)</button>
-        <button type="button" id="btnClearClicks">Clear Clicks</button>
+        <button type="button" id="btnJumpGoal">Jump to goal</button>
+        <button type="button" id="btnMarkShot">Mark shot frame (M)</button>
+        <button type="button" id="btnClearClicks">Clear clicks</button>
       </div>
       <div class="controls" style="margin-top:0; margin-bottom:8px;">
-        <button type="button" id="btnCalibrateNet">Calibrate Net (4 pts)</button>
+        <button type="button" id="btnCalibrateNet">Calibrate net (4 pts)</button>
         <span class="gbadge" id="calBadge">Uncalibrated</span>
-        <label class="chk"><input type="checkbox" id="chkAutoPin" /> Auto-Pin from Video Click</label>
-        <label class="chk"><input type="checkbox" id="chkIceGrid" /> Show Ice Grid</label>
+        <label class="chk"><input type="checkbox" id="chkAutoPin" /> Auto-pin from video click</label>
+        <label class="chk"><input type="checkbox" id="chkIceGrid" /> Show ice grid</label>
       </div>
-      <div id="calPanel" style="display:none; background:#0f172a; border:1px solid #38bdf8; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:12px;">
+      <div id="calPanel" style="display:none; background:var(--deep); border:1px solid var(--accent-border); border-radius:8px; padding:12px; margin-bottom:8px; font-size:12px;">
         <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between;">
-          <strong id="calStepLabel" style="color:#38bdf8">Calibrate</strong>
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <span id="calStepLabel" style="color:var(--accent); font-weight:500">Calibrate</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" onclick="setCalLandmark(89,-3,'Left Goal Post (89,-3)')">L Post</button>
             <button type="button" onclick="setCalLandmark(89,3,'Right Goal Post (89,3)')">R Post</button>
             <button type="button" onclick="setCalLandmark(25,-22,'Blue-Line L Dot (25,-22)')">Blue L</button>
             <button type="button" onclick="setCalLandmark(25,22,'Blue-Line R Dot (25,22)')">Blue R</button>
-            <button type="button" id="btnCalUndo">Undo Pt</button>
-            <button type="button" id="btnCalReset">Reset Net</button>
+            <button type="button" id="btnCalUndo">Undo pt</button>
+            <button type="button" id="btnCalReset">Reset net</button>
             <button type="button" id="btnCalCancel">Cancel</button>
           </div>
         </div>
-        <div class="hint" id="calHint">Click the matching ice spot on the video (or click the rink diagram to move the current target landmark).</div>
+        <div class="hint" id="calHint">Click the matching ice spot on the video or drag the target landmark on the rink diagram</div>
       </div>
       <div class="vid-stage" id="vidStage">
-        <video id="vid" preload="metadata" src="/video"></video>
+        <video id="vid" preload="metadata" src="${escAttrHtml(basePath + '/video')}"></video>
         <svg id="vidOverlay" viewBox="0 0 1000 562.5" preserveAspectRatio="none"></svg>
       </div>
       <div class="scrub-wrap" id="scrubWrap" title="Click or drag to scrub -12s..+8s clip window">
         <div class="scrub-fill" id="scrubFill"></div>
-        <div class="scrub-mark" id="scrubPlan" style="background:#f59e0b" title="Detected whistle / plan timestamp"></div>
-        <div class="scrub-mark" id="scrubShot" style="background:#ef4444; display:none" title="Marked shot frame"></div>
-        <div class="scrub-mark" id="scrubPass" style="background:#38bdf8; display:none" title="Marked pass frame"></div>
+        <div class="scrub-mark" id="scrubPlan" style="background:var(--amber)" title="Detected whistle / plan timestamp"></div>
+        <div class="scrub-mark" id="scrubShot" style="background:var(--red); display:none" title="Marked shot frame"></div>
+        <div class="scrub-mark" id="scrubPass" style="background:var(--accent); display:none" title="Marked pass frame"></div>
         <div class="scrub-playhead" id="scrubHead"></div>
       </div>
       <div class="controls">
@@ -365,29 +495,29 @@ function buildValidatorHtml(state) {
         </select>
         <label class="chk"><input type="checkbox" id="chkLoop" /> Loop (-8s..+3s)</label>
       </div>
-      <div class="hint">Click the video at the exact shot release to mark shooter + yellow AI crop preview. Shortcuts: <b>Space</b> play/pause, <b>, / .</b> -/+1f, <b>Left/Right</b> -/+0.5s, <b>Shift+Left/Right</b> -/+0.1s, <b>M</b> mark shot, <b>V</b> toggle verified, <b>[ / ]</b> prev/next goal.</div>
+      <div class="hint"><span><kbd>Space</kbd> play</span><span><kbd>,</kbd> <kbd>.</kbd> frame</span><span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> 0.5s</span><span><kbd>M</kbd> mark shot</span><span><kbd>V</kbd> verify</span><span><kbd>[</kbd> <kbd>]</kbd> goal</span></div>
     </div>
 
     <div class="card">
       <div class="controls" style="margin-top:0;">
         <div class="btn-seg" id="rinkViewToggle">
-          <button type="button" class="active" data-rview="team">Full Rink (2 Nets)</button>
-          <button type="button" data-rview="zoom">Zoom Attacked Net</button>
+          <button type="button" class="active" data-rview="team">Full rink</button>
+          <button type="button" data-rview="zoom">Attacked net</button>
         </div>
         <div class="btn-seg" id="pinModeToggle">
           <button type="button" class="active" data-pmode="shot">Pin: Shot</button>
-          <button type="button" data-pmode="pass">Pin: Pass Origin</button>
+          <button type="button" data-pmode="pass">Pin: Pass</button>
         </div>
         <div class="btn-seg" id="netToggle">
-          <button type="button" data-end="left">Left Net</button>
-          <button type="button" data-end="right">Right Net</button>
+          <button type="button" data-end="left">Left net</button>
+          <button type="button" data-end="right">Right net</button>
         </div>
       </div>
-      <div class="controls" style="margin-top:6px;">
-        <label class="chk"><input type="checkbox" id="chkLockPin" /> Lock Pin (keep my coords on AI run)</label>
+      <div class="controls" style="margin-top:8px;">
+        <label class="chk"><input type="checkbox" id="chkLockPin" /> Lock pin</label>
         <label class="chk"><input type="checkbox" id="chkVerified" /> Verified (V)</label>
-        <button type="button" id="btnVerifyAll">Verify All</button>
-        <button type="button" id="btnClearPass" style="margin-left:auto">Clear Pass Origin</button>
+        <button type="button" id="btnVerifyAll">Verify all</button>
+        <button type="button" id="btnClearPass" style="margin-left:auto">Clear pass origin</button>
       </div>
       <div class="rink-wrap">
         <svg id="rinkSvg"></svg>
@@ -400,44 +530,73 @@ function buildValidatorHtml(state) {
           <select id="selScorer"></select>
         </div>
         <div class="field">
-          <label for="selShotType">Shot Type</label>
+          <label for="selShotType">Shot type</label>
           <select id="selShotType"></select>
         </div>
         <div class="field">
-          <label for="selA1">Primary Assist (A1)</label>
+          <label for="selA1">Primary assist (A1)</label>
           <select id="selA1"></select>
         </div>
         <div class="field">
-          <label for="selShotZone">Shot Zone</label>
+          <label for="selShotZone">Shot zone</label>
           <select id="selShotZone"></select>
         </div>
         <div class="field">
-          <label for="selA2">Secondary Assist (A2)</label>
+          <label for="selA2">Secondary assist (A2)</label>
           <select id="selA2"></select>
         </div>
         <div class="field" style="display:flex; align-items:flex-end; gap:8px;">
-          <button type="button" class="ai-btn" id="btnAnalyzeOne" style="flex:1">Analyze This Goal with AI</button>
-          <button type="button" id="btnNextGoal">Next Goal &rarr;</button>
+          <button type="button" class="ai-btn" id="btnAnalyzeOne" style="flex:1">Analyze goal with AI</button>
+          <button type="button" id="btnNextGoal">Next goal &rarr;</button>
         </div>
         <div class="field full">
-          <label for="txtDesc">Play Description</label>
-          <textarea id="txtDesc" placeholder="Play-by-play breakdown (filled by AI or manually)..."></textarea>
+          <label for="txtDesc">Play description</label>
+          <textarea id="txtDesc" placeholder="Play-by-play breakdown"></textarea>
         </div>
       </div>
 
       <details id="aiDetails">
-        <summary>AI Landmark Reasoning &amp; Metadata</summary>
-        <div id="aiReasonText" style="margin-top:6px; white-space:pre-wrap;"></div>
+        <summary>AI landmark reasoning &amp; metadata</summary>
+        <div id="aiReasonText" style="margin-top:8px; white-space:pre-wrap;"></div>
       </details>
 
-      <div class="status-bar" id="statusBar"><span id="statusMsg">Ready.</span><span id="reportLinkWrap"></span></div>
+      <div class="status-bar" id="statusBar"><span id="statusMsg">Ready</span><span id="reportLinkWrap"></span></div>
     </div>
   </div>
 </div>
-<div class="done-overlay" id="doneOverlay"><div><h2>Analytics UI Closed</h2><p>Files are saved on disk. You can close this browser tab.</p></div></div>
+<div class="done-overlay" id="doneOverlay"><div><h2>Analytics UI closed</h2><p class="sub" style="margin-top:8px">Files are saved on disk — you can close this tab</p></div></div>
 
 <script>
 const STATE = ${safeJson};
+const THEME_KEY = 'foundry-studio-theme';
+const SUN_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>';
+const MOON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+function getPreferredTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {}
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+function applyTheme(t) {
+  const theme = t === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', theme);
+  const btn = document.getElementById('btnTheme');
+  if (btn) btn.innerHTML = theme === 'light' ? (MOON_SVG + '<span>Dark</span>') : (SUN_SVG + '<span>Light</span>');
+  return theme;
+}
+applyTheme(getPreferredTheme());
+document.getElementById('btnTheme')?.addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+  const next = cur === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+  try { localStorage.setItem(THEME_KEY, next); } catch {}
+});
+window.addEventListener('storage', (e) => {
+  if (e.key === THEME_KEY && (e.newValue === 'light' || e.newValue === 'dark')) {
+    applyTheme(e.newValue);
+  }
+});
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 ${clientSharedHelpers}
@@ -611,7 +770,7 @@ function setStatus(msg, kind = '', reportLink = '') {
   bar.className = 'status-bar' + (kind ? ' ' + kind : '');
   document.getElementById('statusMsg').textContent = msg;
   const wrap = document.getElementById('reportLinkWrap');
-  wrap.innerHTML = reportLink ? '<a href="' + esc(reportLink) + '" target="_blank" style="color:#38bdf8;font-weight:700">Open HTML Report</a>' : '';
+  wrap.innerHTML = reportLink ? '<a href="' + esc(reportLink) + '" target="_blank" style="color:var(--accent);font-weight:500">Open HTML report</a>' : '';
 }
 
 function getTeamEnds() {
@@ -1303,8 +1462,9 @@ document.getElementById('btnNextGoal').addEventListener('click', () => {
   else selectGoal(0);
 });
 
+const API_BASE = String(STATE.basePath || '').replace(/\\/+$/, '');
 async function apiPost(url, payload) {
-  const res = await fetch(url, {
+  const res = await fetch(API_BASE + url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Analytics-Token': STATE.token || '' },
     body: JSON.stringify(payload),
@@ -1412,11 +1572,14 @@ document.getElementById('btnSaveReport').addEventListener('click', async () => {
   } catch (err) { setStatus('Report save failed: ' + err.message, 'err'); }
 });
 
-document.getElementById('btnClose').addEventListener('click', async () => {
-  vid.pause();
-  try { await apiPost('/api/close', {}); } catch {}
-  document.getElementById('doneOverlay').style.display = 'grid';
-});
+const btnCloseEl = document.getElementById('btnClose');
+if (btnCloseEl) {
+  btnCloseEl.addEventListener('click', async () => {
+    vid.pause();
+    try { await apiPost('/api/close', {}); } catch {}
+    document.getElementById('doneOverlay').style.display = 'grid';
+  });
+}
 
 document.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
@@ -1438,7 +1601,7 @@ renderActiveEditor(false);
 </html>`;
 }
 
-export async function startAnalyticsUiServer({
+export function createAnalyticsUiHandler({
   videoPath,
   videoTimeline = 'raw',
   duration,
@@ -1463,16 +1626,21 @@ export async function startAnalyticsUiServer({
   outHtmlPath,
   annotationsPath,
   calibrationsPath,
-  openInBrowser = true,
+  basePath = '',
+  returnUrl = '',
   onAnalyzeGoal,
   onSaveAnnotations,
   onSaveCalibration,
   onExportV1 = null,
   onSaveFinal,
+  onClose = null,
 }) {
+  const normalizedBasePath = String(basePath || '').replace(/\/+$/, '');
   const token = crypto.randomBytes(24).toString('hex');
   const htmlState = {
     token,
+    basePath: normalizedBasePath,
+    returnUrl: String(returnUrl || ''),
     videoPath,
     videoTimeline,
     duration,
@@ -1504,22 +1672,9 @@ export async function startAnalyticsUiServer({
     initialGoals,
   };
 
-  let listeningPort = 0;
   let analyzing = false;
-  let resolveDone;
-  let settledDone = false;
-  const finishDone = (val) => {
-    if (!settledDone) {
-      settledDone = true;
-      resolveDone(val);
-    }
-  };
-  const done = new Promise((res) => {
-    resolveDone = res;
-  });
 
-  const server = http.createServer(async (req, res) => {
-    const expectedHost = `127.0.0.1:${listeningPort}`;
+  const handleRequest = async (req, res, expectedHost) => {
     if (req.headers.host !== expectedHost) {
       res.writeHead(403, { 'Content-Type': 'text/plain' });
       res.end('Forbidden host');
@@ -1527,17 +1682,22 @@ export async function startAnalyticsUiServer({
     }
 
     const reqUrl = new URL(req.url, `http://${expectedHost}`);
-    if (req.method === 'GET' && reqUrl.pathname === '/') {
+    let subPath = reqUrl.pathname;
+    if (normalizedBasePath && subPath.startsWith(normalizedBasePath)) {
+      subPath = subPath.slice(normalizedBasePath.length) || '/';
+    }
+
+    if (req.method === 'GET' && subPath === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(buildValidatorHtml(htmlState));
       return;
     }
-    if (req.method === 'GET' && reqUrl.pathname === '/video') {
+    if (req.method === 'GET' && subPath === '/video') {
       streamVideoWithRanges(req, res, videoPath);
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/save-annotations') {
+    if (req.method === 'POST' && subPath === '/api/save-annotations') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       try {
@@ -1551,7 +1711,7 @@ export async function startAnalyticsUiServer({
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/save-calibration') {
+    if (req.method === 'POST' && subPath === '/api/save-calibration') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       const end = body.end === 'left' || body.end === 'right' ? body.end : null;
@@ -1590,7 +1750,7 @@ export async function startAnalyticsUiServer({
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/analyze-goal') {
+    if (req.method === 'POST' && subPath === '/api/analyze-goal') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       if (analyzing) {
@@ -1619,7 +1779,7 @@ export async function startAnalyticsUiServer({
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/export-v1') {
+    if (req.method === 'POST' && subPath === '/api/export-v1') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       if (!onExportV1) {
@@ -1655,7 +1815,7 @@ export async function startAnalyticsUiServer({
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/save-report') {
+    if (req.method === 'POST' && subPath === '/api/save-report') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       try {
@@ -1687,19 +1847,43 @@ export async function startAnalyticsUiServer({
       return;
     }
 
-    if (req.method === 'POST' && reqUrl.pathname === '/api/close') {
+    if (req.method === 'POST' && subPath === '/api/close') {
       const body = await readJsonRequest(req, res, expectedHost, token);
       if (!body) return;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end('{"ok":true}');
-      server.close(() => finishDone({ action: 'closed' }));
+      onClose?.();
       return;
     }
 
     res.writeHead(404);
     res.end();
+  };
+
+  return { handleRequest, token, htmlState };
+}
+
+export async function startAnalyticsUiServer(options) {
+  let listeningPort = 0;
+  let resolveDone;
+  let settledDone = false;
+  const finishDone = (val) => {
+    if (!settledDone) {
+      settledDone = true;
+      resolveDone(val);
+    }
+  };
+  const done = new Promise((res) => {
+    resolveDone = res;
   });
 
+  let server;
+  const { handleRequest, token } = createAnalyticsUiHandler({
+    ...options,
+    onClose: () => server?.close(() => finishDone({ action: 'closed' })),
+  });
+
+  server = http.createServer((req, res) => handleRequest(req, res, `127.0.0.1:${listeningPort}`));
   server.on('close', () => finishDone({ action: 'closed' }));
 
   return new Promise((resolve, reject) => {
@@ -1707,7 +1891,7 @@ export async function startAnalyticsUiServer({
     server.listen(0, '127.0.0.1', () => {
       listeningPort = server.address().port;
       const url = `http://127.0.0.1:${listeningPort}/`;
-      if (openInBrowser) {
+      if (options.openInBrowser ?? true) {
         console.log(`\nOpened Analytics Validator & Review UI: ${url}`);
         console.log('Close via the "Close Server" button in the browser (or press Ctrl+C)...');
         openBrowser(url);

@@ -86,7 +86,7 @@ export function validateUploadChapters(chapters) {
   return null;
 }
 
-function streamVideoWithRanges(req, res, videoPath) {
+export function streamVideoWithRanges(req, res, videoPath) {
   let stat;
   try {
     stat = fs.statSync(videoPath);
@@ -138,63 +138,156 @@ function streamVideoWithRanges(req, res, videoPath) {
   stream.pipe(res);
 }
 
-function buildHtml(state) {
+export function buildReviewHtml(state) {
   const safeJson = JSON.stringify(state).replace(/</g, '\\u003c');
+  const videoSrc = String(state.videoUrl || '/video').replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const arrowLeftSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>';
+  const backLink = state.returnUrl
+    ? `<a class="btn sm" href="${String(state.returnUrl).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">${arrowLeftSvg}<span>Back to Studio</span></a>`
+    : '<span></span>';
+  const topBar = `<div class="top-bar">${backLink}<button type="button" class="sm" id="btnTheme" title="Switch Light / Dark theme"></button></div>`;
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>${state.mode === 'process' ? 'Review Video Cuts & Goals' : 'Review YouTube Upload'}</title>
+<title>${state.mode === 'process' ? 'Review video cuts & goals' : 'Review YouTube upload'}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
 <style>
-  :root { color-scheme: dark; --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8; --green: #22c55e; --amber: #f59e0b; --red: #ef4444; }
+  :root {
+    color-scheme: dark;
+    --font: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    --mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+    --deep: #0f0f10;
+    --bg: #141415;
+    --card: #19191b;
+    --raised: #232325;
+    --raised-hover: #2c2c2f;
+    --hairline: rgba(237, 237, 237, 0.08);
+    --hairline-strong: rgba(237, 237, 237, 0.16);
+    --card-shadow: none;
+    --btn-inset: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+    --text: #ededed;
+    --text-2: #a1a1a6;
+    --muted: #85858b;
+
+    --accent: #60a5fa;
+    --accent-soft: rgba(96, 165, 250, 0.12);
+    --accent-border: rgba(96, 165, 250, 0.32);
+
+    --primary-bg: #ededed;
+    --primary-hover: #ffffff;
+    --primary-text: #141415;
+
+    --ok: #4cc38a;
+    --ok-soft: rgba(76, 195, 138, 0.18);
+    --amber: #e5a93c;
+    --err: #e5484d;
+    --err-soft: rgba(229, 72, 77, 0.12);
+    --playhead: #ededed;
+    --overlay-bg: rgba(15, 15, 16, 0.92);
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --deep: #f4f4f5;
+    --bg: #fafafa;
+    --card: #ffffff;
+    --raised: #f4f4f5;
+    --raised-hover: #e4e4e7;
+    --hairline: rgba(23, 23, 23, 0.08);
+    --hairline-strong: rgba(23, 23, 23, 0.16);
+    --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    --btn-inset: none;
+
+    --text: #171717;
+    --text-2: #525252;
+    --muted: #737373;
+
+    --accent: #1d4ed8;
+    --accent-soft: rgba(37, 99, 235, 0.08);
+    --accent-border: rgba(37, 99, 235, 0.28);
+
+    --primary-bg: #171717;
+    --primary-hover: #2e2e30;
+    --primary-text: #ffffff;
+
+    --ok: #16a34a;
+    --ok-soft: rgba(22, 163, 74, 0.16);
+    --amber: #d97706;
+    --err: #dc2626;
+    --err-soft: rgba(220, 38, 38, 0.10);
+    --playhead: #171717;
+    --overlay-bg: rgba(250, 250, 250, 0.94);
+  }
+
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
-  .wrap { max-width: 1640px; margin: 0 auto; padding: 14px 20px 36px; }
-  h1 { margin: 0 0 6px; font-size: 20px; }
-  .note { background: #172554; border: 1px solid #1d4ed8; color: #dbeafe; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; }
-  .grid { display: grid; grid-template-columns: 1.65fr 1fr; gap: 18px; align-items: start; }
+  body { margin: 0; font-family: var(--font); font-size: 14px; font-weight: 400; line-height: 1.5; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .wrap { max-width: 1600px; margin: 0 auto; padding: 20px 24px 40px; }
+  .top-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+  h1 { margin: 0 0 12px; font-size: 20px; font-weight: 500; line-height: 1.25; }
+  .note { background: var(--card); border: 1px solid var(--hairline); border-left: 3px solid var(--accent); color: var(--text-2); padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: 1.6fr 1fr; gap: 20px; align-items: start; }
   @media (max-width: 1024px) { .grid { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  .card { background: var(--card); border: 1px solid var(--hairline); border-radius: 12px; padding: 20px; box-shadow: var(--card-shadow); }
   video { width: 100%; border-radius: 8px; background: #000; display: block; max-height: 76vh; }
-  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
-  .time-readout { font-family: ui-monospace, Consolas, monospace; font-size: 16px; font-weight: 700; color: var(--accent); margin-right: auto; }
-  .timeline { position: relative; height: 22px; background: #0b1220; border: 1px solid var(--border); border-radius: 6px; margin-top: 10px; cursor: pointer; overflow: hidden; }
-  .tl-seg { position: absolute; top: 0; bottom: 0; background: rgba(34, 197, 94, 0.35); border-left: 2px solid var(--green); border-right: 2px solid var(--green); }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  .time-readout { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 16px; font-weight: 500; color: var(--accent); margin-right: auto; }
+  .timeline { position: relative; height: 24px; background: var(--deep); border: 1px solid var(--hairline); border-radius: 6px; margin-top: 12px; cursor: pointer; overflow: hidden; }
+  .tl-seg { position: absolute; top: 0; bottom: 0; background: var(--ok-soft); border-left: 2px solid var(--ok); border-right: 1px solid var(--ok); }
   .tl-goal { position: absolute; top: 2px; bottom: 2px; width: 4px; margin-left: -2px; background: var(--amber); border-radius: 2px; }
-  .tl-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; pointer-events: none; }
-  button { background: #334155; color: var(--text); border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; font-weight: 600; }
-  button:hover { background: #475569; }
-  button.primary { background: var(--green); border-color: #16a34a; color: #052e16; padding: 9px 16px; font-size: 14px; }
-  button.primary:hover { background: #4ade80; }
-  button.danger { background: #7f1d1d; border-color: #991b1b; color: #fecaca; }
-  button.set-btn { background: #0369a1; border-color: #0284c7; }
-  button.set-btn:hover { background: #0284c7; }
-  .section-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
-  .row { display: grid; gap: 6px; align-items: center; padding: 6px 0; border-bottom: 1px solid #293548; font-size: 13px; }
+  .tl-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--playhead); pointer-events: none; }
+
+  button, a.btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    height: 32px; padding: 0 12px; border-radius: 8px;
+    background: var(--raised); color: var(--text); border: 1px solid var(--hairline-strong); box-shadow: var(--btn-inset);
+    font-family: var(--font); font-size: 12px; font-weight: 500; cursor: pointer; text-decoration: none;
+    transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), transform 150ms var(--ease);
+  }
+  button:hover, a.btn:hover { background: var(--raised-hover); }
+  button:active, a.btn:active { transform: scale(0.98); }
+  button.sm, a.btn.sm { height: 32px; padding: 0 12px; }
+  button.primary { height: 36px; padding: 0 16px; background: var(--primary-bg); border-color: transparent; color: var(--primary-text); font-size: 13px; box-shadow: none; }
+  button.primary:hover { background: var(--primary-hover); }
+  button.danger { background: transparent; border-color: var(--hairline-strong); color: var(--err); box-shadow: none; }
+  button.danger:hover { background: var(--err-soft); border-color: var(--err); }
+  button.set-btn { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); box-shadow: none; }
+  button.set-btn:hover { border-color: var(--accent); }
+
+  .section-title { font-size: 13px; font-weight: 500; color: var(--text-2); margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
+  .row { display: grid; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--hairline); font-size: 13px; }
   .row:last-child { border-bottom: none; }
-  .row-period { grid-template-columns: 60px 72px auto 72px auto auto; }
-  .row-goal { grid-template-columns: 1fr 76px auto auto; }
-  .row-chap { grid-template-columns: 74px 1fr auto auto auto; }
+  .row-period { grid-template-columns: 64px 76px auto 76px auto auto; }
+  .row-goal { grid-template-columns: 1fr 80px auto auto; }
+  .row-chap { grid-template-columns: 76px 1fr auto auto auto; }
   .btn-group { display: inline-flex; gap: 4px; align-items: center; }
-  input, select, textarea { background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 13px; font-family: inherit; }
-  input.ts { font-family: ui-monospace, Consolas, monospace; width: 100%; text-align: center; }
-  .field { margin-bottom: 10px; }
-  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  input, select, textarea { min-height: 32px; background: var(--deep); color: var(--text); border: 1px solid var(--hairline-strong); border-radius: 6px; padding: 4px 8px; font-size: 13px; font-family: var(--font); }
+  input.ts { font-family: var(--mono); font-variant-numeric: tabular-nums; width: 100%; text-align: center; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 12px; font-weight: 500; color: var(--text-2); margin-bottom: 4px; }
   .field input, .field select, .field textarea { width: 100%; }
-  .footer { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
-  .err-banner { background: #7f1d1d; border: 1px solid #ef4444; color: #fecaca; padding: 8px 12px; border-radius: 6px; font-size: 13px; margin-top: 10px; display: none; }
-  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
-  .done-overlay { position: fixed; inset: 0; background: rgba(15,23,42,0.92); display: none; place-items: center; font-size: 18px; text-align: center; z-index: 50; }
+  .footer { display: flex; gap: 12px; justify-content: flex-end; align-items: center; margin-top: 16px; }
+  .err-banner { background: var(--err-soft); border: 1px solid var(--err); color: var(--err); padding: 8px 12px; border-radius: 8px; font-size: 13px; margin-top: 12px; display: none; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 6px; border-radius: 4px; background: var(--raised); border: 1px solid var(--hairline-strong); font-family: var(--mono); font-size: 11px; color: var(--text); }
+  code { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
+  .done-overlay { position: fixed; inset: 0; background: var(--overlay-bg); display: none; place-items: center; font-size: 18px; text-align: center; z-index: 50; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>${state.mode === 'process' ? 'Review Raw Video Timestamps' : 'Review YouTube Upload'} — <span id="titleLabel"></span></h1>
+  ${topBar}
+  <h1>${state.mode === 'process' ? 'Review raw video timestamps' : 'Review YouTube upload'} — <span id="titleLabel"></span></h1>
   <div class="note" id="bannerNote"></div>
   <div class="grid">
     <div class="card">
-      <video id="vid" controls preload="metadata" src="/video"></video>
+      <video id="vid" controls preload="metadata" src="${videoSrc}"></video>
       <div class="timeline" id="timeline" title="Click anywhere to seek"></div>
       <div class="controls">
         <span class="time-readout" id="curTime">00:00</span>
@@ -204,14 +297,14 @@ function buildHtml(state) {
         <button type="button" onclick="nudge(1)">+1s</button>
         <button type="button" onclick="nudge(5)">+5s</button>
         <button type="button" onclick="nudge(10)">+10s</button>
-        <select id="speedSel" onchange="vid.playbackRate = Number(this.value)" title="Playback speed">
+        <select id="speedSel" onchange="vid.playbackRate = Number(this.value)" title="Playback speed" style="width:auto">
           <option value="1">1x</option>
           <option value="1.5">1.5x</option>
           <option value="2">2x</option>
           <option value="3">3x</option>
         </select>
       </div>
-      <div class="hint">Shortcuts: <b>Space</b> play/pause, <b>Left/Right</b> -/+5s, <b>Shift+Left/Right</b> -/+1s. File: <code id="filePath"></code></div>
+      <div class="hint"><span><kbd>Space</kbd> play/pause</span><span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> -/+5s</span><span><kbd>Shift</kbd>+<kbd>&larr;</kbd>/<kbd>&rarr;</kbd> -/+1s</span><span style="margin-left:auto"><code id="filePath"></code></span></div>
     </div>
     <div class="card" id="editorCard"></div>
   </div>
@@ -220,16 +313,45 @@ function buildHtml(state) {
 
 <script>
 const STATE = ${safeJson};
+const THEME_KEY = 'foundry-studio-theme';
+const SUN_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>';
+const MOON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+function getPreferredTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {}
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+function applyTheme(t) {
+  const theme = t === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', theme);
+  const btn = document.getElementById('btnTheme');
+  if (btn) btn.innerHTML = theme === 'light' ? (MOON_SVG + '<span>Dark</span>') : (SUN_SVG + '<span>Light</span>');
+  return theme;
+}
+applyTheme(getPreferredTheme());
+document.getElementById('btnTheme')?.addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+  const next = cur === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+  try { localStorage.setItem(THEME_KEY, next); } catch {}
+});
+window.addEventListener('storage', (e) => {
+  if (e.key === THEME_KEY && (e.newValue === 'light' || e.newValue === 'dark')) {
+    applyTheme(e.newValue);
+  }
+});
 const vid = document.getElementById('vid');
 const curTimeEl = document.getElementById('curTime');
 const timelineEl = document.getElementById('timeline');
 const editorCard = document.getElementById('editorCard');
 
-document.getElementById('titleLabel').textContent = STATE.headerTitle || '';
+document.getElementById('titleLabel').textContent = STATE.headerTitle || [STATE.teams, STATE.date].filter(Boolean).join(' · ') || 'Video';
 document.getElementById('filePath').textContent = STATE.videoPath || '';
 document.getElementById('bannerNote').textContent = STATE.mode === 'process'
-  ? 'Period times crop out warmups and intermissions and are baked into the edited video (changing them later requires re-processing). Scrub to any moment and click "Set" to update.'
-  : 'These chapters go into the YouTube video description and can also be edited later in YouTube Studio (Video details).';
+  ? 'Period times crop out warmups and intermissions and are baked into the edited video. Scrub to any moment and click Set to update.'
+  : 'These chapters go into the YouTube video description and can also be edited later in YouTube Studio.';
 
 function fmt(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -317,59 +439,59 @@ document.addEventListener('keydown', (e) => {
 
 function renderEditor() {
   if (STATE.mode === 'process') {
-    let html = '<div class="section-title"><span>Periods (Raw Video Time)</span><button type="button" onclick="addPeriod()">+ Add Period</button></div>';
+    let html = '<div class="section-title"><span>Periods (raw video time)</span><button type="button" onclick="addPeriod()">+ Add period</button></div>';
     STATE.segments.forEach((s, i) => {
       html += '<div class="row row-period">' +
-        '<strong>Period ' + (i + 1) + '</strong>' +
+        '<span style="font-weight:500">Period ' + (i + 1) + '</span>' +
         '<input class="ts" id="seg_start_' + i + '" value="' + fmt(s.start) + '" oninput="applySeg(' + i + ',\\'start\\')" />' +
-        '<span class="btn-group"><button type="button" onclick="goInput(\\'seg_start_' + i + '\\')">Go</button><button type="button" class="set-btn" onclick="fillCurrent(\\'seg_start_' + i + '\\', ()=>applySeg(' + i + ',\\'start\\'))">Current Time</button></span>' +
+        '<span class="btn-group"><button type="button" onclick="goInput(\\'seg_start_' + i + '\\')">Go</button><button type="button" class="set-btn" onclick="fillCurrent(\\'seg_start_' + i + '\\', ()=>applySeg(' + i + ',\\'start\\'))">Set</button></span>' +
         '<input class="ts" id="seg_end_' + i + '" value="' + fmt(s.end) + '" oninput="applySeg(' + i + ',\\'end\\')" />' +
-        '<span class="btn-group"><button type="button" onclick="goInput(\\'seg_end_' + i + '\\')">Go</button><button type="button" class="set-btn" onclick="fillCurrent(\\'seg_end_' + i + '\\', ()=>applySeg(' + i + ',\\'end\\'))">Current Time</button></span>' +
-        '<button type="button" class="danger" onclick="removePeriod(' + i + ')" title="Remove">×</button>' +
+        '<span class="btn-group"><button type="button" onclick="goInput(\\'seg_end_' + i + '\\')">Go</button><button type="button" class="set-btn" onclick="fillCurrent(\\'seg_end_' + i + '\\', ()=>applySeg(' + i + ',\\'end\\'))">Set</button></span>' +
+        '<button type="button" class="danger" onclick="removePeriod(' + i + ')" title="Remove">&times;</button>' +
       '</div>';
     });
 
     if (STATE.goals.length > 0) {
-      html += '<div class="section-title" style="margin-top:14px"><span>Goals (Raw Video Time)</span></div>';
+      html += '<div class="section-title" style="margin-top:16px"><span>Goals (raw video time)</span></div>';
       STATE.goals.forEach((g, i) => {
         const label = (i + 1) + '. ' + g.team + ' (' + g.score + ')' + (g.scorer ? ' - ' + g.scorer : '');
         html += '<div class="row row-goal">' +
           '<span>' + escapeHtml(label) + '</span>' +
           '<input class="ts" id="goal_' + i + '" value="' + fmt(g.rawTime) + '" oninput="applyGoal(' + i + ', true)" />' +
           '<button type="button" onclick="goInput(\\'goal_' + i + '\\', -3)">Go</button>' +
-          '<button type="button" class="set-btn" onclick="fillCurrent(\\'goal_' + i + '\\', ()=>applyGoal(' + i + ', true))">Current Time</button>' +
+          '<button type="button" class="set-btn" onclick="fillCurrent(\\'goal_' + i + '\\', ()=>applyGoal(' + i + ', true))">Set</button>' +
         '</div>';
       });
     }
 
     html += '<div class="err-banner" id="errBanner"></div>' +
       '<div class="footer">' +
-      '<button type="button" class="danger" onclick="submitAction(\\'cancel\\')">Cancel</button>' +
-      '<button type="button" class="primary" onclick="submitAction(\\'confirm\\')">Confirm &amp; Render Video</button>' +
+      '<button type="button" onclick="submitAction(\\'cancel\\')">' + (STATE.returnUrl ? 'Back to Studio' : 'Cancel') + '</button>' +
+      '<button type="button" class="primary" onclick="submitAction(\\'confirm\\')">' + escapeHtml(STATE.confirmLabel || 'Confirm & render video') + '</button>' +
     '</div>';
     editorCard.innerHTML = html;
   } else {
-    let html = '<div class="field"><label>YouTube Title</label><input id="ytTitle" value="' + escapeAttr(STATE.title) + '" oninput="STATE.title=this.value" /></div>' +
+    let html = '<div class="field"><label>YouTube title</label><input id="ytTitle" value="' + escapeAttr(STATE.title) + '" oninput="STATE.title=this.value" /></div>' +
       '<div class="field"><label>Privacy</label><select id="ytPrivacy" onchange="STATE.privacy=this.value">' +
       ['unlisted', 'private', 'public'].map((p) => '<option value="' + p + '"' + (STATE.privacy === p ? ' selected' : '') + '>' + p + '</option>').join('') +
       '</select></div>' +
-      '<div class="field"><label>Extra Description (above chapters)</label><textarea rows="2" oninput="STATE.extraDescription=this.value">' + escapeHtml(STATE.extraDescription || '') + '</textarea></div>' +
-      '<div class="section-title"><span>YouTube Chapters</span><button type="button" onclick="addChapter()">+ Add</button></div>';
+      '<div class="field"><label>Description note (above chapters)</label><textarea rows="2" oninput="STATE.extraDescription=this.value">' + escapeHtml(STATE.extraDescription || '') + '</textarea></div>' +
+      '<div class="section-title"><span>YouTube chapters</span><button type="button" onclick="addChapter()">+ Add</button></div>';
 
     STATE.chapters.forEach((ch, i) => {
       html += '<div class="row row-chap">' +
         '<input class="ts" id="chap_' + i + '" value="' + escapeAttr(ch.time) + '" oninput="applyChap(' + i + ')" />' +
         '<input value="' + escapeAttr(ch.label) + '" oninput="STATE.chapters[' + i + '].label=this.value" />' +
         '<button type="button" onclick="goInput(\\'chap_' + i + '\\')">Go</button>' +
-        '<button type="button" class="set-btn" onclick="fillCurrent(\\'chap_' + i + '\\', ()=>applyChap(' + i + '))">Current Time</button>' +
-        '<button type="button" class="danger" onclick="STATE.chapters.splice(' + i + ',1);renderEditor()">×</button>' +
+        '<button type="button" class="set-btn" onclick="fillCurrent(\\'chap_' + i + '\\', ()=>applyChap(' + i + '))">Set</button>' +
+        '<button type="button" class="danger" onclick="STATE.chapters.splice(' + i + ',1);renderEditor()">&times;</button>' +
       '</div>';
     });
 
     html += '<div class="err-banner" id="errBanner"></div>' +
       '<div class="footer">' +
-      '<button type="button" class="danger" onclick="submitAction(\\'cancel\\')">Cancel</button>' +
-      '<button type="button" class="primary" onclick="submitAction(\\'confirm\\')">Confirm &amp; Upload to YouTube</button>' +
+      '<button type="button" onclick="submitAction(\\'cancel\\')">Cancel</button>' +
+      '<button type="button" class="primary" onclick="submitAction(\\'confirm\\')">Confirm &amp; upload to YouTube</button>' +
     '</div>';
     editorCard.innerHTML = html;
   }
@@ -471,6 +593,11 @@ function validateAndSyncInputs() {
 
 async function submitAction(action) {
   showError('');
+  if (action === 'cancel' && STATE.returnUrl) {
+    vid.pause();
+    window.location.href = STATE.returnUrl;
+    return;
+  }
   if (action === 'confirm') {
     const err = validateAndSyncInputs();
     if (err) {
@@ -480,20 +607,28 @@ async function submitAction(action) {
   }
   vid.pause();
   const payload = { action, ...STATE };
-  const res = await fetch('/confirm', {
+  const headers = { 'Content-Type': 'application/json' };
+  headers[STATE.tokenHeader || 'X-Review-Token'] = STATE.token || '';
+  const res = await fetch(STATE.postUrl || '/confirm', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Review-Token': STATE.token || '' },
+    headers,
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const text = await res.text();
-    showError(text || ('Server rejected confirmation (' + res.status + ').'));
+    let msg = text;
+    try { const parsed = JSON.parse(text); if (parsed && parsed.error) msg = parsed.error; } catch {}
+    showError(msg || ('Server rejected confirmation (' + res.status + ').'));
+    return;
+  }
+  if (STATE.returnUrl) {
+    window.location.href = STATE.returnUrl;
     return;
   }
   const ov = document.getElementById('doneOverlay');
   document.getElementById('doneMsg').innerHTML = action === 'confirm'
-    ? 'Confirmed! Returning to terminal — you can close this tab.'
-    : 'Cancelled. Returning to terminal — you can close this tab.';
+    ? 'Confirmed — returning to terminal'
+    : 'Cancelled — returning to terminal';
   ov.style.display = 'grid';
 }
 
@@ -519,7 +654,7 @@ export async function openReviewUI(state) {
       const reqUrl = new URL(req.url, `http://${expectedHost}`);
       if (req.method === 'GET' && reqUrl.pathname === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(buildHtml(htmlState));
+        res.end(buildReviewHtml(htmlState));
         return;
       }
       if (req.method === 'GET' && reqUrl.pathname === '/video') {

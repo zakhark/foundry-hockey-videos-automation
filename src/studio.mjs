@@ -1,0 +1,1256 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+import {
+  DEFAULT_SITE_URL,
+  createAnalyticsSession,
+  exportAnalyticsV1,
+  fetchSiteGames,
+  getSiteUrl,
+  loadEnvFiles,
+  mapRawTimeToEdited,
+  normalizeSiteUrl,
+} from './analytics.mjs';
+import { createAnalyticsUiHandler } from './analytics-ui.mjs';
+import {
+  buildReviewHtml,
+  openBrowser,
+  streamVideoWithRanges,
+  validateProcessGoals,
+  validateProcessSegments,
+  validateUploadChapters,
+} from './review-ui.mjs';
+import {
+  LEAGUE_TEAMS,
+  collectSetupStatus,
+  mergeAiProviders,
+  resolveTeamSelection,
+  upsertEnvVars,
+} from './setup.mjs';
+import {
+  JobManager,
+  extractWatchId,
+  generateChaptersFromPlan,
+  parseChaptersText,
+  scanGames,
+  scanSingleGame,
+} from './studio-jobs.mjs';
+import { buildStudioHtml } from './studio-ui.mjs';
+
+const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(SRC_DIR, '..');
+const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+const GAME_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const V1_FILENAME_RE = /^\d+-[a-z0-9-]+\.json$/i;
+const PRIVACY_VALUES = new Set(['public', 'private', 'unlisted']);
+
+function printHelp() {
+  console.log(`Foundry Hockey Video Studio (local web UI)
+
+Usage:
+  npm start [-- --port <n>] [--no-open] [--site-url <url>]
+  node src/studio.mjs [options]
+
+Options:
+  --port <n>        TCP port to listen on (default: 3470, or 0 for random free port)
+  --no-open         Do not automatically open the browser
+  --site-url <url>  Override league site URL (defaults to SITE_URL or league site)
+  -h, --help        Show this help message
+`);
+}
+
+function parseArgs(argv) {
+  const args = {
+    port: 3470,
+    explicitPort: false,
+    openInBrowser: true,
+    siteUrl: null,
+    help: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '-h' || a === '--help') {
+      args.help = true;
+    } else if (a === '--no-open') {
+      args.openInBrowser = false;
+    } else if (a === '--port' && argv[i + 1]) {
+      const n = Number(argv[++i]);
+      if (!Number.isInteger(n) || n < 0 || n > 65535) {
+        throw new Error(`Invalid --port value: ${argv[i]}`);
+      }
+      args.port = n;
+      args.explicitPort = true;
+    } else if (a === '--site-url' && argv[i + 1]) {
+      args.siteUrl = argv[++i];
+    } else {
+      throw new Error(`Unknown option: ${a}`);
+    }
+  }
+  return args;
+}
+
+function readJsonSafe(filePath, fallback = null) {
+  if (!filePath || !fs.existsSync(filePath)) return fallback;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function sendText(res, status, text, contentType = 'text/plain; charset=utf-8') {
+  res.writeHead(status, { 'Content-Type': contentType });
+  res.end(text);
+}
+
+function isValidGameId(id) {
+  return typeof id === 'string' && GAME_ID_RE.test(id);
+}
+
+async function readStudioJsonBody(req, res, expectedHost, studioToken) {
+  const expectedOrigin = `http://${expectedHost}`;
+  if (req.headers.origin && req.headers.origin !== expectedOrigin) {
+    sendJson(res, 403, { error: 'Forbidden origin' });
+    return null;
+  }
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (!ct.startsWith('application/json')) {
+    sendJson(res, 415, { error: 'Content-Type must be application/json' });
+    return null;
+  }
+  if (req.headers['x-studio-token'] !== studioToken) {
+    sendJson(res, 403, { error: 'Invalid studio token' });
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const chunks = [];
+    let bodyBytes = 0;
+    let aborted = false;
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      bodyBytes += chunk.length;
+      if (bodyBytes > MAX_JSON_BODY_BYTES) {
+        aborted = true;
+        sendJson(res, 413, { error: 'Request body too large' });
+        req.destroy();
+        resolve(null);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (aborted) return;
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8') || '{}';
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          sendJson(res, 400, { error: 'Request JSON must be an object' });
+          resolve(null);
+          return;
+        }
+        resolve(parsed);
+      } catch (err) {
+        sendJson(res, 400, { error: `Invalid JSON: ${err.message}` });
+        resolve(null);
+      }
+    });
+    req.on('error', () => resolve(null));
+  });
+}
+
+function buildSuggestedTitle(summary, meta, plan) {
+  const dateStr = summary?.date || plan?.date || meta?.date || '';
+  const teamsStr = summary?.teams || plan?.teams || meta?.teams || `Game ${summary?.id || ''}`;
+  return [dateStr, teamsStr].filter(Boolean).join(' - ');
+}
+
+function getFileSig(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return `1:${st.size}:${st.mtimeMs}`;
+  } catch {
+    return '0';
+  }
+}
+
+export async function startStudioServer({
+  port = 3470,
+  explicitPort = false,
+  host = '127.0.0.1',
+  rootDir = ROOT_DIR,
+  downloadsDir = path.join(rootDir, 'downloads'),
+  siteUrl = null,
+  openInBrowser = true,
+  fetchImpl = fetch,
+} = {}) {
+  if (rootDir === ROOT_DIR) {
+    loadEnvFiles(rootDir);
+  }
+
+  const studioToken = crypto.randomBytes(16).toString('hex');
+  const initialSetup = collectSetupStatus(rootDir);
+  let currentSiteUrl = normalizeSiteUrl(siteUrl || initialSetup.envFile?.siteUrl || getSiteUrl());
+  let siteGamesData = null;
+  let siteGamesError = '';
+
+  const sseClients = new Set();
+  const analyticsHandlers = new Map();
+  const jobManager = new JobManager();
+
+  const gamePaths = (id) => ({
+    rawPath: path.join(downloadsDir, `${id}.mp4`),
+    editedPath: path.join(downloadsDir, `${id}.edited.mp4`),
+    metaPath: path.join(downloadsDir, `${id}.meta.json`),
+    planPath: path.join(downloadsDir, `${id}.plan.json`),
+    chaptersPath: path.join(downloadsDir, `${id}.chapters.txt`),
+    annotationsPath: path.join(downloadsDir, `${id}.annotations.json`),
+    analyticsJsonPath: path.join(downloadsDir, `${id}.analytics.json`),
+    analyticsHtmlPath: path.join(downloadsDir, `${id}.analytics.html`),
+  });
+
+  const getAnalyticsSignature = (id) => {
+    const p = gamePaths(id);
+    return [
+      getFileSig(p.planPath),
+      getFileSig(p.editedPath),
+      getFileSig(p.rawPath),
+      getFileSig(p.metaPath),
+      getFileSig(p.annotationsPath),
+      getFileSig(p.analyticsJsonPath),
+      getFileSig(path.join(rootDir, '.env')),
+      getFileSig(path.join(rootDir, '.auth', 'ai.json')),
+      currentSiteUrl,
+    ].join('|');
+  };
+
+  const invalidateAnalyticsHandler = (id) => {
+    if (id) analyticsHandlers.delete(id);
+  };
+
+  const broadcastSse = (eventName, data) => {
+    const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.write(payload);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  };
+
+  const buildAppState = () => {
+    const { games, availableFromSite } = scanGames({
+      downloadsDir,
+      siteGames: siteGamesData,
+    });
+    const setup = collectSetupStatus(rootDir);
+    const { activeJob, recentJobs } = jobManager.getSnapshot();
+    return {
+      games,
+      availableFromSite,
+      siteGamesError,
+      siteUrl: currentSiteUrl,
+      teams: LEAGUE_TEAMS,
+      setup,
+      activeJob,
+      recentJobs,
+    };
+  };
+
+  const refreshSiteGames = async () => {
+    try {
+      const res = await fetchSiteGames(currentSiteUrl, { fetchImpl, timeoutMs: 2500 });
+      siteGamesData = res.data;
+      siteGamesError = '';
+      analyticsHandlers.clear();
+      return { ok: true };
+    } catch (err) {
+      siteGamesError = err.message || 'Failed to fetch games.json';
+      return { ok: false, error: siteGamesError };
+    }
+  };
+
+  jobManager.subscribe((eventName, data) => {
+    broadcastSse(eventName, data);
+    if (eventName === 'job-finished') {
+      if (data?.gameId) invalidateAnalyticsHandler(data.gameId);
+      broadcastSse('state', buildAppState());
+    }
+  });
+
+  const sseKeepalive = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        client.write(': ping\n\n');
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 25000);
+  sseKeepalive.unref();
+
+  let listeningPort = 0;
+  let closing = false;
+  let server;
+
+  const closeAll = async () => {
+    if (closing) return;
+    closing = true;
+    clearInterval(sseKeepalive);
+    for (const client of sseClients) {
+      try {
+        client.end();
+      } catch {}
+    }
+    sseClients.clear();
+    jobManager.disposeAll();
+    if (!server) return;
+    await new Promise((resolve) => server.close(() => resolve()));
+  };
+
+  const getOrCreateAnalyticsHandler = async (id, forceCheckSig = false) => {
+    const p = gamePaths(id);
+    const videoPath = fs.existsSync(p.editedPath) ? p.editedPath : p.rawPath;
+    if (!fs.existsSync(videoPath) || !fs.existsSync(p.planPath)) {
+      return null;
+    }
+    const existing = analyticsHandlers.get(id);
+    const sig = getAnalyticsSignature(id);
+    if (existing && (!forceCheckSig || existing.sig === sig)) {
+      return existing.handler;
+    }
+
+    const session = await createAnalyticsSession({
+      videoPath,
+      planPath: p.planPath,
+      metaPath: p.metaPath,
+      outPrefix: path.join(downloadsDir, id),
+      siteUrl: currentSiteUrl,
+      cachedGames: siteGamesData,
+      reportUrlOverride: `/game/${encodeURIComponent(id)}/report`,
+    });
+    const handler = createAnalyticsUiHandler({
+      ...session,
+      basePath: `/game/${encodeURIComponent(id)}/analytics`,
+      returnUrl: `/#/game/${encodeURIComponent(id)}/analytics`,
+      onClose: () => {},
+    });
+    analyticsHandlers.set(id, { handler, sig });
+    return handler;
+  };
+
+  server = http.createServer(async (req, res) => {
+    const expectedHost = `${host}:${listeningPort}`;
+    if (req.headers.host !== expectedHost) {
+      sendText(res, 403, 'Forbidden host');
+      return;
+    }
+
+    const reqUrl = new URL(req.url, `http://${expectedHost}`);
+    const pathname = reqUrl.pathname;
+
+    // Embedded Analytics UI routes (validate their own token/host inside createAnalyticsUiHandler)
+    const analyticsMatch = pathname.match(/^\/game\/([^/]+)\/analytics(\/.*)?$/);
+    if (analyticsMatch) {
+      let id;
+      try {
+        id = decodeURIComponent(analyticsMatch[1]);
+      } catch {
+        sendText(res, 400, 'Invalid game id');
+        return;
+      }
+      if (!isValidGameId(id)) {
+        sendText(res, 400, 'Invalid game id');
+        return;
+      }
+      const tail = analyticsMatch[2] || '';
+      if (tail === '') {
+        res.writeHead(302, { Location: `/game/${encodeURIComponent(id)}/analytics/` });
+        res.end();
+        return;
+      }
+      try {
+        const isHtmlPage = req.method === 'GET' && tail === '/';
+        const handler = await getOrCreateAnalyticsHandler(id, isHtmlPage);
+        if (!handler) {
+          sendText(res, 404, 'Video or analysis plan not found for analytics UI.');
+          return;
+        }
+        await handler.handleRequest(req, res, expectedHost);
+      } catch (err) {
+        sendText(res, 500, err.message || 'Analytics UI error');
+      }
+      return;
+    }
+
+    // Main SPA HTML
+    if (req.method === 'GET' && pathname === '/') {
+      const html = buildStudioHtml({
+        token: studioToken,
+        ...buildAppState(),
+      });
+      sendText(res, 200, html, 'text/html; charset=utf-8');
+      return;
+    }
+
+    // Embedded Cut & Goal Review HTML (Step 2)
+    const reviewMatch = pathname.match(/^\/game\/([^/]+)\/review-cuts$/);
+    if (req.method === 'GET' && reviewMatch) {
+      let id;
+      try {
+        id = decodeURIComponent(reviewMatch[1]);
+      } catch {
+        sendText(res, 400, 'Invalid game id');
+        return;
+      }
+      if (!isValidGameId(id)) {
+        sendText(res, 400, 'Invalid game id');
+        return;
+      }
+      const p = gamePaths(id);
+      const plan = readJsonSafe(p.planPath, null);
+      const meta = readJsonSafe(p.metaPath, {});
+      if (!fs.existsSync(p.rawPath) || !plan) {
+        sendText(res, 404, 'Raw video or .plan.json not found for cut review.');
+        return;
+      }
+      const html = buildReviewHtml({
+        mode: 'process',
+        videoPath: p.rawPath,
+        duration: plan.duration,
+        transitionSec: plan.transitionSec ?? 0.5,
+        date: plan.date || meta?.date || '',
+        teams: plan.teams || meta?.teams || `Game ${id}`,
+        segments: plan.segments || [],
+        goals: plan.goals || [],
+        videoUrl: `/api/games/${encodeURIComponent(id)}/video?kind=raw`,
+        postUrl: `/api/games/${encodeURIComponent(id)}/plan`,
+        tokenHeader: 'X-Studio-Token',
+        token: studioToken,
+        returnUrl: `/#/game/${encodeURIComponent(id)}/process`,
+        confirmLabel: 'Save Cuts & Return to Studio',
+      });
+      sendText(res, 200, html, 'text/html; charset=utf-8');
+      return;
+    }
+
+    // Standalone generated HTML heatmap report for a game
+    const reportMatch = pathname.match(/^\/game\/([^/]+)\/report$/);
+    if (req.method === 'GET' && reportMatch) {
+      let id;
+      try {
+        id = decodeURIComponent(reportMatch[1]);
+      } catch {
+        sendText(res, 400, 'Invalid game id');
+        return;
+      }
+      if (!isValidGameId(id)) {
+        sendText(res, 400, 'Invalid game id');
+        return;
+      }
+      const p = gamePaths(id);
+      if (!fs.existsSync(p.analyticsHtmlPath)) {
+        sendText(res, 404, 'Heatmap report not generated yet.');
+        return;
+      }
+      sendText(res, 200, fs.readFileSync(p.analyticsHtmlPath, 'utf8'), 'text/html; charset=utf-8');
+      return;
+    }
+
+    // SSE live events stream
+    if (req.method === 'GET' && pathname === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      });
+      res.write(`event: state\ndata: ${JSON.stringify(buildAppState())}\n\n`);
+      sseClients.add(res);
+      req.on('close', () => {
+        sseClients.delete(res);
+      });
+      return;
+    }
+
+    // State & Setup GET endpoints
+    if (req.method === 'GET' && pathname === '/api/state') {
+      sendJson(res, 200, buildAppState());
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/api/setup') {
+      const refreshDeps = reqUrl.searchParams.get('refresh') === '1';
+      sendJson(res, 200, collectSetupStatus(rootDir, { refreshDependencies: refreshDeps }));
+      return;
+    }
+
+    // Game detail GET
+    const gameDetailMatch = pathname.match(/^\/api\/games\/([^/]+)$/);
+    if (req.method === 'GET' && gameDetailMatch) {
+      let id;
+      try {
+        id = decodeURIComponent(gameDetailMatch[1]);
+      } catch {
+        sendJson(res, 400, { error: 'Invalid game id' });
+        return;
+      }
+      if (!isValidGameId(id)) {
+        sendJson(res, 400, { error: 'Invalid game id' });
+        return;
+      }
+      let summary = scanSingleGame({ id, downloadsDir, siteGames: siteGamesData });
+      if (!summary) {
+        const siteList = Array.isArray(siteGamesData?.games) ? siteGamesData.games : [];
+        const siteMatch = siteList.find((sg) => sg && String(sg.blackbearId) === id);
+        const stubTeams = siteMatch ? `${siteMatch.away} vs ${siteMatch.home}` : `Game ${id}`;
+        summary = {
+          id,
+          date: siteMatch?.date || '',
+          teams: stubTeams,
+          away: siteMatch?.away || '',
+          home: siteMatch?.home || '',
+          location: '',
+          leagueGameNum: siteMatch?.num ?? null,
+          season: siteGamesData?.season ?? null,
+          ttsGameId: siteMatch?.ttsGameId ?? null,
+          blackbearId: /^\d+$/.test(id) ? Number(id) : null,
+          youtubeUrl: '',
+          files: {
+            raw: { exists: false, size: 0, sizeMb: 0 },
+            edited: { exists: false, size: 0, sizeMb: 0 },
+            meta: false,
+            plan: false,
+            chapters: false,
+            annotations: false,
+            analyticsJson: false,
+            analyticsHtml: false,
+            v1Files: [],
+          },
+          counts: { planGoals: 0, annotatedGoals: 0, analyzedGoals: 0, verifiedGoals: 0 },
+          steps: {
+            download: false,
+            analyze: false,
+            render: false,
+            upload: false,
+            analytics: false,
+            export: false,
+          },
+          nextStep: 'download',
+          updatedAtMs: 0,
+        };
+      }
+      const p = gamePaths(id);
+      const meta = readJsonSafe(p.metaPath, null);
+      const plan = readJsonSafe(p.planPath, null);
+      const chaptersText = fs.existsSync(p.chaptersPath) ? fs.readFileSync(p.chaptersPath, 'utf8') : '';
+      const chapters = parseChaptersText(chaptersText);
+      sendJson(res, 200, {
+        summary,
+        meta,
+        plan,
+        chaptersText,
+        chapters,
+        suggestedTitle: buildSuggestedTitle(summary, meta, plan),
+      });
+      return;
+    }
+
+    // Game video stream (raw or edited)
+    const videoMatch = pathname.match(/^\/api\/games\/([^/]+)\/video$/);
+    if (req.method === 'GET' && videoMatch) {
+      let id;
+      try {
+        id = decodeURIComponent(videoMatch[1]);
+      } catch {
+        sendText(res, 400, 'Invalid game id');
+        return;
+      }
+      if (!isValidGameId(id)) {
+        sendText(res, 400, 'Invalid game id');
+        return;
+      }
+      const kind = reqUrl.searchParams.get('kind') === 'raw' ? 'raw' : 'edited';
+      const p = gamePaths(id);
+      const filePath = kind === 'raw' ? p.rawPath : p.editedPath;
+      if (!fs.existsSync(filePath)) {
+        sendText(res, 404, 'Video file not found');
+        return;
+      }
+      streamVideoWithRanges(req, res, filePath);
+      return;
+    }
+
+    // Download exported analytics-v1 JSON file
+    const v1Match = pathname.match(/^\/api\/games\/([^/]+)\/v1\/([^/]+)$/);
+    if (req.method === 'GET' && v1Match) {
+      let id;
+      let filename;
+      try {
+        id = decodeURIComponent(v1Match[1]);
+        filename = decodeURIComponent(v1Match[2]);
+      } catch {
+        sendJson(res, 400, { error: 'Invalid request parameters' });
+        return;
+      }
+      if (!isValidGameId(id) || !V1_FILENAME_RE.test(filename)) {
+        sendJson(res, 400, { error: 'Invalid game id or v1 filename' });
+        return;
+      }
+      const filePath = path.join(downloadsDir, filename);
+      if (!fs.existsSync(filePath)) {
+        sendJson(res, 404, { error: `File not found: ${filename}` });
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+      });
+      res.end(fs.readFileSync(filePath, 'utf8'));
+      return;
+    }
+
+    // All Studio POST endpoints enforce origin, JSON content-type, and X-Studio-Token
+    if (req.method === 'POST') {
+      const body = await readStudioJsonBody(req, res, expectedHost, studioToken);
+      if (!body) return;
+
+      // Download BlackBear TV video
+      if (pathname === '/api/games/download') {
+        const rawTarget = String(body.target || '').trim();
+        const watchId = extractWatchId(rawTarget);
+        if (!watchId || !isValidGameId(watchId)) {
+          sendJson(res, 400, { error: 'Enter a valid BlackBear TV watch URL or numeric Watch ID.' });
+          return;
+        }
+        fs.mkdirSync(downloadsDir, { recursive: true });
+        const outPath = path.join(downloadsDir, `${watchId}.mp4`);
+        const cliTarget = /^\d+$/.test(rawTarget) ? `https://blackbearsports.tv/watch/${watchId}` : rawTarget;
+        const args = [cliTarget, '--out', outPath];
+        if (body.headed) args.push('--headed');
+        try {
+          const job = jobManager.start({
+            type: 'download',
+            gameId: watchId,
+            label: `Download Watch #${watchId}`,
+            scriptPath: path.join(SRC_DIR, 'download.mjs'),
+            args,
+            cwd: rootDir,
+          });
+          sendJson(res, 200, { ok: true, watchId, job });
+        } catch (err) {
+          sendJson(res, err.statusCode || 500, { error: err.message });
+        }
+        return;
+      }
+
+      // Analyze raw video to create .plan.json
+      const analyzeMatch = pathname.match(/^\/api\/games\/([^/]+)\/analyze$/);
+      if (analyzeMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(analyzeMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (!isValidGameId(id)) {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        const p = gamePaths(id);
+        if (!fs.existsSync(p.rawPath)) {
+          sendJson(res, 400, { error: `Raw video ${id}.mp4 not found. Download it first.` });
+          return;
+        }
+        const args = [p.rawPath, '--analyze-only', '--yes'];
+        if (Number.isFinite(Number(body.transitionSec)) && Number(body.transitionSec) >= 0) {
+          args.push('--transition', String(Number(body.transitionSec)));
+        }
+        if (Number.isFinite(Number(body.endBlurSec)) && Number(body.endBlurSec) >= 0) {
+          args.push('--end-blur', String(Number(body.endBlurSec)));
+        }
+        if (Number.isFinite(Number(body.postGameSec)) && Number(body.postGameSec) >= 0) {
+          args.push('--post-game', String(Number(body.postGameSec)));
+        }
+        if (Number.isFinite(Number(body.chapterLeadSec)) && Number(body.chapterLeadSec) >= 0) {
+          args.push('--chapter-lead', String(Number(body.chapterLeadSec)));
+        }
+        if (body.forceFallback) {
+          args.push('--force-fallback');
+        }
+        try {
+          const job = jobManager.start({
+            type: 'analyze',
+            gameId: id,
+            label: `Analyze Watch #${id}`,
+            scriptPath: path.join(SRC_DIR, 'process.mjs'),
+            args,
+            cwd: rootDir,
+          });
+          sendJson(res, 200, { ok: true, job });
+        } catch (err) {
+          sendJson(res, err.statusCode || 500, { error: err.message });
+        }
+        return;
+      }
+
+      // Save updated cut plan from embedded review-ui
+      const planMatch = pathname.match(/^\/api\/games\/([^/]+)\/plan$/);
+      if (planMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(planMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (!isValidGameId(id)) {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (body.action === 'cancel') {
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        const p = gamePaths(id);
+        const existingPlan = readJsonSafe(p.planPath, null);
+        if (!existingPlan) {
+          sendJson(res, 404, { error: `Plan file ${id}.plan.json not found.` });
+          return;
+        }
+        const transitionSec = Number.isFinite(Number(body.transitionSec))
+          ? Math.max(0, Number(body.transitionSec))
+          : Number(existingPlan.transitionSec) || 0;
+        const segments = Array.isArray(body.segments) ? body.segments : existingPlan.segments;
+        const goals = Array.isArray(body.goals) ? body.goals : existingPlan.goals;
+
+        const segErr = validateProcessSegments(segments, existingPlan.duration, transitionSec);
+        if (segErr) {
+          sendJson(res, 400, { error: segErr });
+          return;
+        }
+        const goalErr = validateProcessGoals(goals, segments);
+        if (goalErr) {
+          sendJson(res, 400, { error: goalErr });
+          return;
+        }
+
+        const updatedGoals = (goals || []).map((g) => ({
+          ...g,
+          editedTime: Number(mapRawTimeToEdited(g.rawTime, segments, transitionSec).toFixed(2)),
+        }));
+
+        const updatedPlan = {
+          ...existingPlan,
+          ...(typeof body.date === 'string' && body.date ? { date: body.date } : {}),
+          ...(typeof body.teams === 'string' && body.teams ? { teams: body.teams } : {}),
+          transitionSec,
+          ...(Number.isFinite(Number(body.endBlurSec)) ? { endBlurSec: Math.max(0, Number(body.endBlurSec)) } : {}),
+          ...(Number.isFinite(Number(body.chapterLeadSec)) ? { chapterLeadSec: Math.max(0, Number(body.chapterLeadSec)) } : {}),
+          segments,
+          goals: updatedGoals,
+        };
+
+        fs.writeFileSync(p.planPath, JSON.stringify(updatedPlan, null, 2) + '\n', 'utf8');
+        const leadSec = Number.isFinite(Number(updatedPlan.chapterLeadSec)) ? Number(updatedPlan.chapterLeadSec) : 5;
+        fs.writeFileSync(p.chaptersPath, generateChaptersFromPlan(updatedPlan, leadSec), 'utf8');
+        invalidateAnalyticsHandler(id);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // Render edited video from .plan.json
+      const renderMatch = pathname.match(/^\/api\/games\/([^/]+)\/render$/);
+      if (renderMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(renderMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (!isValidGameId(id)) {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        const p = gamePaths(id);
+        const plan = readJsonSafe(p.planPath, null);
+        if (!fs.existsSync(p.rawPath) || !plan) {
+          sendJson(res, 400, { error: 'Raw video and .plan.json are required before rendering.' });
+          return;
+        }
+
+        const nextTransition = Number.isFinite(Number(body.transitionSec))
+          ? Math.max(0, Number(body.transitionSec))
+          : Number(plan.transitionSec) || 0;
+        const nextEndBlur = Number.isFinite(Number(body.endBlurSec))
+          ? Math.max(0, Number(body.endBlurSec))
+          : plan.endBlurSec;
+        const nextChapLead = Number.isFinite(Number(body.chapterLeadSec))
+          ? Math.max(0, Number(body.chapterLeadSec))
+          : Number(plan.chapterLeadSec) || 5;
+
+        const updatedGoals = (plan.goals || []).map((g) => ({
+          ...g,
+          editedTime: Number(mapRawTimeToEdited(g.rawTime, plan.segments, nextTransition).toFixed(2)),
+        }));
+        const updatedPlan = {
+          ...plan,
+          transitionSec: nextTransition,
+          ...(nextEndBlur !== undefined ? { endBlurSec: nextEndBlur } : {}),
+          chapterLeadSec: nextChapLead,
+          goals: updatedGoals,
+        };
+        fs.writeFileSync(p.planPath, JSON.stringify(updatedPlan, null, 2) + '\n', 'utf8');
+        fs.writeFileSync(p.chaptersPath, generateChaptersFromPlan(updatedPlan, nextChapLead), 'utf8');
+
+        const expectedDurationSec = (updatedPlan.segments || []).reduce(
+          (sum, seg) => sum + Math.max(0, Number(seg.end) - Number(seg.start)),
+          0
+        );
+        const args = [p.rawPath, '--plan', p.planPath, '--out', p.editedPath, '--yes'];
+        if (body.upscale && ['1080p', '1440p', '4k'].includes(String(body.upscale).toLowerCase())) {
+          args.push('--upscale', String(body.upscale).toLowerCase());
+        }
+        try {
+          const job = jobManager.start({
+            type: 'render',
+            gameId: id,
+            label: `Render Watch #${id}`,
+            scriptPath: path.join(SRC_DIR, 'process.mjs'),
+            args,
+            cwd: rootDir,
+            progressContext: { expectedDurationSec },
+          });
+          sendJson(res, 200, { ok: true, job });
+        } catch (err) {
+          sendJson(res, err.statusCode || 500, { error: err.message });
+        }
+        return;
+      }
+
+      // Save .chapters.txt
+      const chaptersMatch = pathname.match(/^\/api\/games\/([^/]+)\/chapters$/);
+      if (chaptersMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(chaptersMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (!isValidGameId(id)) {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        const rawText = String(body.chaptersText || '');
+        const chapters = parseChaptersText(rawText);
+        if (chapters.length > 0) {
+          const errMsg = validateUploadChapters(chapters);
+          if (errMsg) {
+            sendJson(res, 400, { error: errMsg });
+            return;
+          }
+        }
+        const p = gamePaths(id);
+        fs.mkdirSync(downloadsDir, { recursive: true });
+        fs.writeFileSync(p.chaptersPath, rawText.trim() ? rawText.trimEnd() + '\n' : '', 'utf8');
+        sendJson(res, 200, { ok: true, chapters });
+        return;
+      }
+
+      // Upload video to YouTube
+      const uploadMatch = pathname.match(/^\/api\/games\/([^/]+)\/upload$/);
+      if (uploadMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(uploadMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (!isValidGameId(id)) {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        const p = gamePaths(id);
+        const videoPath = fs.existsSync(p.editedPath) ? p.editedPath : p.rawPath;
+        if (!fs.existsSync(videoPath)) {
+          sendJson(res, 400, { error: 'No video file found to upload.' });
+          return;
+        }
+        const privacy = PRIVACY_VALUES.has(String(body.privacy || '').toLowerCase())
+          ? String(body.privacy).toLowerCase()
+          : 'unlisted';
+
+        if (body.chaptersText !== undefined) {
+          const rawText = String(body.chaptersText || '');
+          const chapters = parseChaptersText(rawText);
+          if (chapters.length > 0) {
+            const errMsg = validateUploadChapters(chapters);
+            if (errMsg) {
+              sendJson(res, 400, { error: errMsg });
+              return;
+            }
+          }
+          fs.writeFileSync(p.chaptersPath, rawText.trim() ? rawText.trimEnd() + '\n' : '', 'utf8');
+        }
+
+        const args = [videoPath, '--yes', '--privacy', privacy];
+        if (body.title && String(body.title).trim()) {
+          args.push('--title', String(body.title).trim());
+        }
+        if (body.extraDescription && String(body.extraDescription).trim()) {
+          args.push('--description', String(body.extraDescription).trim());
+        }
+        if (fs.existsSync(p.chaptersPath)) {
+          args.push('--chapters', p.chaptersPath);
+        }
+
+        try {
+          const job = jobManager.start({
+            type: 'upload',
+            gameId: id,
+            label: `Upload Watch #${id}`,
+            scriptPath: path.join(SRC_DIR, 'upload.mjs'),
+            args,
+            cwd: rootDir,
+          });
+          sendJson(res, 200, { ok: true, job });
+        } catch (err) {
+          sendJson(res, err.statusCode || 500, { error: err.message });
+        }
+        return;
+      }
+
+      // Export schema-validated analytics-v1 JSON
+      const exportMatch = pathname.match(/^\/api\/games\/([^/]+)\/export-v1$/);
+      if (exportMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(exportMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (!isValidGameId(id)) {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        const p = gamePaths(id);
+        const report = readJsonSafe(p.analyticsJsonPath, null);
+        if (!report) {
+          sendJson(res, 400, {
+            error: `${id}.analytics.json not found. Tag shot pins and save in Step 4 (Goal Analytics) first.`,
+          });
+          return;
+        }
+        const meta = readJsonSafe(p.metaPath, {});
+        const plan = readJsonSafe(p.planPath, null);
+        try {
+          const result = await exportAnalyticsV1({
+            report,
+            meta,
+            plan,
+            outDir: downloadsDir,
+            siteUrl: currentSiteUrl,
+            gameNumOverride: body.gameNum ?? null,
+            submittedByTeam: body.submittedByTeam ? String(body.submittedByTeam).trim() : null,
+            youtubeUrl: body.youtubeUrl ? String(body.youtubeUrl).trim() : null,
+            forceVerified: Boolean(body.forceVerified),
+            cachedGames: siteGamesData,
+            fetchImpl,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            filename: result.filename,
+            outV1Path: result.outV1Path,
+            repoDest: result.repoDest,
+            repoDir: result.repoDir,
+            season: result.season,
+            data: result.v1,
+            warnings: result.warnings || [],
+          });
+        } catch (err) {
+          sendJson(res, 400, { error: err.message });
+        }
+        return;
+      }
+
+      // Cancel / stdin for active jobs
+      const cancelMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+      if (cancelMatch) {
+        const jobId = decodeURIComponent(cancelMatch[1]);
+        const ok = jobManager.cancel(jobId);
+        sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'Active job not found' });
+        return;
+      }
+
+      const stdinMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/stdin$/);
+      if (stdinMatch) {
+        const jobId = decodeURIComponent(stdinMatch[1]);
+        const ok = jobManager.sendInput(jobId, body.data ?? '\n');
+        sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'Job stdin is not available' });
+        return;
+      }
+
+      // Refresh league games.json
+      if (pathname === '/api/refresh-site-games') {
+        const r = await refreshSiteGames();
+        sendJson(res, 200, { ok: r.ok, siteGamesError });
+        return;
+      }
+
+      // Setup: update root .env (TEAM_NAME, SITE_URL)
+      if (pathname === '/api/setup/env') {
+        let nextTeam = undefined;
+        if (body.teamName !== undefined) {
+          const rawTeam = String(body.teamName).trim();
+          if (rawTeam === '') {
+            nextTeam = '';
+          } else {
+            const resolved = resolveTeamSelection(rawTeam);
+            if (resolved.action === 'invalid') {
+              sendJson(res, 400, { error: resolved.error });
+              return;
+            }
+            nextTeam = resolved.action === 'clear' ? '' : resolved.team;
+          }
+        }
+
+        let nextSiteUrl = undefined;
+        let siteUrlChanged = false;
+        if (body.siteUrl !== undefined) {
+          const rawSite = String(body.siteUrl).trim();
+          if (rawSite === '') {
+            nextSiteUrl = '';
+          } else if (!/^https?:\/\/\S+/i.test(rawSite)) {
+            sendJson(res, 400, { error: 'SITE_URL must start with http:// or https://' });
+            return;
+          } else {
+            nextSiteUrl = normalizeSiteUrl(rawSite);
+          }
+          const resolvedNewUrl = nextSiteUrl || DEFAULT_SITE_URL;
+          if (resolvedNewUrl !== currentSiteUrl) {
+            siteUrlChanged = true;
+            currentSiteUrl = resolvedNewUrl;
+          }
+        }
+
+        const envPath = path.join(rootDir, '.env');
+        const existingEnv = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
+        const updates = {};
+        if (nextTeam !== undefined) updates.TEAM_NAME = nextTeam;
+        if (nextSiteUrl !== undefined) updates.SITE_URL = nextSiteUrl;
+        const updatedText = upsertEnvVars(existingEnv, updates);
+        fs.mkdirSync(rootDir, { recursive: true });
+        fs.writeFileSync(envPath, updatedText, 'utf8');
+
+        if (rootDir === ROOT_DIR) {
+          if (nextTeam !== undefined) {
+            if (nextTeam) process.env.TEAM_NAME = nextTeam;
+            else delete process.env.TEAM_NAME;
+          }
+          if (nextSiteUrl !== undefined) {
+            if (nextSiteUrl) process.env.SITE_URL = nextSiteUrl;
+            else delete process.env.SITE_URL;
+          }
+        }
+
+        analyticsHandlers.clear();
+        if (siteUrlChanged) {
+          await refreshSiteGames();
+        }
+        sendJson(res, 200, { ok: true, setup: collectSetupStatus(rootDir) });
+        return;
+      }
+
+      // Setup: update .auth/ai.json
+      if (pathname === '/api/setup/ai') {
+        if (!body.providers || typeof body.providers !== 'object' || Array.isArray(body.providers)) {
+          sendJson(res, 400, { error: 'providers must be an object map' });
+          return;
+        }
+        const aiPath = path.join(rootDir, '.auth', 'ai.json');
+        const existing = readJsonSafe(aiPath, { providers: [] });
+        const merged = mergeAiProviders(existing, body.providers);
+        fs.mkdirSync(path.dirname(aiPath), { recursive: true });
+        fs.writeFileSync(aiPath, JSON.stringify(merged, null, 2) + '\n', 'utf8');
+        analyticsHandlers.clear();
+        sendJson(res, 200, { ok: true, setup: collectSetupStatus(rootDir) });
+        return;
+      }
+
+      // Setup: install .auth/youtube-client.json
+      if (pathname === '/api/setup/youtube-client') {
+        let parsed = null;
+        if (body.clientJson && typeof body.clientJson === 'object') {
+          parsed = body.clientJson;
+        } else if (typeof body.sourcePath === 'string' && body.sourcePath.trim()) {
+          const cleanedPath = path.resolve(body.sourcePath.trim().replace(/^["']|["']$/g, ''));
+          if (!fs.existsSync(cleanedPath)) {
+            sendJson(res, 400, { error: `File not found: ${cleanedPath}` });
+            return;
+          }
+          try {
+            parsed = JSON.parse(fs.readFileSync(cleanedPath, 'utf8'));
+          } catch (err) {
+            sendJson(res, 400, { error: `Invalid JSON file: ${err.message}` });
+            return;
+          }
+        } else {
+          sendJson(res, 400, { error: 'Provide sourcePath or clientJson.' });
+          return;
+        }
+
+        const creds = parsed?.installed || parsed?.web;
+        if (!creds?.client_id || !creds?.client_secret) {
+          sendJson(res, 400, {
+            error: 'JSON does not look like a Google OAuth Desktop client secret (missing client_id/client_secret).',
+          });
+          return;
+        }
+
+        const destPath = path.join(rootDir, '.auth', 'youtube-client.json');
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        fs.writeFileSync(destPath, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
+        sendJson(res, 200, { ok: true, setup: collectSetupStatus(rootDir) });
+        return;
+      }
+
+      // Setup: launch interactive BlackBear TV login job
+      if (pathname === '/api/setup/login') {
+        try {
+          const job = jobManager.start({
+            type: 'login',
+            gameId: null,
+            label: 'BlackBear TV Login',
+            scriptPath: path.join(SRC_DIR, 'download.mjs'),
+            args: ['--login'],
+            cwd: rootDir,
+            allowStdin: true,
+          });
+          sendJson(res, 200, { ok: true, job });
+        } catch (err) {
+          sendJson(res, err.statusCode || 500, { error: err.message });
+        }
+        return;
+      }
+
+      // Setup: launch interactive YouTube OAuth flow
+      if (pathname === '/api/setup/yt-auth') {
+        try {
+          const job = jobManager.start({
+            type: 'yt-auth',
+            gameId: null,
+            label: 'YouTube OAuth',
+            scriptPath: path.join(SRC_DIR, 'upload.mjs'),
+            args: ['--auth'],
+            cwd: rootDir,
+          });
+          sendJson(res, 200, { ok: true, job });
+        } catch (err) {
+          sendJson(res, err.statusCode || 500, { error: err.message });
+        }
+        return;
+      }
+
+      // Graceful shutdown
+      if (pathname === '/api/shutdown') {
+        sendJson(res, 200, { ok: true });
+        setImmediate(() => {
+          closeAll().catch(() => {});
+        });
+        return;
+      }
+    }
+
+    sendJson(res, 404, { error: 'Not found' });
+  });
+
+  const listenOnPort = (targetPort) =>
+    new Promise((resolve, reject) => {
+      const onError = (err) => {
+        server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.off('error', onError);
+        listeningPort = server.address().port;
+        resolve(listeningPort);
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(targetPort, host);
+    });
+
+  try {
+    await listenOnPort(port);
+  } catch (err) {
+    if (!explicitPort && port !== 0 && err?.code === 'EADDRINUSE') {
+      await listenOnPort(0);
+    } else {
+      clearInterval(sseKeepalive);
+      throw err;
+    }
+  }
+
+  await refreshSiteGames();
+  const url = `http://${host}:${listeningPort}/`;
+
+  if (openInBrowser) {
+    console.log(`Foundry Hockey Studio running at ${url}`);
+    console.log('Press Ctrl+C in terminal or click "Stop Server" in the browser to shut down.');
+    openBrowser(url);
+  }
+
+  return {
+    server,
+    port: listeningPort,
+    url,
+    token: studioToken,
+    close: closeAll,
+  };
+}
+
+const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isCliEntry) {
+  let cliArgs;
+  try {
+    cliArgs = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+
+  if (cliArgs.help) {
+    printHelp();
+    process.exit(0);
+  }
+
+  const studio = await startStudioServer({
+    port: cliArgs.port,
+    explicitPort: cliArgs.explicitPort,
+    openInBrowser: cliArgs.openInBrowser,
+    siteUrl: cliArgs.siteUrl,
+  });
+
+  const shutdownAndExit = async () => {
+    await studio.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdownAndExit);
+  process.on('SIGTERM', shutdownAndExit);
+}

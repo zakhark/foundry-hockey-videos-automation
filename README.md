@@ -11,7 +11,7 @@ Automates your post-game workflow from `blackbearsports.tv` to YouTube:
 ## Part 1: One-Time Setup
 
 ### 1. Install dependencies
-Make sure **Node.js 20.11+**, **`yt-dlp`**, and **`FFmpeg`** are installed.
+Make sure **Node.js 22+**, **`yt-dlp`**, and **`FFmpeg`** are installed.
 
 **Windows (`winget`):**
 ```powershell

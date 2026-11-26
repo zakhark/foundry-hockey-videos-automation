@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=20.11.0"
+    "node": ">=22.0.0"
   },
   "scripts": {
     "test": "node --test",
@@ -21,9 +21,9 @@
     "analytics": "node src/analytics.mjs"
   },
   "dependencies": {
-    "googleapis": "^144.0.0",
-    "playwright": "^1.50.0",
+    "googleapis": "^190.0.0",
+    "playwright": "^1.65.1",
     "pngjs": "^7.0.0",
-    "tesseract.js": "^6.0.0"
+    "tesseract.js": "^7.0.0"
   }
 }

@@ -3,7 +3,11 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20.11.0"
+  },
   "scripts": {
+    "test": "node --test",
     "setup": "node src/setup.mjs",
     "start": "node src/studio.mjs",
     "studio": "node src/studio.mjs",

@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  macos-smoke-test:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install keg-only ffmpeg-full
+        run: brew install ffmpeg-full
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run cross-platform and titled render smoke tests
+        run: npm test
+
+      - name: Verify setup check detects ffmpeg-full with drawtext
+        run: npm run setup -- --check

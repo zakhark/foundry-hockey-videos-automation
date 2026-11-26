@@ -2,57 +2,252 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
-function findWingetBinary(exeName) {
+function findWingetBinary(exeName, pkgHint = 'ffmpeg') {
   const localAppData = process.env.LOCALAPPDATA;
   if (!localAppData) return null;
   const packagesDir = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
   if (!fs.existsSync(packagesDir)) return null;
 
-  for (const pkg of fs.readdirSync(packagesDir)) {
-    if (!pkg.toLowerCase().includes('ffmpeg')) continue;
-    const pkgPath = path.join(packagesDir, pkg);
-    const stack = [pkgPath];
-    while (stack.length > 0) {
-      const dir = stack.pop();
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) stack.push(full);
-        else if (entry.name.toLowerCase() === exeName.toLowerCase()) return full;
+  try {
+    for (const pkg of fs.readdirSync(packagesDir)) {
+      if (!pkg.toLowerCase().includes(pkgHint.toLowerCase())) continue;
+      const pkgPath = path.join(packagesDir, pkg);
+      const stack = [pkgPath];
+      while (stack.length > 0) {
+        const dir = stack.pop();
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) stack.push(full);
+          else if (entry.name.toLowerCase() === exeName.toLowerCase()) return full;
+        }
       }
     }
-  }
+  } catch {}
   return null;
 }
 
 const resolvedBinaryCache = new Map();
 const hardwareEncoderCache = new Map();
+const drawtextFilterCache = new Map();
+let cachedDrawtextFontOpt = null;
 
-export function resolveBinary(name) {
-  if (resolvedBinaryCache.has(name)) {
+function cleanEnvPath(val) {
+  const trimmed = String(val ?? '').trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+export function getInstallHint(toolName, platform = process.platform) {
+  if (toolName === 'yt-dlp') {
+    if (platform === 'win32') return 'winget install yt-dlp.yt-dlp';
+    if (platform === 'darwin') return 'brew install yt-dlp';
+    return 'pip install yt-dlp';
+  }
+  if (platform === 'win32') return 'winget install Gyan.FFmpeg';
+  if (platform === 'darwin') return 'brew install ffmpeg-full';
+  return 'sudo apt install ffmpeg';
+}
+
+export function hasDrawtextFilter(ffmpegBin, { spawnSyncFn = spawnSync } = {}) {
+  if (!ffmpegBin) return false;
+  const useCache = spawnSyncFn === spawnSync;
+  if (useCache && drawtextFilterCache.has(ffmpegBin)) {
+    return drawtextFilterCache.get(ffmpegBin);
+  }
+  const res = spawnSyncFn(ffmpegBin, ['-v', 'error', '-hide_banner', '-filters'], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  const ok = res.status === 0 && /^\s*\S+\s+drawtext\b/m.test(res.stdout || '');
+  if (useCache) {
+    drawtextFilterCache.set(ffmpegBin, ok);
+  }
+  return ok;
+}
+
+export function tryResolveBinary(
+  name,
+  {
+    platform = process.platform,
+    env = process.env,
+    existsSync = fs.existsSync,
+    spawnSyncFn = spawnSync,
+    checkDrawtext = null,
+  } = {}
+) {
+  const useCache =
+    platform === process.platform &&
+    env === process.env &&
+    existsSync === fs.existsSync &&
+    spawnSyncFn === spawnSync &&
+    checkDrawtext === null;
+  if (useCache && resolvedBinaryCache.has(name)) {
     return resolvedBinaryCache.get(name);
   }
+
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
   let binPath = null;
-  const where = spawnSync('where.exe', [name], { encoding: 'utf8' });
-  if (where.status === 0 && where.stdout.trim()) {
-    binPath = where.stdout.trim().split(/\r?\n/)[0];
-  } else {
-    binPath = findWingetBinary(`${name}.exe`);
+
+  if (name === 'ffmpeg') {
+    const override = cleanEnvPath(env?.FFMPEG_PATH);
+    if (override && existsSync(override)) {
+      binPath = override;
+    }
+  } else if (name === 'ffprobe') {
+    const override = cleanEnvPath(env?.FFPROBE_PATH);
+    if (override && existsSync(override)) {
+      binPath = override;
+    } else {
+      const ffmpegOverride = cleanEnvPath(env?.FFMPEG_PATH);
+      if (ffmpegOverride) {
+        const sibling = pathMod.join(
+          pathMod.dirname(ffmpegOverride),
+          platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'
+        );
+        if (existsSync(sibling)) {
+          binPath = sibling;
+        }
+      }
+    }
   }
+
   if (!binPath) {
-    throw new Error(`Could not find ${name}. Install FFmpeg with: winget install Gyan.FFmpeg`);
+    if (platform === 'win32') {
+      const where = spawnSyncFn('where.exe', [name], { encoding: 'utf8' });
+      if (where.status === 0 && where.stdout && where.stdout.trim()) {
+        binPath = where.stdout.trim().split(/\r?\n/)[0].trim();
+      } else {
+        const pkgHint = name === 'yt-dlp' ? 'yt-dlp' : 'ffmpeg';
+        binPath = findWingetBinary(`${name}.exe`, pkgHint);
+      }
+    } else {
+      const which = spawnSyncFn('which', [name], { encoding: 'utf8' });
+      const whichBin =
+        which.status === 0 && which.stdout && which.stdout.trim()
+          ? which.stdout.trim().split(/\r?\n/)[0].trim()
+          : null;
+
+      if (platform === 'darwin' && name === 'ffmpeg') {
+        const rawCandidates = [
+          whichBin,
+          '/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg',
+          '/usr/local/opt/ffmpeg-full/bin/ffmpeg',
+          '/opt/homebrew/bin/ffmpeg',
+          '/usr/local/bin/ffmpeg',
+          '/usr/bin/ffmpeg',
+        ];
+        const candidates = [];
+        const seen = new Set();
+        for (const candidate of rawCandidates) {
+          if (!candidate || seen.has(candidate)) continue;
+          seen.add(candidate);
+          if (existsSync(candidate)) candidates.push(candidate);
+        }
+        const supportsDrawtext = (bin) =>
+          checkDrawtext ? Boolean(checkDrawtext(bin)) : hasDrawtextFilter(bin, { spawnSyncFn });
+        binPath = candidates.find((candidate) => supportsDrawtext(candidate)) || candidates[0] || null;
+      } else if (platform === 'darwin' && name === 'ffprobe') {
+        const isDefaultHomebrewBin =
+          whichBin === '/opt/homebrew/bin/ffprobe' || whichBin === '/usr/local/bin/ffprobe';
+        if (whichBin && !isDefaultHomebrewBin) {
+          binPath = whichBin;
+        } else {
+          const probeCandidates = [
+            '/opt/homebrew/opt/ffmpeg-full/bin/ffprobe',
+            '/usr/local/opt/ffmpeg-full/bin/ffprobe',
+            whichBin,
+            '/opt/homebrew/bin/ffprobe',
+            '/usr/local/bin/ffprobe',
+            '/usr/bin/ffprobe',
+          ];
+          for (const candidate of probeCandidates) {
+            if (candidate && existsSync(candidate)) {
+              binPath = candidate;
+              break;
+            }
+          }
+        }
+      } else if (whichBin) {
+        binPath = whichBin;
+      } else {
+        for (const dir of ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']) {
+          const candidate = pathMod.join(dir, name);
+          if (existsSync(candidate)) {
+            binPath = candidate;
+            break;
+          }
+        }
+      }
+    }
   }
-  resolvedBinaryCache.set(name, binPath);
+
+  if (binPath && useCache) {
+    resolvedBinaryCache.set(name, binPath);
+  }
+  return binPath || null;
+}
+
+export function resolveBinary(name) {
+  const binPath = tryResolveBinary(name);
+  if (!binPath) {
+    throw new Error(`Could not find ${name}. Install ${name} with: ${getInstallHint(name)}`);
+  }
   return binPath;
 }
 
-export function detectHardwareVideoEncoder(ffmpegBin) {
-  if (hardwareEncoderCache.has(ffmpegBin)) {
+export function resolveDrawtextFontOption({ platform = process.platform, existsSync = fs.existsSync } = {}) {
+  const useCache = platform === process.platform && existsSync === fs.existsSync;
+  if (useCache && cachedDrawtextFontOpt !== null) {
+    return cachedDrawtextFontOpt;
+  }
+  const candidates =
+    platform === 'win32'
+      ? ['C:/Windows/Fonts/segoeui.ttf', 'C:/Windows/Fonts/arial.ttf']
+      : platform === 'darwin'
+        ? [
+            '/System/Library/Fonts/Supplemental/Arial.ttf',
+            '/System/Library/Fonts/Helvetica.ttc',
+            '/System/Library/Fonts/SFNS.ttf',
+            '/Library/Fonts/Arial.ttf',
+          ]
+        : [
+            '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+            '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+          ];
+
+  let opt = '';
+  for (const fontPath of candidates) {
+    if (existsSync(fontPath)) {
+      const escaped = fontPath.replace(/\\/g, '/').replace(/:/g, '\\:');
+      opt = `fontfile='${escaped}':`;
+      break;
+    }
+  }
+  if (useCache) {
+    cachedDrawtextFontOpt = opt;
+  }
+  return opt;
+}
+
+export function detectHardwareVideoEncoder(ffmpegBin, { platform = process.platform } = {}) {
+  const useCache = platform === process.platform;
+  if (useCache && hardwareEncoderCache.has(ffmpegBin)) {
     return hardwareEncoderCache.get(ffmpegBin);
   }
   let detected = null;
   const encList = spawnSync(ffmpegBin, ['-v', 'error', '-encoders'], { encoding: 'utf8', timeout: 5000 });
   const stdout = encList.status === 0 ? encList.stdout || '' : '';
-  const candidates = ['h264_nvenc', 'h264_qsv', 'h264_amf'];
+  const candidates =
+    platform === 'darwin'
+      ? ['h264_videotoolbox']
+      : platform === 'win32'
+        ? ['h264_nvenc', 'h264_qsv', 'h264_amf']
+        : ['h264_nvenc', 'h264_qsv'];
   for (const enc of candidates) {
     if (!stdout.includes(enc)) continue;
     const probe = spawnSync(
@@ -65,7 +260,9 @@ export function detectHardwareVideoEncoder(ffmpegBin) {
       break;
     }
   }
-  hardwareEncoderCache.set(ffmpegBin, detected);
+  if (useCache) {
+    hardwareEncoderCache.set(ffmpegBin, detected);
+  }
   return detected;
 }
 

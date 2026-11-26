@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { probeVideo, resolveBinary, runCommand, runWithConcurrency } from './ffmpeg.mjs';
+import { pathToFileURL } from 'node:url';
+import { probeVideo, resolveBinary, resolveDrawtextFontOption, runCommand, runWithConcurrency } from './ffmpeg.mjs';
 import { openBrowser } from './review-ui.mjs';
 import { computeShotMetrics, inferShotZone, startAnalyticsUiServer } from './analytics-ui.mjs';
 import { LEAGUE_TEAMS, normalizeLeagueTeamName } from './teams.mjs';
@@ -10,7 +11,7 @@ export { normalizeLeagueTeamName };
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const BUNDLED_ANALYTICS_V1_SCHEMA_PATH = path.join(import.meta.dirname, 'formats', 'analytics-v1.schema.json');
 export const DEFAULT_SITE_URL = 'https://foundry-league-jsa.pages.dev/';
-const FONT_PATH = 'C\\:/Windows/Fonts/segoeui.ttf';
+const FONT_OPT = resolveDrawtextFontOption();
 
 const PRESET_PROVIDER_MODELS = {
   google_ai_studio: ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-4-hydrogen'],
@@ -829,7 +830,7 @@ function formatSec(sec) {
 }
 
 function buildFrameVideoFilter(spec, annotation) {
-  const drawText = `drawtext=fontfile='${FONT_PATH}':text='${spec.label}':fontsize=${spec.zoom ? 20 : 22}:fontcolor=yellow:box=1:boxcolor=black@0.75:x=10:y=10`;
+  const drawText = `drawtext=${FONT_OPT}text='${spec.label}':fontsize=${spec.zoom ? 20 : 22}:fontcolor=yellow:box=1:boxcolor=black@0.75:x=10:y=10`;
   if (!spec.zoom) {
     return `scale='min(1280,iw)':-2,${drawText}`;
   }
@@ -3673,7 +3674,7 @@ async function main() {
   );
 
   if (args.open) {
-    openBrowser(`file:///${outHtmlPath.replace(/\\/g, '/')}`);
+    openBrowser(pathToFileURL(outHtmlPath).href);
   }
 }
 

@@ -439,6 +439,12 @@ function killProcessTree(proc) {
       return;
     } catch {}
   }
+  if (process.platform !== 'win32' && proc.pid) {
+    try {
+      process.kill(-proc.pid, 'SIGTERM');
+      return;
+    } catch {}
+  }
   try {
     proc.kill('SIGTERM');
   } catch {}
@@ -523,6 +529,7 @@ export class JobManager {
     const proc = spawn(process.execPath, [scriptPath, ...args], {
       cwd,
       stdio: [allowStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
       windowsHide: false,
     });
     this._procs.set(jobId, proc);

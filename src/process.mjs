@@ -4,7 +4,7 @@ import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
 import { PNG } from 'pngjs';
 import { createWorker } from 'tesseract.js';
-import { detectHardwareVideoEncoder, probeVideo, resolveBinary, runCommand } from './ffmpeg.mjs';
+import { detectHardwareVideoEncoder, getInstallHint, hasDrawtextFilter, probeVideo, resolveBinary, resolveDrawtextFontOption, runCommand } from './ffmpeg.mjs';
 import { analyzeWithoutScoreboard, hasVisionKey } from './fallback.mjs';
 import { openReviewUI, validateProcessSegments } from './review-ui.mjs';
 
@@ -946,6 +946,23 @@ export function getVideoEncoderArgs(encoderName, upscale = null) {
       'yuv420p',
     ];
   }
+  if (encoderName === 'h264_videotoolbox') {
+    const vtBitrate = upscale === '4k' ? '18M' : upscale === '1440p' ? '11M' : '6M';
+    return [
+      '-c:v',
+      'h264_videotoolbox',
+      '-b:v',
+      vtBitrate,
+      '-maxrate',
+      rateCaps.maxrate,
+      '-bufsize',
+      rateCaps.bufsize,
+      '-allow_sw',
+      '1',
+      '-pix_fmt',
+      'yuv420p',
+    ];
+  }
   if (encoderName === 'h264_amf') {
     return [
       '-c:v',
@@ -1032,18 +1049,24 @@ export async function renderEditedVideo(ffmpegBin, plan, outPath, upscale = null
   }
 
   let currentVideoLabel = joinedVideoLabel;
-  const fontPath = 'C\\:/Windows/Fonts/segoeui.ttf';
+  const fontOpt = resolveDrawtextFontOption();
 
   if (date || teams) {
+    if (!hasDrawtextFilter(ffmpegBin)) {
+      throw new Error(
+        `FFmpeg at ${ffmpegBin} does not include the required "drawtext" filter. ` +
+          `Install a build with drawtext support (${getInstallHint('ffmpeg')}).`
+      );
+    }
     const drawFilters = [];
     if (date) {
       drawFilters.push(
-        `drawtext=fontfile='${fontPath}':text='${escapeDrawtext(date)}':fontsize=34:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=2:x=w*0.09:y=h*0.74:enable='between(t,0,8)'`
+        `drawtext=${fontOpt}text='${escapeDrawtext(date)}':fontsize=34:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=2:x=w*0.09:y=h*0.74:enable='between(t,0,8)'`
       );
     }
     if (teams) {
       drawFilters.push(
-        `drawtext=fontfile='${fontPath}':text='${escapeDrawtext(teams)}':fontsize=50:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=2:x=w*0.09:y=h*0.80:enable='between(t,0,8)'`
+        `drawtext=${fontOpt}text='${escapeDrawtext(teams)}':fontsize=50:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=2:x=w*0.09:y=h*0.80:enable='between(t,0,8)'`
       );
     }
     filterParts.push(`${currentVideoLabel}${drawFilters.join(',')}[vtitled]`);

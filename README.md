@@ -11,29 +11,36 @@ Automates your post-game workflow from `blackbearsports.tv` to YouTube:
 ## Part 1: One-Time Setup
 
 ### 1. Install dependencies
-Make sure **Node.js**, **`yt-dlp`**, and **`FFmpeg`** are installed:
+Make sure **Node.js 20.11+**, **`yt-dlp`**, and **`FFmpeg`** are installed.
+
+**Windows (`winget`):**
 ```powershell
 winget install yt-dlp.yt-dlp
 winget install Gyan.FFmpeg
 ```
 *(Restart your terminal after `winget install` so `yt-dlp` and `ffmpeg` are on `PATH`.)*
 
+**macOS (`Homebrew`):**
+```bash
+brew install yt-dlp ffmpeg
+```
+
 Then in this project folder, install Node packages and Playwright's Chromium browser:
-```powershell
+```bash
 npm install
 npx playwright install chromium
 ```
 
 ### Quick Setup Wizard (recommended)
 Pick your team from the 12-team league menu (saved as `TEAM_NAME` in `.env`), configure optional AI provider keys (`.auth/ai.json`), BlackBear TV session, and YouTube OAuth interactively in one step — or verify everything installed cleanly:
-```powershell
+```bash
 npm run setup
 npm run setup -- --check
 ```
 *(Or copy [.env.example](.env.example) to `.env` manually to set `TEAM_NAME` and optional env overrides.)*
 
 ### 2. Log in to `blackbearsports.tv` (once)
-```powershell
+```bash
 npm run login
 ```
 A browser window opens to `blackbearsports.tv`. Sign in normally, then press **Enter** in the terminal (or close the browser). Your session is saved in `.auth/browser-profile/`.
@@ -53,7 +60,7 @@ A browser window opens to `blackbearsports.tv`. Sign in normally, then press **E
      .auth/youtube-client.json
      ```
 6. Authorize your YouTube account once:
-   ```powershell
+   ```bash
    npm run yt-auth
    ```
    Sign in with your Google account (click **Continue** on the *"Google hasn't verified this app"* screen). Your refresh token is saved to `.auth/youtube-token.json`.
@@ -110,7 +117,7 @@ Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest 
 
 ### Foundry Hockey Studio — Interactive Web UI (recommended)
 Launch the local Studio web app in your browser (no complex CLI flags required):
-```powershell
+```bash
 npm start
 ```
 *(Alias: `npm run studio`. Optional flags: `-- --port 3470`, `-- --no-open`, `-- --site-url https://...`)*
@@ -125,7 +132,7 @@ From the Studio browser UI you can:
 ---
 
 ### Or run via CLI: All-in-one command (Download → Edit → Upload)
-```powershell
+```bash
 npm run game -- https://blackbearsports.tv/watch/110406
 ```
 *(Or pass just the numeric ID: `npm run game -- 110406`)*
@@ -138,7 +145,7 @@ Optional flags: `--privacy public|private|unlisted`, `--skip-download`, `--skip-
 
 ### Step 1: Download the game
 Pass the watch URL or numeric ID:
-```powershell
+```bash
 npm run download -- https://blackbearsports.tv/watch/110406
 ```
 - Saves to `downloads/110406.mp4` (override with `--out <path>`) and extracts game metadata (`date`, `teams`, `leftTeam`, `rightTeam`) to `downloads/110406.meta.json`.
@@ -151,13 +158,13 @@ npm run download -- https://blackbearsports.tv/watch/110406
 You can run analysis and rendering in **one command**, or **preview first** (`--analyze-only`) before rendering. Date and team names are loaded automatically from `downloads/<id>.meta.json` (any explicit `--date`, `--teams`, `--left-team`, or `--right-team` flag overrides them).
 
 **Option A — Preview timestamps first (~45s), then render:**
-```powershell
+```bash
 npm run process -- downloads/110406.mp4 --analyze-only
 npm run process -- downloads/110406.mp4 --plan downloads/110406.plan.json
 ```
 
 **Option B — Analyze and render in one command:**
-```powershell
+```bash
 npm run process -- downloads/110406.mp4
 ```
 
@@ -184,13 +191,14 @@ If a video has no on-screen scoreboard overlay, `process` displays a notificatio
 - `--no-ui` — use terminal prompts instead of the browser review UI
 - `--yes`, `-y` — skip interactive review/confirmation prompts
 - `--upscale [1080p|1440p|4k]` — upscale rendered output resolution (defaults to `1440p` if no resolution is specified)
+- `--no-hwaccel` — disable auto-detected hardware H.264 encoding (`h264_nvenc` / `h264_qsv` / `h264_amf` on Windows, `h264_videotoolbox` on macOS) and force CPU `libx264`
 - `--keep-temp` — keep intermediate `.tmp-process-*` files for debugging
 - `--out <path>` — custom output `.mp4` path
 
 ---
 
 ### Step 3: Upload to YouTube
-```powershell
+```bash
 npm run upload -- downloads/110406.edited.mp4
 ```
 - Automatically sets the **Title** from `<id>.plan.json` (`<date> <teams>`), pastes `<id>.chapters.txt` into the **Description**, sets Category to **Sports**, and uploads as **`unlisted`** so you can review before publishing.
@@ -209,7 +217,7 @@ npm run upload -- downloads/110406.edited.mp4
 Generates player point/assist breakdowns, xG, shot zones, pass origins, and a self-contained interactive HTML rink heatmap report from a processed game (`downloads/<id>.mp4` + `downloads/<id>.plan.json`).
 
 **Option A — Hybrid Local Validator & Review UI (recommended):**
-```powershell
+```bash
 npm run analytics -- 110413 --validate --youtube https://www.youtube.com/watch?v=...
 ```
 - **Works 100% offline/manual or AI-assisted:** Step frame-by-frame through each goal (`Space`, `,` / `.`, `Left` / `Right`), mark the shot release frame (`M`), click the shooter/passer on the video to generate crosshair-centered zoomed crops, pick **Scorer / A1 / A2** from official rosters, drag/click pins on the rink (enable **Lock Pin** so AI keeps your coordinates), and save directly — with auto-extracted FFmpeg thumbnails even if no AI provider is configured.
@@ -218,17 +226,17 @@ npm run analytics -- 110413 --validate --youtube https://www.youtube.com/watch?v
 - **Verification & Website Export:** Confirm goals with **Verified (`V`)** or **Verify All** (manual pins and Scorer/A1/A2 edits auto-verify; AI suggestions stay unverified until confirmed), pick the submitting **Team** or **League (official)** (`TEAM_NAME` or `--team`), optionally enter a **Game #** override (leave blank to auto-lookup from `<SITE_URL>games.json`), and click **Export v1 JSON** to validate against `analytics-v1.schema.json` and save/download `<num>-<slug>.json`.
 
 **Option B — Review or edit an existing report:**
-```powershell
+```bash
 npm run analytics -- 110413 --review
 ```
 
 **Option C — Headless CLI batch analysis:**
-```powershell
+```bash
 npm run analytics -- 110413 --provider openrouter --model openai/gpt-6.2-sol --mode frames --open
 ```
 
 **Option D — Convert an existing `.analytics.json` to schema-validated `analytics-v1` website import JSON:**
-```powershell
+```bash
 npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --team Sk8Balls --verified
 npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --team league --verified
 ```
@@ -268,6 +276,7 @@ npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --tea
 - `--annotations <path>` — path to saved `.annotations.json` (in headless or validate/review mode)
 - `--plan <path>` / `--meta <path>` — override `.plan.json` / `.meta.json` input paths
 - `--goal <n>` / `--limit <n>` — analyze a single goal `#n` or only the first `n` goals
+- `--concurrency <n>` — max concurrent goals analyzed in headless CLI mode (default: `3`, range `1..8`)
 - `--out <prefix|dir|file.json>` — custom output path prefix or directory/file for v1 export
 - `--open` — automatically open the generated HTML report (headless CLI mode)
 - `--keep-temp` — keep `.tmp-analytics-*` temporary frame/clip files for debugging
@@ -282,6 +291,6 @@ npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --tea
 - **Download finds no stream / login expired:** Run `npm run login` again to refresh your `blackbearsports.tv` session, or run `npm run download -- <url> --headed` to see what the player is doing.
 - **YouTube `Error 403: access_denied`:** Make sure your Google account is listed under **Google Auth Platform → Audience → Test users** in Google Cloud Console.
 - **Need to adjust a cut or goal timestamp:** Edit `downloads/<id>.plan.json`, then re-run:
-  ```powershell
+  ```bash
   npm run process -- --plan downloads/<id>.plan.json
   ```

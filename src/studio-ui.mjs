@@ -1286,11 +1286,14 @@ async function renderGameWizard(id, step) {
 function renderSetup() {
   const s = appState.setup || {};
   const deps = s.dependencies || {};
+  const hints = s.installHints || {};
+  const isMac = s.platform === 'darwin';
+  const ytClientPlaceholder = isMac ? '~/Downloads/client_secret_xxx.json' : 'C:\\\\Users\\\\...\\\\client_secret_xxx.json';
   const depRows = [
     { name: 'Node.js', ok: true, detail: s.nodeVersion },
-    { name: 'ffmpeg', ok: deps.ffmpeg?.ok, detail: deps.ffmpeg?.path || 'Install: winget install Gyan.FFmpeg' },
+    { name: 'ffmpeg', ok: deps.ffmpeg?.ok, detail: deps.ffmpeg?.path || ('Install: ' + (hints.ffmpeg || 'winget install Gyan.FFmpeg')) },
     { name: 'ffprobe', ok: deps.ffprobe?.ok, detail: deps.ffprobe?.path || 'Included with FFmpeg' },
-    { name: 'yt-dlp', ok: deps.ytDlp?.ok, detail: deps.ytDlp?.path || 'Install: winget install yt-dlp.yt-dlp' },
+    { name: 'yt-dlp', ok: deps.ytDlp?.ok, detail: deps.ytDlp?.path || ('Install: ' + (hints.ytDlp || 'winget install yt-dlp.yt-dlp')) },
     { name: 'Playwright Chromium', ok: deps.chromium?.ok, detail: deps.chromium?.path || 'Run: npx playwright install chromium' },
   ].map((d) =>
     '<tr><td style="font-weight:500">' + esc(d.name) + '</td><td><span class="status-inline"><span class="dot ' + (d.ok ? '' : 'err') + '"></span>' + (d.ok ? 'Installed' : 'Missing') + '</span></td><td class="meta-line">' + esc(d.detail) + '</td></tr>'
@@ -1341,7 +1344,7 @@ function renderSetup() {
           '<button type="button" class="sm" onclick="startYtAuth()" ' + (!s.youtubeClient?.ok || busy ? 'disabled' : '') + '>' + (s.youtubeToken?.ok ? 'Re-auth YouTube' : 'Authorize YouTube') + '</button>' +
         '</div>' +
         '<div class="field" style="margin-bottom:0"><label for="ytClientPath">Google Desktop OAuth JSON path (.auth/youtube-client.json)</label>' +
-          '<div class="row-flex" style="gap:8px"><input id="ytClientPath" type="text" placeholder="C:\\\\Users\\\\...\\\\client_secret_xxx.json" style="flex:1" /><button type="button" class="sm" onclick="saveYtClientPath()">Install JSON</button></div>' +
+          '<div class="row-flex" style="gap:8px"><input id="ytClientPath" type="text" placeholder="' + ytClientPlaceholder + '" style="flex:1" /><button type="button" class="sm" onclick="saveYtClientPath()">Install JSON</button></div>' +
         '</div>' +
       '</div>' +
     '</div>' +

@@ -3,7 +3,7 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
-import { resolveBinary } from './ffmpeg.mjs';
+import { getInstallHint, resolveBinary, tryResolveBinary } from './ffmpeg.mjs';
 import { LEAGUE_TEAMS, TEAM_ALIASES, normalizeLeagueTeamName } from './teams.mjs';
 
 export { LEAGUE_TEAMS };
@@ -237,37 +237,8 @@ function checkFfmpegBinary(name) {
 }
 
 function checkYtDlpBinary() {
-  const locator = process.platform === 'win32' ? 'where.exe' : 'which';
-  try {
-    const res = spawnSync(locator, ['yt-dlp'], { encoding: 'utf8' });
-    if (res.status === 0 && res.stdout.trim()) {
-      return { ok: true, path: res.stdout.trim().split(/\r?\n/)[0] };
-    }
-  } catch {}
-
-  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
-    try {
-      const packagesDir = path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Packages');
-      if (fs.existsSync(packagesDir)) {
-        for (const pkg of fs.readdirSync(packagesDir)) {
-          if (!pkg.toLowerCase().includes('yt-dlp')) continue;
-          const stack = [path.join(packagesDir, pkg)];
-          while (stack.length > 0) {
-            const dir = stack.pop();
-            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-              const full = path.join(dir, entry.name);
-              if (entry.isDirectory()) stack.push(full);
-              else if (entry.name.toLowerCase() === 'yt-dlp.exe') {
-                return { ok: true, path: full };
-              }
-            }
-          }
-        }
-      }
-    } catch {}
-  }
-
-  return { ok: false, path: null };
+  const found = tryResolveBinary('yt-dlp');
+  return { ok: Boolean(found), path: found };
 }
 
 function checkChromiumBinary() {
@@ -351,8 +322,13 @@ export function collectSetupStatus(rootDir = ROOT_DIR, { refreshDependencies = f
 
   return {
     rootDir: absRoot,
+    platform: process.platform,
     nodeVersion: process.version,
     dependencies: { ...cachedDependencies },
+    installHints: {
+      ffmpeg: getInstallHint('ffmpeg'),
+      ytDlp: getInstallHint('yt-dlp'),
+    },
     envFile: {
       exists: fs.existsSync(envPath),
       path: envPath,
@@ -392,21 +368,24 @@ function formatFlag(ok) {
 function printStatusChecklist(status) {
   console.log('\n=== Hockey Video Pipeline Setup Status ===\n');
 
+  const ffmpegHint = status.installHints?.ffmpeg || getInstallHint('ffmpeg');
+  const ytDlpHint = status.installHints?.ytDlp || getInstallHint('yt-dlp');
+
   console.log('Dependencies:');
   console.log(`  ${formatFlag(true)} Node.js (${status.nodeVersion})`);
   console.log(
     `  ${formatFlag(status.dependencies.ffmpeg.ok)} ffmpeg${
-      status.dependencies.ffmpeg.ok ? ` (${status.dependencies.ffmpeg.path})` : ' — install: winget install Gyan.FFmpeg'
+      status.dependencies.ffmpeg.ok ? ` (${status.dependencies.ffmpeg.path})` : ` — install: ${ffmpegHint}`
     }`
   );
   console.log(
     `  ${formatFlag(status.dependencies.ffprobe.ok)} ffprobe${
-      status.dependencies.ffprobe.ok ? ` (${status.dependencies.ffprobe.path})` : ' — included with Gyan.FFmpeg'
+      status.dependencies.ffprobe.ok ? ` (${status.dependencies.ffprobe.path})` : ' — included with FFmpeg'
     }`
   );
   console.log(
     `  ${formatFlag(status.dependencies.ytDlp.ok)} yt-dlp${
-      status.dependencies.ytDlp.ok ? ` (${status.dependencies.ytDlp.path})` : ' — install: winget install yt-dlp.yt-dlp'
+      status.dependencies.ytDlp.ok ? ` (${status.dependencies.ytDlp.path})` : ` — install: ${ytDlpHint}`
     }`
   );
   console.log(

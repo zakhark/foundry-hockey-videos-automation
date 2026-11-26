@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { runCommand, runWithConcurrency } from './ffmpeg.mjs';
+import { resolveDrawtextFontOption, runCommand, runWithConcurrency } from './ffmpeg.mjs';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
-const FONT_PATH = 'C\\:/Windows/Fonts/segoeui.ttf';
+const FONT_OPT = resolveDrawtextFontOption();
 
 const DEFAULT_GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-4-hydrogen', 'gemini-2.5-pro', 'gemini-flash-latest'];
 const DEFAULT_GEMINI_RETRY_MODELS = ['gemini-2.5-pro', 'gemini-4-hydrogen'];
@@ -230,7 +230,7 @@ async function generateContactSheets(ffmpegBin, inputPath, tempDir, intervalSec 
   const vf = [
     `fps=1/${intervalSec}`,
     'scale=320:180',
-    `drawtext=fontfile='${FONT_PATH}':text='%{pts\\:gmtime\\:0\\:%H\\\\\\:%M\\\\\\:%S}':fontsize=16:fontcolor=yellow:box=1:boxcolor=black@0.75:x=4:y=4`,
+    `drawtext=${FONT_OPT}text='%{pts\\:gmtime\\:0\\:%H\\\\\\:%M\\\\\\:%S}':fontsize=16:fontcolor=yellow:box=1:boxcolor=black@0.75:x=4:y=4`,
     'tile=5x5',
   ].join(',');
 
@@ -299,7 +299,7 @@ async function refinePeriodStartsWithVision(ffmpegBin, inputPath, segments, temp
     const vf = [
       fps,
       'scale=320:180',
-      `drawtext=fontfile='${FONT_PATH}':text='%{pts\\:gmtime\\:${winStart}\\:%H\\\\\\:%M\\\\\\:%S}':fontsize=16:fontcolor=yellow:box=1:boxcolor=black@0.75:x=4:y=4`,
+      `drawtext=${FONT_OPT}text='%{pts\\:gmtime\\:${winStart}\\:%H\\\\\\:%M\\\\\\:%S}':fontsize=16:fontcolor=yellow:box=1:boxcolor=black@0.75:x=4:y=4`,
       tile,
     ].join(',');
     await runCommand(ffmpegBin, [
@@ -371,7 +371,7 @@ export async function buildStackedGridSheet(ffmpegBin, inputPath, tiles, cols, o
   tiles.forEach((tile, i) => {
     inputArgs.push('-ss', String(Math.max(0, tile.t)), '-t', '0.5', '-i', inputPath);
     const escapedLabel = escapeGridDrawtext(tile.label);
-    const vf = `trim=end_frame=1,setpts=PTS-STARTPTS,scale=${width}:${height},drawtext=fontfile='${FONT_PATH}':text='${escapedLabel}':fontsize=${fontSize}:fontcolor=yellow:box=1:boxcolor=black@0.75:x=4:y=4`;
+    const vf = `trim=end_frame=1,setpts=PTS-STARTPTS,scale=${width}:${height},drawtext=${FONT_OPT}text='${escapedLabel}':fontsize=${fontSize}:fontcolor=yellow:box=1:boxcolor=black@0.75:x=4:y=4`;
     filterParts.push(`[${i}:v]${vf}[t${i}]`);
     stackInputs.push(`[t${i}]`);
     const col = i % safeCols;
@@ -829,7 +829,7 @@ async function detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments,
     const vf = [
       'fps=1/5',
       'scale=480:270',
-      `drawtext=fontfile='${FONT_PATH}':text='%{pts\\:gmtime\\:${winStart}\\:%H\\\\\\:%M\\\\\\:%S}':fontsize=20:fontcolor=yellow:box=1:boxcolor=black@0.75:x=6:y=6`,
+      `drawtext=${FONT_OPT}text='%{pts\\:gmtime\\:${winStart}\\:%H\\\\\\:%M\\\\\\:%S}':fontsize=20:fontcolor=yellow:box=1:boxcolor=black@0.75:x=6:y=6`,
       'tile=5x5',
     ].join(',');
 

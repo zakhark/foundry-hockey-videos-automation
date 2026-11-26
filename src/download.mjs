@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
+import { getInstallHint, tryResolveBinary } from './ffmpeg.mjs';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const AUTH_DIR = path.join(ROOT_DIR, '.auth', 'browser-profile');
@@ -40,11 +41,6 @@ function normalizeWatchUrl(target) {
 function extractWatchId(url) {
   const match = url.match(/\/watch\/(\d+)/);
   return match ? match[1] : `game-${Date.now()}`;
-}
-
-function commandExists(cmd) {
-  const res = spawnSync('where.exe', [cmd], { stdio: 'ignore' });
-  return res.status === 0;
 }
 
 function waitForEnter(promptText) {
@@ -302,7 +298,7 @@ async function sniffStream(watchUrl, { headed, timeoutSec }) {
   return { streams: sorted, cookieFile, metadata };
 }
 
-function downloadWithYtDlp(stream, outPath, cookieFile) {
+function downloadWithYtDlp(stream, outPath, cookieFile, ytDlpBin = 'yt-dlp') {
   return new Promise((resolve, reject) => {
     const args = [
       '--cookies',
@@ -322,7 +318,7 @@ function downloadWithYtDlp(stream, outPath, cookieFile) {
     ];
 
     console.log(`\nRunning yt-dlp -> ${outPath}`);
-    const proc = spawn('yt-dlp', args, { stdio: 'inherit' });
+    const proc = spawn(ytDlpBin, args, { stdio: 'inherit' });
     proc.on('exit', (code) => {
       if (code === 0) resolve();
       else reject(new Error(`yt-dlp exited with code ${code}`));
@@ -331,7 +327,7 @@ function downloadWithYtDlp(stream, outPath, cookieFile) {
   });
 }
 
-function downloadWithFfmpeg(stream, outPath) {
+function downloadWithFfmpeg(stream, outPath, ffmpegBin = 'ffmpeg') {
   return new Promise((resolve, reject) => {
     const headers = [
       `Referer: ${stream.referer}`,
@@ -353,7 +349,7 @@ function downloadWithFfmpeg(stream, outPath) {
     ];
 
     console.log(`\nRunning ffmpeg -> ${outPath}`);
-    const proc = spawn('ffmpeg', args, { stdio: 'inherit' });
+    const proc = spawn(ffmpegBin, args, { stdio: 'inherit' });
     proc.on('exit', (code) => {
       if (code === 0) resolve();
       else reject(new Error(`ffmpeg exited with code ${code}`));
@@ -405,13 +401,15 @@ async function main() {
       console.log(`Saved game metadata -> ${metaPath}`);
     }
 
-    if (commandExists('yt-dlp')) {
-      await downloadWithYtDlp(best, outPath, cookieFile);
-    } else if (commandExists('ffmpeg')) {
-      await downloadWithFfmpeg(best, outPath);
+    const ytDlpBin = tryResolveBinary('yt-dlp');
+    const ffmpegBin = ytDlpBin ? null : tryResolveBinary('ffmpeg');
+    if (ytDlpBin) {
+      await downloadWithYtDlp(best, outPath, cookieFile, ytDlpBin);
+    } else if (ffmpegBin) {
+      await downloadWithFfmpeg(best, outPath, ffmpegBin);
     } else {
-      console.error('\nNeither yt-dlp nor ffmpeg was found on PATH.');
-      console.error('Install them with:\n  winget install yt-dlp.yt-dlp\n  winget install Gyan.FFmpeg');
+      console.error('\nNeither yt-dlp nor ffmpeg was found.');
+      console.error(`Install them with:\n  ${getInstallHint('yt-dlp')}\n  ${getInstallHint('ffmpeg')}`);
       process.exit(1);
     }
 

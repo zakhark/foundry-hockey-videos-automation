@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
@@ -470,6 +471,16 @@ function stripSurroundingQuotes(s) {
   return trimmed;
 }
 
+export function resolveUserPath(rawPath) {
+  const cleaned = stripSurroundingQuotes(rawPath);
+  if (!cleaned) return '';
+  if (cleaned === '~') return os.homedir();
+  if (cleaned.startsWith('~/') || cleaned.startsWith('~\\')) {
+    return path.resolve(path.join(os.homedir(), cleaned.slice(2)));
+  }
+  return path.resolve(cleaned);
+}
+
 async function runWizard() {
   const initialStatus = collectSetupStatus(ROOT_DIR);
   printStatusChecklist(initialStatus);
@@ -572,9 +583,8 @@ async function runWizard() {
       const clientSrcRaw = await rl.question(
         '   Paste path to downloaded Google Desktop OAuth JSON (or Enter to skip): '
       );
-      const clientSrc = stripSurroundingQuotes(clientSrcRaw);
-      if (clientSrc) {
-        const resolvedSrc = path.resolve(clientSrc);
+      const resolvedSrc = resolveUserPath(clientSrcRaw);
+      if (resolvedSrc) {
         if (!fs.existsSync(resolvedSrc)) {
           console.log(`   [warn] File not found: ${resolvedSrc} — skipping YouTube OAuth.`);
         } else {

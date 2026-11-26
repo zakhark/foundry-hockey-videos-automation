@@ -28,6 +28,7 @@ import {
   collectSetupStatus,
   mergeAiProviders,
   resolveTeamSelection,
+  resolveUserPath,
   upsertEnvVars,
 } from './setup.mjs';
 import {
@@ -1099,8 +1100,8 @@ export async function startStudioServer({
         if (body.clientJson && typeof body.clientJson === 'object') {
           parsed = body.clientJson;
         } else if (typeof body.sourcePath === 'string' && body.sourcePath.trim()) {
-          const cleanedPath = path.resolve(body.sourcePath.trim().replace(/^["']|["']$/g, ''));
-          if (!fs.existsSync(cleanedPath)) {
+          const cleanedPath = resolveUserPath(body.sourcePath);
+          if (!cleanedPath || !fs.existsSync(cleanedPath)) {
             sendJson(res, 400, { error: `File not found: ${cleanedPath}` });
             return;
           }

@@ -231,7 +231,9 @@ test('resolveUserPath expands leading tilde paths and strips quotes', () => {
   const home = os.homedir();
   assert.equal(resolveUserPath('~'), home);
   assert.equal(resolveUserPath('~/Downloads/client.json'), path.resolve(home, 'Downloads', 'client.json'));
-  assert.equal(resolveUserPath('~\\Downloads\\client.json'), path.resolve(home, 'Downloads', 'client.json'));
+  if (process.platform === 'win32') {
+    assert.equal(resolveUserPath('~\\Downloads\\client.json'), path.resolve(home, 'Downloads', 'client.json'));
+  }
   assert.equal(resolveUserPath('"~/Downloads/client.json"'), path.resolve(home, 'Downloads', 'client.json'));
   assert.equal(resolveUserPath("'~/Downloads/client.json'"), path.resolve(home, 'Downloads', 'client.json'));
   assert.equal(resolveUserPath('~//Downloads/client.json'), path.resolve(home, 'Downloads', 'client.json'));

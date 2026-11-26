@@ -489,7 +489,7 @@ export function resolveUserPath(rawPath) {
   const cleaned = stripSurroundingQuotes(rawPath);
   if (!cleaned) return '';
   if (cleaned === '~') return os.homedir();
-  if (cleaned.startsWith('~/') || cleaned.startsWith('~\\')) {
+  if (cleaned.startsWith('~/') || (process.platform === 'win32' && cleaned.startsWith('~\\'))) {
     return path.resolve(path.join(os.homedir(), cleaned.slice(2)));
   }
   return path.resolve(cleaned);

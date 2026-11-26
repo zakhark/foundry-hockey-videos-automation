@@ -22,8 +22,9 @@ winget install Gyan.FFmpeg
 
 **macOS (`Homebrew`):**
 ```bash
-brew install yt-dlp ffmpeg
+brew install yt-dlp ffmpeg-full
 ```
+*(Install **`ffmpeg-full`**, not the standard `ffmpeg` formula: Homebrew's default `ffmpeg` is built without `libfreetype` and lacks the `drawtext` filter required for intro titles, AI fallback contact sheets, and analytics frame labels. Because `ffmpeg-full` is keg-only, this tool automatically checks `/opt/homebrew/opt/ffmpeg-full/bin` and `/usr/local/opt/ffmpeg-full/bin` and prefers a build with `drawtext`. To also put it on your shell `PATH`, add `export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"` to `~/.zshrc`, or override explicitly via `FFMPEG_PATH` / `FFPROBE_PATH`.)*
 
 Then in this project folder, install Node packages and Playwright's Chromium browser:
 ```bash
@@ -32,10 +33,11 @@ npx playwright install chromium
 ```
 
 ### Quick Setup Wizard (recommended)
-Pick your team from the 12-team league menu (saved as `TEAM_NAME` in `.env`), configure optional AI provider keys (`.auth/ai.json`), BlackBear TV session, and YouTube OAuth interactively in one step — or verify everything installed cleanly:
+Pick your team from the 12-team league menu (saved as `TEAM_NAME` in `.env`), configure optional AI provider keys (`.auth/ai.json`), BlackBear TV session, and YouTube OAuth interactively in one step — or verify dependencies (including `ffmpeg` `drawtext` filter support) and run the cross-platform smoke test:
 ```bash
 npm run setup
 npm run setup -- --check
+npm test
 ```
 *(Or copy [.env.example](.env.example) to `.env` manually to set `TEAM_NAME` and optional env overrides.)*
 

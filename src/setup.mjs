@@ -4,7 +4,7 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
-import { getInstallHint, resolveBinary, tryResolveBinary } from './ffmpeg.mjs';
+import { getInstallHint, hasDrawtextFilter, resolveBinary, tryResolveBinary } from './ffmpeg.mjs';
 import { LEAGUE_TEAMS, TEAM_ALIASES, normalizeLeagueTeamName } from './teams.mjs';
 
 export { LEAGUE_TEAMS };
@@ -231,9 +231,21 @@ function parseEnvFileMap(rootDir) {
 
 function checkFfmpegBinary(name) {
   try {
-    return { ok: true, path: resolveBinary(name) };
+    const binPath = resolveBinary(name);
+    if (name === 'ffmpeg') {
+      const hasDrawtext = hasDrawtextFilter(binPath);
+      return {
+        ok: hasDrawtext,
+        path: binPath,
+        hasDrawtext,
+        error: hasDrawtext ? null : 'missing drawtext filter',
+      };
+    }
+    return { ok: true, path: binPath };
   } catch {
-    return { ok: false, path: null };
+    return name === 'ffmpeg'
+      ? { ok: false, path: null, hasDrawtext: false, error: null }
+      : { ok: false, path: null };
   }
 }
 
@@ -374,11 +386,13 @@ function printStatusChecklist(status) {
 
   console.log('Dependencies:');
   console.log(`  ${formatFlag(true)} Node.js (${status.nodeVersion})`);
-  console.log(
-    `  ${formatFlag(status.dependencies.ffmpeg.ok)} ffmpeg${
-      status.dependencies.ffmpeg.ok ? ` (${status.dependencies.ffmpeg.path})` : ` — install: ${ffmpegHint}`
-    }`
-  );
+  const ffmpegDep = status.dependencies.ffmpeg;
+  const ffmpegLine = ffmpegDep.ok
+    ? ` (${ffmpegDep.path}, drawtext supported)`
+    : ffmpegDep.path && ffmpegDep.hasDrawtext === false
+      ? ` (${ffmpegDep.path} — missing required "drawtext" filter; install: ${ffmpegHint})`
+      : ` — install: ${ffmpegHint}`;
+  console.log(`  ${formatFlag(ffmpegDep.ok)} ffmpeg${ffmpegLine}`);
   console.log(
     `  ${formatFlag(status.dependencies.ffprobe.ok)} ffprobe${
       status.dependencies.ffprobe.ok ? ` (${status.dependencies.ffprobe.path})` : ' — included with FFmpeg'

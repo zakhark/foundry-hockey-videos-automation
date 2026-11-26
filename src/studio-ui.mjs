@@ -1289,14 +1289,24 @@ function renderSetup() {
   const hints = s.installHints || {};
   const isMac = s.platform === 'darwin';
   const ytClientPlaceholder = isMac ? '~/Downloads/client_secret_xxx.json' : 'C:\\\\Users\\\\...\\\\client_secret_xxx.json';
+  const ffmpegDetail = deps.ffmpeg?.ok
+    ? deps.ffmpeg.path + ' (drawtext supported)'
+    : deps.ffmpeg?.path && deps.ffmpeg?.hasDrawtext === false
+      ? deps.ffmpeg.path + ' — missing drawtext filter; install: ' + (hints.ffmpeg || 'brew install ffmpeg-full')
+      : 'Install: ' + (hints.ffmpeg || 'winget install Gyan.FFmpeg');
+  const ffmpegStatusLabel = deps.ffmpeg?.ok
+    ? 'Installed'
+    : deps.ffmpeg?.path && deps.ffmpeg?.hasDrawtext === false
+      ? 'Missing drawtext'
+      : 'Missing';
   const depRows = [
     { name: 'Node.js', ok: true, detail: s.nodeVersion },
-    { name: 'ffmpeg', ok: deps.ffmpeg?.ok, detail: deps.ffmpeg?.path || ('Install: ' + (hints.ffmpeg || 'winget install Gyan.FFmpeg')) },
+    { name: 'ffmpeg', ok: deps.ffmpeg?.ok, statusLabel: ffmpegStatusLabel, detail: ffmpegDetail },
     { name: 'ffprobe', ok: deps.ffprobe?.ok, detail: deps.ffprobe?.path || 'Included with FFmpeg' },
     { name: 'yt-dlp', ok: deps.ytDlp?.ok, detail: deps.ytDlp?.path || ('Install: ' + (hints.ytDlp || 'winget install yt-dlp.yt-dlp')) },
     { name: 'Playwright Chromium', ok: deps.chromium?.ok, detail: deps.chromium?.path || 'Run: npx playwright install chromium' },
   ].map((d) =>
-    '<tr><td style="font-weight:500">' + esc(d.name) + '</td><td><span class="status-inline"><span class="dot ' + (d.ok ? '' : 'err') + '"></span>' + (d.ok ? 'Installed' : 'Missing') + '</span></td><td class="meta-line">' + esc(d.detail) + '</td></tr>'
+    '<tr><td style="font-weight:500">' + esc(d.name) + '</td><td><span class="status-inline"><span class="dot ' + (d.ok ? '' : 'err') + '"></span>' + esc(d.statusLabel || (d.ok ? 'Installed' : 'Missing')) + '</span></td><td class="meta-line">' + esc(d.detail) + '</td></tr>'
   ).join('');
 
   const curTeam = s.envFile?.teamName || '';

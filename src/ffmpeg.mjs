@@ -28,7 +28,19 @@ function findWingetBinary(exeName, pkgHint = 'ffmpeg') {
 
 const resolvedBinaryCache = new Map();
 const hardwareEncoderCache = new Map();
+const drawtextFilterCache = new Map();
 let cachedDrawtextFontOpt = null;
+
+function cleanEnvPath(val) {
+  const trimmed = String(val ?? '').trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
 
 export function getInstallHint(toolName, platform = process.platform) {
   if (toolName === 'yt-dlp') {
@@ -37,38 +49,143 @@ export function getInstallHint(toolName, platform = process.platform) {
     return 'pip install yt-dlp';
   }
   if (platform === 'win32') return 'winget install Gyan.FFmpeg';
-  if (platform === 'darwin') return 'brew install ffmpeg';
+  if (platform === 'darwin') return 'brew install ffmpeg-full';
   return 'sudo apt install ffmpeg';
 }
 
-export function tryResolveBinary(name, { platform = process.platform } = {}) {
-  const useCache = platform === process.platform;
+export function hasDrawtextFilter(ffmpegBin, { spawnSyncFn = spawnSync } = {}) {
+  if (!ffmpegBin) return false;
+  const useCache = spawnSyncFn === spawnSync;
+  if (useCache && drawtextFilterCache.has(ffmpegBin)) {
+    return drawtextFilterCache.get(ffmpegBin);
+  }
+  const res = spawnSyncFn(ffmpegBin, ['-v', 'error', '-hide_banner', '-filters'], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  const ok = res.status === 0 && /^\s*\S+\s+drawtext\b/m.test(res.stdout || '');
+  if (useCache) {
+    drawtextFilterCache.set(ffmpegBin, ok);
+  }
+  return ok;
+}
+
+export function tryResolveBinary(
+  name,
+  {
+    platform = process.platform,
+    env = process.env,
+    existsSync = fs.existsSync,
+    spawnSyncFn = spawnSync,
+    checkDrawtext = null,
+  } = {}
+) {
+  const useCache =
+    platform === process.platform &&
+    env === process.env &&
+    existsSync === fs.existsSync &&
+    spawnSyncFn === spawnSync &&
+    checkDrawtext === null;
   if (useCache && resolvedBinaryCache.has(name)) {
     return resolvedBinaryCache.get(name);
   }
+
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
   let binPath = null;
-  if (platform === 'win32') {
-    const where = spawnSync('where.exe', [name], { encoding: 'utf8' });
-    if (where.status === 0 && where.stdout && where.stdout.trim()) {
-      binPath = where.stdout.trim().split(/\r?\n/)[0].trim();
-    } else {
-      const pkgHint = name === 'yt-dlp' ? 'yt-dlp' : 'ffmpeg';
-      binPath = findWingetBinary(`${name}.exe`, pkgHint);
+
+  if (name === 'ffmpeg') {
+    const override = cleanEnvPath(env?.FFMPEG_PATH);
+    if (override && existsSync(override)) {
+      binPath = override;
     }
-  } else {
-    const which = spawnSync('which', [name], { encoding: 'utf8' });
-    if (which.status === 0 && which.stdout && which.stdout.trim()) {
-      binPath = which.stdout.trim().split(/\r?\n/)[0].trim();
+  } else if (name === 'ffprobe') {
+    const override = cleanEnvPath(env?.FFPROBE_PATH);
+    if (override && existsSync(override)) {
+      binPath = override;
     } else {
-      for (const dir of ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']) {
-        const candidate = path.join(dir, name);
-        if (fs.existsSync(candidate)) {
-          binPath = candidate;
-          break;
+      const ffmpegOverride = cleanEnvPath(env?.FFMPEG_PATH);
+      if (ffmpegOverride) {
+        const sibling = pathMod.join(
+          pathMod.dirname(ffmpegOverride),
+          platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'
+        );
+        if (existsSync(sibling)) {
+          binPath = sibling;
         }
       }
     }
   }
+
+  if (!binPath) {
+    if (platform === 'win32') {
+      const where = spawnSyncFn('where.exe', [name], { encoding: 'utf8' });
+      if (where.status === 0 && where.stdout && where.stdout.trim()) {
+        binPath = where.stdout.trim().split(/\r?\n/)[0].trim();
+      } else {
+        const pkgHint = name === 'yt-dlp' ? 'yt-dlp' : 'ffmpeg';
+        binPath = findWingetBinary(`${name}.exe`, pkgHint);
+      }
+    } else {
+      const which = spawnSyncFn('which', [name], { encoding: 'utf8' });
+      const whichBin =
+        which.status === 0 && which.stdout && which.stdout.trim()
+          ? which.stdout.trim().split(/\r?\n/)[0].trim()
+          : null;
+
+      if (platform === 'darwin' && name === 'ffmpeg') {
+        const rawCandidates = [
+          whichBin,
+          '/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg',
+          '/usr/local/opt/ffmpeg-full/bin/ffmpeg',
+          '/opt/homebrew/bin/ffmpeg',
+          '/usr/local/bin/ffmpeg',
+          '/usr/bin/ffmpeg',
+        ];
+        const candidates = [];
+        const seen = new Set();
+        for (const candidate of rawCandidates) {
+          if (!candidate || seen.has(candidate)) continue;
+          seen.add(candidate);
+          if (existsSync(candidate)) candidates.push(candidate);
+        }
+        const supportsDrawtext = (bin) =>
+          checkDrawtext ? Boolean(checkDrawtext(bin)) : hasDrawtextFilter(bin, { spawnSyncFn });
+        binPath = candidates.find((candidate) => supportsDrawtext(candidate)) || candidates[0] || null;
+      } else if (platform === 'darwin' && name === 'ffprobe') {
+        const isDefaultHomebrewBin =
+          whichBin === '/opt/homebrew/bin/ffprobe' || whichBin === '/usr/local/bin/ffprobe';
+        if (whichBin && !isDefaultHomebrewBin) {
+          binPath = whichBin;
+        } else {
+          const probeCandidates = [
+            '/opt/homebrew/opt/ffmpeg-full/bin/ffprobe',
+            '/usr/local/opt/ffmpeg-full/bin/ffprobe',
+            whichBin,
+            '/opt/homebrew/bin/ffprobe',
+            '/usr/local/bin/ffprobe',
+            '/usr/bin/ffprobe',
+          ];
+          for (const candidate of probeCandidates) {
+            if (candidate && existsSync(candidate)) {
+              binPath = candidate;
+              break;
+            }
+          }
+        }
+      } else if (whichBin) {
+        binPath = whichBin;
+      } else {
+        for (const dir of ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']) {
+          const candidate = pathMod.join(dir, name);
+          if (existsSync(candidate)) {
+            binPath = candidate;
+            break;
+          }
+        }
+      }
+    }
+  }
+
   if (binPath && useCache) {
     resolvedBinaryCache.set(name, binPath);
   }

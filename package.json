@@ -7,6 +7,7 @@
     "node": ">=20.11.0"
   },
   "scripts": {
+    "test": "node --test",
     "setup": "node src/setup.mjs",
     "start": "node src/studio.mjs",
     "studio": "node src/studio.mjs",

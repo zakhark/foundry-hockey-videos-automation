@@ -4,7 +4,7 @@ import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
 import { PNG } from 'pngjs';
 import { createWorker } from 'tesseract.js';
-import { detectHardwareVideoEncoder, probeVideo, resolveBinary, resolveDrawtextFontOption, runCommand } from './ffmpeg.mjs';
+import { detectHardwareVideoEncoder, getInstallHint, hasDrawtextFilter, probeVideo, resolveBinary, resolveDrawtextFontOption, runCommand } from './ffmpeg.mjs';
 import { analyzeWithoutScoreboard, hasVisionKey } from './fallback.mjs';
 import { openReviewUI, validateProcessSegments } from './review-ui.mjs';
 
@@ -1052,6 +1052,12 @@ export async function renderEditedVideo(ffmpegBin, plan, outPath, upscale = null
   const fontOpt = resolveDrawtextFontOption();
 
   if (date || teams) {
+    if (!hasDrawtextFilter(ffmpegBin)) {
+      throw new Error(
+        `FFmpeg at ${ffmpegBin} does not include the required "drawtext" filter. ` +
+          `Install a build with drawtext support (${getInstallHint('ffmpeg')}).`
+      );
+    }
     const drawFilters = [];
     if (date) {
       drawFilters.push(

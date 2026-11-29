@@ -7,7 +7,7 @@ import { chromium } from 'playwright';
 import { getInstallHint, hasDrawtextFilter, resolveBinary, tryResolveBinary } from './ffmpeg.mjs';
 import { LEAGUE_TEAMS, TEAM_ALIASES, normalizeLeagueTeamName } from './teams.mjs';
 
-import { normalizeProviderName } from './ai-providers.mjs';
+import { normalizeProviderName, readEnvEntries } from './ai-providers.mjs';
 
 export { LEAGUE_TEAMS, normalizeProviderName };
 
@@ -205,22 +205,7 @@ export function mergeAiProviders(existingRaw, providerUpdates) {
 }
 
 function parseEnvFileMap(rootDir) {
-  const envMap = {};
-  const envPath = path.join(rootDir, '.env');
-  if (!fs.existsSync(envPath)) return envMap;
-  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq === -1) continue;
-    const key = trimmed.slice(0, eq).trim();
-    let val = trimmed.slice(eq + 1).trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1).replace(/\\"/g, '"');
-    }
-    envMap[key] = val;
-  }
-  return envMap;
+  return Object.fromEntries(readEnvEntries(rootDir));
 }
 
 function checkFfmpegBinary(name) {

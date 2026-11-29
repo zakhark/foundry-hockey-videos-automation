@@ -21,7 +21,7 @@ export function normalizeProviderName(name) {
   return s;
 }
 
-export function loadEnvFile(rootDir, env = process.env) {
+export function* readEnvEntries(rootDir) {
   const envPath = path.join(rootDir, '.env');
   if (!fs.existsSync(envPath)) return;
   for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
@@ -30,10 +30,17 @@ export function loadEnvFile(rootDir, env = process.env) {
     const eq = trimmed.indexOf('=');
     if (eq === -1) continue;
     const key = trimmed.slice(0, eq).trim();
+    if (!key) continue;
     let val = trimmed.slice(eq + 1).trim();
     if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1).replace(/\\"/g, '"');
     }
+    yield [key, val];
+  }
+}
+
+export function loadEnvFile(rootDir, env = process.env) {
+  for (const [key, val] of readEnvEntries(rootDir)) {
     if (!env[key]) env[key] = val;
   }
 }
@@ -51,7 +58,7 @@ export function readConfiguredAiProviders({
   const providers = [];
   if (fs.existsSync(aiPath)) {
     const raw = JSON.parse(fs.readFileSync(aiPath, 'utf8'));
-    const list = Array.isArray(raw) ? raw : Array.isArray(raw.providers) ? raw.providers : [];
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.providers) ? raw.providers : [];
     list.forEach((entry, idx) => {
       if (!entry || entry.enabled === false || !entry.apiKey) return;
       const provider = normalizeProviderName(entry.provider);

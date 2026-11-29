@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { loadEnvFile, readConfiguredAiProviders } from '../src/ai-providers.mjs';
+import { collectSetupStatus } from '../src/setup.mjs';
 
 function fixtureDir(t) {
   const rootDir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'hockey-ai-config-'));
@@ -25,6 +26,30 @@ test('loadEnvFile preserves nonempty environment values and parses quoted settin
     SITE_URL: 'https://example.com/?a=b',
     TEST_LABEL: 'a "quote"',
   });
+});
+
+test('loadEnvFile ignores empty keys and takes the first nonempty duplicate', (t) => {
+  const rootDir = fixtureDir(t);
+  fs.writeFileSync(path.join(rootDir, '.env'), '=bad\nTEAM_NAME=\nTEAM_NAME=first\nTEAM_NAME=last\n');
+  const env = {};
+  loadEnvFile(rootDir, env);
+  assert.deepEqual(env, { TEAM_NAME: 'first' });
+});
+
+test('setup status takes the last duplicate value from the file', (t) => {
+  const rootDir = fixtureDir(t);
+  fs.writeFileSync(path.join(rootDir, '.env'), 'TEAM_NAME=first\nTEAM_NAME="last team"\n');
+  assert.equal(collectSetupStatus(rootDir).envFile.teamName, 'last team');
+});
+
+test('null AI config uses environment fallbacks', (t) => {
+  const rootDir = fixtureDir(t);
+  fs.mkdirSync(path.join(rootDir, '.auth'));
+  fs.writeFileSync(path.join(rootDir, '.auth', 'ai.json'), 'null');
+  const env = { GEMINI_API_KEY: 'gemini-fixture' };
+  assert.deepEqual(readConfiguredAiProviders({ rootDir, env }), [
+    { provider: 'google_ai_studio', apiKey: 'gemini-fixture', priority: 1, models: null },
+  ]);
 });
 
 test('AI config keeps priority, aliases, and workflow-specific environment fallbacks', (t) => {

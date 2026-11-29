@@ -7,7 +7,9 @@ import { chromium } from 'playwright';
 import { getInstallHint, hasDrawtextFilter, resolveBinary, tryResolveBinary } from './ffmpeg.mjs';
 import { LEAGUE_TEAMS, TEAM_ALIASES, normalizeLeagueTeamName } from './teams.mjs';
 
-export { LEAGUE_TEAMS };
+import { normalizeProviderName } from './ai-providers.mjs';
+
+export { LEAGUE_TEAMS, normalizeProviderName };
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const DEFAULT_SITE_URL = 'https://foundry-league-jsa.pages.dev/';
@@ -86,14 +88,6 @@ export function resolveTeamSelection(input, teams = LEAGUE_TEAMS) {
     action: 'invalid',
     error: `Unknown team "${trimmed}". Enter a number 1-${teams.length} or a team name from the list.`,
   };
-}
-
-export function normalizeProviderName(name) {
-  const s = String(name || '').trim().toLowerCase();
-  if (s === 'google_ai_studio' || s === 'gemini' || s === 'google') return 'google_ai_studio';
-  if (s === 'openrouter') return 'openrouter';
-  if (s === 'z.ai' || s === 'zai') return 'z.ai';
-  return s;
 }
 
 export function maskSecret(val) {

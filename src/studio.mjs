@@ -196,6 +196,7 @@ export async function startStudioServer({
   siteUrl = null,
   openInBrowser = true,
   fetchImpl = fetch,
+  jobManager = new JobManager(),
 } = {}) {
   if (rootDir === ROOT_DIR) {
     loadEnvFiles(rootDir);
@@ -209,7 +210,6 @@ export async function startStudioServer({
 
   const sseClients = new Set();
   const analyticsHandlers = new Map();
-  const jobManager = new JobManager();
 
   const gamePaths = (id) => ({
     rawPath: path.join(downloadsDir, `${id}.mp4`),
@@ -239,6 +239,24 @@ export async function startStudioServer({
 
   const invalidateAnalyticsHandler = (id) => {
     if (id) analyticsHandlers.delete(id);
+  };
+
+  const ensureJobIdle = (res) => {
+    if (typeof jobManager.assertIdle === 'function') {
+      try {
+        jobManager.assertIdle();
+        return true;
+      } catch (err) {
+        sendJson(res, err.statusCode || 409, { error: err.message });
+        return false;
+      }
+    }
+    const active = jobManager.getSnapshot?.().activeJob;
+    if (active && (active.status === 'running' || active.status === 'cancelling')) {
+      sendJson(res, 409, { error: `Another task (${active.label}) is already running.` });
+      return false;
+    }
+    return true;
   };
 
   const broadcastSse = (eventName, data) => {
@@ -564,6 +582,7 @@ export async function startStudioServer({
         chaptersText,
         chapters,
         suggestedTitle: buildSuggestedTitle(summary, meta, plan),
+        uploadSettings: meta?.uploadSettings || null,
       });
       return;
     }
@@ -792,6 +811,7 @@ export async function startStudioServer({
           sendJson(res, 400, { error: 'Raw video and .plan.json are required before rendering.' });
           return;
         }
+        if (!ensureJobIdle(res)) return;
 
         const nextTransition = Number.isFinite(Number(body.transitionSec))
           ? Math.max(0, Number(body.transitionSec))
@@ -807,11 +827,16 @@ export async function startStudioServer({
           ...g,
           editedTime: Number(mapRawTimeToEdited(g.rawTime, plan.segments, nextTransition).toFixed(2)),
         }));
+        const upscale =
+          body.upscale && ['1080p', '1440p', '4k'].includes(String(body.upscale).toLowerCase())
+            ? String(body.upscale).toLowerCase()
+            : null;
         const updatedPlan = {
           ...plan,
           transitionSec: nextTransition,
           ...(nextEndBlur !== undefined ? { endBlurSec: nextEndBlur } : {}),
           chapterLeadSec: nextChapLead,
+          upscale,
           goals: updatedGoals,
         };
         fs.writeFileSync(p.planPath, JSON.stringify(updatedPlan, null, 2) + '\n', 'utf8');
@@ -822,8 +847,8 @@ export async function startStudioServer({
           0
         );
         const args = [p.rawPath, '--plan', p.planPath, '--out', p.editedPath, '--yes'];
-        if (body.upscale && ['1080p', '1440p', '4k'].includes(String(body.upscale).toLowerCase())) {
-          args.push('--upscale', String(body.upscale).toLowerCase());
+        if (upscale) {
+          args.push('--upscale', upscale);
         }
         try {
           const job = jobManager.start({
@@ -835,7 +860,7 @@ export async function startStudioServer({
             cwd: rootDir,
             progressContext: { expectedDurationSec },
           });
-          sendJson(res, 200, { ok: true, job });
+          sendJson(res, 200, { ok: true, job, plan: updatedPlan });
         } catch (err) {
           sendJson(res, err.statusCode || 500, { error: err.message });
         }
@@ -896,6 +921,10 @@ export async function startStudioServer({
           ? String(body.privacy).toLowerCase()
           : 'unlisted';
 
+        let savedChaptersText = fs.existsSync(p.chaptersPath) ? fs.readFileSync(p.chaptersPath, 'utf8') : '';
+        let savedChapters = parseChaptersText(savedChaptersText);
+        let writeChapters = false;
+
         if (body.chaptersText !== undefined) {
           const rawText = String(body.chaptersText || '');
           const chapters = parseChaptersText(rawText);
@@ -906,15 +935,37 @@ export async function startStudioServer({
               return;
             }
           }
-          fs.writeFileSync(p.chaptersPath, rawText.trim() ? rawText.trimEnd() + '\n' : '', 'utf8');
+          savedChaptersText = rawText.trim() ? rawText.trimEnd() + '\n' : '';
+          savedChapters = chapters;
+          writeChapters = true;
         }
 
-        const args = [videoPath, '--yes', '--privacy', privacy];
-        if (body.title && String(body.title).trim()) {
-          args.push('--title', String(body.title).trim());
+        if (!ensureJobIdle(res)) return;
+
+        if (writeChapters) {
+          fs.mkdirSync(downloadsDir, { recursive: true });
+          fs.writeFileSync(p.chaptersPath, savedChaptersText, 'utf8');
         }
-        if (body.extraDescription && String(body.extraDescription).trim()) {
-          args.push('--description', String(body.extraDescription).trim());
+
+        const uploadSettings = {
+          title: typeof body.title === 'string' ? body.title.trim() : '',
+          privacy,
+          extraDescription: typeof body.extraDescription === 'string' ? body.extraDescription.trim() : '',
+        };
+        const existingMeta = readJsonSafe(p.metaPath, {}) || {};
+        fs.mkdirSync(downloadsDir, { recursive: true });
+        fs.writeFileSync(
+          p.metaPath,
+          JSON.stringify({ ...existingMeta, uploadSettings }, null, 2) + '\n',
+          'utf8'
+        );
+
+        const args = [videoPath, '--yes', '--privacy', privacy];
+        if (uploadSettings.title) {
+          args.push('--title', uploadSettings.title);
+        }
+        if (uploadSettings.extraDescription) {
+          args.push('--description', uploadSettings.extraDescription);
         }
         if (fs.existsSync(p.chaptersPath)) {
           args.push('--chapters', p.chaptersPath);
@@ -929,7 +980,13 @@ export async function startStudioServer({
             args,
             cwd: rootDir,
           });
-          sendJson(res, 200, { ok: true, job });
+          sendJson(res, 200, {
+            ok: true,
+            job,
+            uploadSettings,
+            chaptersText: savedChaptersText,
+            chapters: savedChapters,
+          });
         } catch (err) {
           sendJson(res, err.statusCode || 500, { error: err.message });
         }

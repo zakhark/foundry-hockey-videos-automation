@@ -525,6 +525,10 @@ function buildValidatorHtml(state) {
       <div class="metrics-bar" id="metricsBar"></div>
 
       <div class="form-grid">
+        <div class="field full">
+          <label for="selScoringTeam">Scoring team</label>
+          <select id="selScoringTeam"></select>
+        </div>
         <div class="field">
           <label for="selScorer">Scorer</label>
           <select id="selScorer"></select>
@@ -614,42 +618,56 @@ function fmtTime(sec) {
 
 const annotations = Object.assign({}, STATE.annotations || {});
 const calibrations = Object.assign({}, STATE.calibrations || {});
+const homeName = STATE.boxscore?.home?.teamName || STATE.canonicalHome || 'Home';
+const awayName = STATE.boxscore?.away?.teamName || STATE.canonicalAway || 'Away';
 const goalsByNum = {};
 for (const gm of (STATE.goalsMeta || [])) {
   const existing = (STATE.initialGoals || []).find((g) => Number(g.goalNum) === Number(gm.goalNum));
   const ann = annotations[String(gm.goalNum)] || {};
-  const fallbackEnd = ann.attackingEnd || existing?.attackingEnd || (gm.scoringSide === 'left' ? 'right' : 'left');
-  goalsByNum[gm.goalNum] = existing
-    ? Object.assign({}, existing, { verified: Boolean(existing.verified) })
-    : {
-        goalNum: gm.goalNum,
-        period: gm.period,
-        score: gm.score,
-        scoringSide: gm.scoringSide,
-        team: gm.team,
-        rawTime: gm.rawTime,
-        rawTimestamp: gm.rawTimestamp,
-        editedTime: gm.editedTime ?? null,
-        editedTimestamp: gm.editedTimestamp || gm.rawTimestamp,
-        attackingEnd: fallbackEnd,
-        jerseyColor: '',
-        scorer: gm.officialScorer ? { name: gm.officialScorer, jersey: gm.officialJersey || null, confidence: 'high', notes: 'From official summary', rosterMatched: true } : null,
-        primaryAssist: null,
-        secondaryAssist: null,
-        isUnassisted: true,
-        shotType: 'unknown',
-        shotZone: 'unknown',
-        landmarkReasoning: '',
-        shotLocation: ann.lockedShotLocation ? Object.assign({}, ann.lockedShotLocation) : null,
-        passOrigin: ann.lockedPassOrigin ? Object.assign({}, ann.lockedPassOrigin) : null,
-        shotDistanceFt: null,
-        shotAngleDeg: null,
-        xG: null,
-        playDescription: '',
-        aiMeta: null,
-        thumbnailDataUrl: '',
-        verified: false,
-      };
+  const annSide = ann.scoringSide === 'left' || ann.scoringSide === 'right' ? ann.scoringSide : null;
+  if (existing) {
+    const resolvedSide = annSide || existing.scoringSide || gm.scoringSide;
+    const resolvedTeam = (annSide ? (ann.team || (annSide === 'left' ? homeName : awayName)) : existing.team) || gm.team;
+    goalsByNum[gm.goalNum] = Object.assign({}, existing, {
+      scoringSide: resolvedSide,
+      team: resolvedTeam,
+      verified: Boolean(existing.verified),
+    });
+  } else {
+    const initSide = annSide || gm.scoringSide;
+    const initTeam = (annSide ? (ann.team || (annSide === 'left' ? homeName : awayName)) : gm.team) || (initSide === 'left' ? homeName : awayName);
+    const fallbackEnd = ann.attackingEnd || (initSide === 'left' ? 'right' : 'left');
+    const useOfficial = initSide === gm.scoringSide && gm.officialScorer;
+    goalsByNum[gm.goalNum] = {
+      goalNum: gm.goalNum,
+      period: gm.period,
+      score: gm.score,
+      scoringSide: initSide,
+      team: initTeam,
+      rawTime: gm.rawTime,
+      rawTimestamp: gm.rawTimestamp,
+      editedTime: gm.editedTime ?? null,
+      editedTimestamp: gm.editedTimestamp || gm.rawTimestamp,
+      attackingEnd: fallbackEnd,
+      jerseyColor: '',
+      scorer: useOfficial ? { name: gm.officialScorer, jersey: gm.officialJersey || null, confidence: 'high', notes: 'From official summary', rosterMatched: true } : null,
+      primaryAssist: null,
+      secondaryAssist: null,
+      isUnassisted: true,
+      shotType: 'unknown',
+      shotZone: 'unknown',
+      landmarkReasoning: '',
+      shotLocation: ann.lockedShotLocation ? Object.assign({}, ann.lockedShotLocation) : null,
+      passOrigin: ann.lockedPassOrigin ? Object.assign({}, ann.lockedPassOrigin) : null,
+      shotDistanceFt: null,
+      shotAngleDeg: null,
+      xG: null,
+      playDescription: '',
+      aiMeta: null,
+      thumbnailDataUrl: '',
+      verified: false,
+    };
+  }
 }
 
 let activeIdx = 0;
@@ -676,14 +694,22 @@ const selAiMode = document.getElementById('selAiMode');
 const selAiReasoning = document.getElementById('selAiReasoning');
 const txtGameNum = document.getElementById('txtGameNum');
 const selSubmittedBy = document.getElementById('selSubmittedBy');
+const selScoringTeam = document.getElementById('selScoringTeam');
 const chkAutoPin = document.getElementById('chkAutoPin');
 const chkIceGrid = document.getElementById('chkIceGrid');
 
 txtYoutubeUrl.value = STATE.youtubeUrl || '';
 txtGameNum.value = STATE.gameNumOverride ? String(STATE.gameNumOverride) : '';
 txtGameNum.placeholder = STATE.resolvedGameNum ? ('Auto #' + STATE.resolvedGameNum) : 'Game #';
-const homeName = STATE.boxscore?.home?.teamName || 'Home';
-const awayName = STATE.boxscore?.away?.teamName || 'Away';
+[
+  { v: 'right', t: 'Away — ' + awayName },
+  { v: 'left', t: 'Home — ' + homeName },
+].forEach((opt) => {
+  const o = document.createElement('option');
+  o.value = opt.v;
+  o.textContent = opt.t;
+  selScoringTeam.appendChild(o);
+});
 const awayTeamOpt = STATE.canonicalAway || awayName;
 const homeTeamOpt = STATE.canonicalHome || homeName;
 [
@@ -830,7 +856,7 @@ function renderGoalStrip() {
   strip.innerHTML = STATE.goalsMeta.map((gm, i) => {
     const g = goalsByNum[gm.goalNum];
     const ann = annotations[String(gm.goalNum)] || {};
-    const dotColor = gm.scoringSide === 'left' ? '#2563eb' : '#ea580c';
+    const dotColor = (g?.scoringSide || gm.scoringSide) === 'left' ? '#2563eb' : '#ea580c';
     const badges = [];
     if (Number.isFinite(ann.shotTime)) badges.push('<span class="gbadge marked">' + (ann.clickNorm ? 'Shot+XY' : 'Frame') + '</span>');
     if (g.aiMeta?.model) badges.push('<span class="gbadge done">AI</span>');
@@ -1098,10 +1124,11 @@ function renderActiveEditor(seekVideo = false) {
   const gm = activeMeta();
   const ag = activeGoal();
   const ann = activeAnn();
-  document.getElementById('activeGoalHeader').textContent = 'G' + gm.goalNum + ' (' + gm.score + ') · ' + gm.team + ' · P' + gm.period + ' ' + (gm.seekTimestamp || gm.rawTimestamp);
+  document.getElementById('activeGoalHeader').textContent = 'G' + gm.goalNum + ' (' + gm.score + ') · ' + (ag.team || gm.team) + ' · P' + gm.period + ' ' + (gm.seekTimestamp || gm.rawTimestamp);
   document.querySelectorAll('#netToggle button').forEach((b) => b.classList.toggle('active', b.dataset.end === ag.attackingEnd));
   document.getElementById('chkLockPin').checked = Boolean(ann.pinLocked);
   document.getElementById('chkVerified').checked = Boolean(ag.verified);
+  selScoringTeam.value = ag.scoringSide === 'left' ? 'left' : 'right';
   populateRosterSelects();
   selShotType.value = SHOT_TYPES.includes(ag.shotType) ? ag.shotType : 'unknown';
   selShotZone.value = SHOT_ZONES.includes(ag.shotZone) ? ag.shotZone : 'unknown';
@@ -1441,6 +1468,39 @@ rinkSvg.addEventListener('pointerdown', (e) => {
 rinkSvg.addEventListener('pointermove', (e) => { if (draggingPin) applyRinkPoint(e); });
 rinkSvg.addEventListener('pointerup', () => { draggingPin = false; });
 
+selScoringTeam.addEventListener('change', (e) => {
+  const gm = activeMeta();
+  const ag = activeGoal();
+  const ann = activeAnn();
+  const nextSide = e.target.value === 'left' ? 'left' : 'right';
+  if (nextSide === ag.scoringSide) return;
+  const prevSide = ag.scoringSide;
+  ag.scoringSide = nextSide;
+  ag.team = nextSide === 'left' ? homeName : awayName;
+  if (nextSide !== gm.scoringSide) {
+    ann.scoringSide = nextSide;
+    ann.team = ag.team;
+  } else {
+    delete ann.scoringSide;
+    delete ann.team;
+  }
+  const nextRoster = (nextSide === 'left' ? STATE.boxscore?.home?.skaters : STATE.boxscore?.away?.skaters) || [];
+  const onNextRoster = (p) => {
+    if (!p || !p.name) return false;
+    const pKey = (p.jersey || '') + '|' + p.name;
+    const pNorm = p.name.trim().toLowerCase();
+    return nextRoster.some((r) => ((r.jersey || '') + '|' + (r.name || '')) === pKey || String(r.name || '').trim().toLowerCase() === pNorm);
+  };
+  if (!onNextRoster(ag.scorer)) ag.scorer = null;
+  if (!onNextRoster(ag.primaryAssist)) ag.primaryAssist = null;
+  if (!onNextRoster(ag.secondaryAssist)) ag.secondaryAssist = null;
+  ag.isUnassisted = !ag.primaryAssist && !ag.secondaryAssist;
+  if (prevSide !== nextSide && !ann.attackingEnd && !ann.pinLocked && !ag.shotLocation) {
+    ag.attackingEnd = ag.attackingEnd === 'left' ? 'right' : 'left';
+  }
+  markActiveVerified();
+  renderActiveEditor(false);
+});
 document.getElementById('selScorer').addEventListener('change', (e) => { activeGoal().scorer = parsePlayerOption(e.target.value); markActiveVerified(); renderRink(); });
 document.getElementById('selA1').addEventListener('change', (e) => {
   const p = parsePlayerOption(e.target.value);
@@ -1476,7 +1536,12 @@ async function apiPost(url, payload) {
 
 async function analyzeGoalByIdx(idx) {
   const gm = STATE.goalsMeta[idx];
-  const ann = annotations[String(gm.goalNum)] || {};
+  const ag = goalsByNum[gm.goalNum];
+  const ann = Object.assign({}, annotations[String(gm.goalNum)] || {});
+  if (ag && ag.scoringSide !== gm.scoringSide && !ann.scoringSide) {
+    ann.scoringSide = ag.scoringSide;
+    ann.team = ag.team;
+  }
   const ov = getAiOverride();
   setStatus('Analyzing G' + gm.goalNum + ' (' + gm.score + ') with ' + (ov ? ov.model : 'AI') + '...');
   const data = await apiPost('/api/analyze-goal', { goalNum: gm.goalNum, annotation: ann, aiOverride: ov });

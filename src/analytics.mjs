@@ -1869,6 +1869,22 @@ export function resolveGoalCoordinates(rawJson, annotation = null) {
   return { hasLockedShot, shotLocation, passOrigin };
 }
 
+export function resolveEffectiveGoalTeam(goal, annotation, boxscore, summaryItem = null) {
+  const annSide = annotation?.scoringSide === 'left' || annotation?.scoringSide === 'right' ? annotation.scoringSide : null;
+  const scoringSide = annSide || goal?.scoringSide;
+  const isHome = scoringSide === 'left';
+  const teamOverridden = Boolean(goal?.scoringSide && scoringSide && scoringSide !== goal.scoringSide);
+  const fallbackTeam = isHome ? boxscore?.home?.teamName || '' : boxscore?.away?.teamName || '';
+  const team = teamOverridden ? annotation?.team || fallbackTeam : goal?.team || fallbackTeam;
+  return {
+    scoringSide,
+    team,
+    isHome,
+    teamOverridden,
+    summaryItem: teamOverridden ? null : summaryItem,
+  };
+}
+
 async function analyzeSingleGoal({
   goal,
   idx,
@@ -1885,19 +1901,33 @@ async function analyzeSingleGoal({
   isEditedVideo = false,
 }) {
   const period = getGoalPeriod(goal.rawTime, plan.segments);
-  const summaryItem = (meta.scoringSummary || [])[idx] || null;
-  const isHome = goal.scoringSide === 'left';
-  const scoringRoster = (isHome ? boxscore.home.skaters : boxscore.away.skaters) || [];
+  const rawSummaryItem = (meta.scoringSummary || [])[idx] || null;
+  const eff = resolveEffectiveGoalTeam(goal, annotation, boxscore, rawSummaryItem);
+  const effectiveGoal = {
+    ...goal,
+    scoringSide: eff.scoringSide,
+    team: eff.team,
+    ...(eff.teamOverridden ? { scorer: null } : {}),
+  };
+  const scoringRoster = (eff.isHome ? boxscore.home.skaters : boxscore.away.skaters) || [];
 
   const targetTimeline = isEditedVideo ? 'edited' : 'raw';
   const normAnn = annotation ? normalizeAnnotationForTimeline(annotation, targetTimeline, plan) : null;
-  const seekTime = getGoalVideoSeekTime(goal, plan, isEditedVideo);
+  const seekTime = getGoalVideoSeekTime(effectiveGoal, plan, isEditedVideo);
 
   const goalDir = path.join(tempDir, `g${idx + 1}`);
   const media = await extractGoalMedia(ffmpegBin, videoPath, seekTime, duration, goalDir, normAnn, {
     skipThumbnail: Boolean(args.v1Only),
   });
-  const prompt = buildGoalPrompt({ goal, goalIdx: idx, period, summaryItem, boxscore, plan, annotation: normAnn });
+  const prompt = buildGoalPrompt({
+    goal: effectiveGoal,
+    goalIdx: idx,
+    period,
+    summaryItem: eff.summaryItem,
+    boxscore,
+    plan,
+    annotation: normAnn,
+  });
 
   const aiRes = await callMultimodalModel(
     providers,
@@ -1905,7 +1935,7 @@ async function analyzeSingleGoal({
     args.mode,
     media.getClipPath,
     media.getFramePaths,
-    `Goal ${idx + 1} (${goal.score})`,
+    `Goal ${idx + 1} (${effectiveGoal.score})`,
     {
       reasoning: args.reasoning,
       timeoutMs: args.timeoutSec ? args.timeoutSec * 1000 : null,
@@ -1913,10 +1943,10 @@ async function analyzeSingleGoal({
   );
 
   const rawJson = parseJsonResponse(aiRes.text);
-  const officialFallback = summaryItem
-    ? { name: summaryItem.scorer, jersey: summaryItem.jersey }
-    : goal.scorer
-    ? { name: goal.scorer, jersey: null }
+  const officialFallback = eff.summaryItem
+    ? { name: eff.summaryItem.scorer, jersey: eff.summaryItem.jersey }
+    : effectiveGoal.scorer
+    ? { name: effectiveGoal.scorer, jersey: null }
     : null;
 
   const scorer = reconcilePlayerRef(rawJson.scorer, scoringRoster, officialFallback);
@@ -1936,9 +1966,9 @@ async function analyzeSingleGoal({
   const entry = {
     goalNum: idx + 1,
     period,
-    score: goal.score,
-    scoringSide: goal.scoringSide,
-    team: goal.team || (isHome ? boxscore.home.teamName : boxscore.away.teamName),
+    score: effectiveGoal.score,
+    scoringSide: effectiveGoal.scoringSide,
+    team: effectiveGoal.team,
     rawTime: goal.rawTime,
     rawTimestamp: formatSec(goal.rawTime),
     editedTime: goal.editedTime ?? null,
@@ -2655,6 +2685,9 @@ export function hydrateGoalsFromV1(v1, goalsMeta = []) {
         }
       : null;
 
+  const v1HomeNorm = normalizeLeagueTeamName(v1?.game?.home || '').toLowerCase();
+  const v1AwayNorm = normalizeLeagueTeamName(v1?.game?.away || '').toLowerCase();
+
   const hydrated = [];
   for (let i = 0; i < goalsMeta.length; i++) {
     const gm = goalsMeta[i];
@@ -2670,6 +2703,21 @@ export function hydrateGoalsFromV1(v1, goalsMeta = []) {
     if (matchIdx === -1) continue;
     used.add(matchIdx);
     const vg = v1Goals[matchIdx];
+
+    const vgTeamNorm = normalizeLeagueTeamName(vg.team || '').toLowerCase();
+    let scoringSide = gm.scoringSide;
+    let team = gm.team;
+    if (vgTeamNorm) {
+      if (v1HomeNorm && vgTeamNorm === v1HomeNorm) {
+        scoringSide = 'left';
+        team = v1?.game?.home || vg.team || gm.team;
+      } else if (v1AwayNorm && vgTeamNorm === v1AwayNorm) {
+        scoringSide = 'right';
+        team = v1?.game?.away || vg.team || gm.team;
+      } else {
+        team = vg.team;
+      }
+    }
 
     const shotLocation =
       vg.shot && Number.isFinite(Number(vg.shot.x)) && Number.isFinite(Number(vg.shot.y))
@@ -2694,13 +2742,13 @@ export function hydrateGoalsFromV1(v1, goalsMeta = []) {
       goalNum: gm.goalNum,
       period: gm.period,
       score: gm.score,
-      scoringSide: gm.scoringSide,
-      team: gm.team,
+      scoringSide,
+      team,
       rawTime: gm.rawTime,
       rawTimestamp: gm.rawTimestamp,
       editedTime: vg.videoTime !== null && vg.videoTime !== undefined && Number.isFinite(Number(vg.videoTime)) ? Number(vg.videoTime) : gm.editedTime ?? null,
       editedTimestamp: gm.editedTimestamp || gm.rawTimestamp,
-      attackingEnd: gm.scoringSide === 'left' ? 'right' : 'left',
+      attackingEnd: scoringSide === 'left' ? 'right' : 'left',
       jerseyColor: '',
       scorer: hydratePlayer(vg.scorer),
       primaryAssist,

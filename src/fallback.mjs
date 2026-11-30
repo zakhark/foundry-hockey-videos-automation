@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveDrawtextFontOption, runCommand, runWithConcurrency } from './ffmpeg.mjs';
+import { readConfiguredAiProviders } from './ai-providers.mjs';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const FONT_OPT = resolveDrawtextFontOption();
@@ -26,71 +27,13 @@ function recordTokenUsage(label, model, promptTokens, outputTokens, totalTokens)
   }
 }
 
-function normalizeProviderName(name) {
-  const s = String(name || '').trim().toLowerCase();
-  if (s === 'google_ai_studio' || s === 'gemini' || s === 'google') return 'google_ai_studio';
-  if (s === 'openrouter') return 'openrouter';
-  return s;
-}
-
 export function loadDotEnv() {
-  const envPath = path.join(ROOT_DIR, '.env');
-  if (fs.existsSync(envPath)) {
-    for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eq = trimmed.indexOf('=');
-      if (eq === -1) continue;
-      const key = trimmed.slice(0, eq).trim();
-      let val = trimmed.slice(eq + 1).trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-        val = val.slice(1, -1).replace(/\\"/g, '"');
-      }
-      if (!process.env[key]) process.env[key] = val;
-    }
-  }
-
-  const aiPath = path.join(ROOT_DIR, '.auth', 'ai.json');
-  const providers = [];
-  if (fs.existsSync(aiPath)) {
-    const raw = JSON.parse(fs.readFileSync(aiPath, 'utf8'));
-    const list = Array.isArray(raw) ? raw : Array.isArray(raw.providers) ? raw.providers : [];
-    list.forEach((entry, idx) => {
-      if (!entry || entry.enabled === false || !entry.apiKey) return;
-      const provider = normalizeProviderName(entry.provider);
-      if (!provider) return;
-      providers.push({
-        provider,
-        apiKey: entry.apiKey,
-        priority: Number.isFinite(Number(entry.priority)) ? Number(entry.priority) : idx + 1,
-        models: Array.isArray(entry.models) && entry.models.length > 0 ? entry.models : null,
-        retryModels: Array.isArray(entry.retryModels) && entry.retryModels.length > 0 ? entry.retryModels : null,
-      });
-    });
-  }
-
-  if (process.env.GEMINI_API_KEY && !providers.some((p) => p.provider === 'google_ai_studio')) {
-    providers.push({
-      provider: 'google_ai_studio',
-      apiKey: process.env.GEMINI_API_KEY,
-      priority: providers.length + 1,
-      models: process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : null,
-      retryModels: null,
-    });
-  }
-  if (process.env.OPENROUTER_API_KEY && !providers.some((p) => p.provider === 'openrouter')) {
-    providers.push({
-      provider: 'openrouter',
-      apiKey: process.env.OPENROUTER_API_KEY,
-      priority: providers.length + 1,
-      models: process.env.OPENROUTER_MODEL ? [process.env.OPENROUTER_MODEL] : null,
-      retryModels: null,
-    });
-  }
-
-  providers.sort((a, b) => a.priority - b.priority);
-  cachedAiProviders = providers;
-  return providers;
+  cachedAiProviders = readConfiguredAiProviders({
+    rootDir: ROOT_DIR,
+    includeRetryModels: true,
+    envProviderNames: ['google_ai_studio', 'openrouter'],
+  });
+  return cachedAiProviders;
 }
 
 function getAiProviders() {

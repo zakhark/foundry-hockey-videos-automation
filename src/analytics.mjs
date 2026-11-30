@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { probeVideo, resolveBinary, resolveDrawtextFontOption, runCommand, runWithConcurrency } from './ffmpeg.mjs';
 import { openBrowser } from './review-ui.mjs';
 import { computeShotMetrics, inferShotZone, startAnalyticsUiServer } from './analytics-ui.mjs';
+import { loadEnvFile, normalizeProviderName, readConfiguredAiProviders } from './ai-providers.mjs';
 import { LEAGUE_TEAMS, normalizeLeagueTeamName } from './teams.mjs';
 
 export { normalizeLeagueTeamName };
@@ -297,14 +298,6 @@ export function normalizeAnnotationsForTimeline(annotationsMap, targetTimeline, 
   return out;
 }
 
-function normalizeProviderName(name) {
-  const s = String(name || '').trim().toLowerCase();
-  if (s === 'google_ai_studio' || s === 'gemini' || s === 'google') return 'google_ai_studio';
-  if (s === 'openrouter') return 'openrouter';
-  if (s === 'z.ai' || s === 'zai') return 'z.ai';
-  return s;
-}
-
 function sanitizeErrorText(text) {
   return String(text || '').replace(/([?&]key=)[^&\s"']+/gi, '$1***');
 }
@@ -357,20 +350,7 @@ export function slugifyTeam(team) {
 }
 
 export function loadEnvFiles(rootDir = ROOT_DIR) {
-  const envPath = path.join(rootDir, '.env');
-  if (!fs.existsSync(envPath)) return;
-  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq === -1) continue;
-    const key = trimmed.slice(0, eq).trim();
-    let val = trimmed.slice(eq + 1).trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1).replace(/\\"/g, '"');
-    }
-    if (!process.env[key]) process.env[key] = val;
-  }
+  loadEnvFile(rootDir);
 }
 
 export function getDefaultTeamName() {
@@ -378,53 +358,7 @@ export function getDefaultTeamName() {
 }
 
 function readConfiguredProviders() {
-  loadEnvFiles();
-
-  const aiPath = path.join(ROOT_DIR, '.auth', 'ai.json');
-  const providers = [];
-  if (fs.existsSync(aiPath)) {
-    const raw = JSON.parse(fs.readFileSync(aiPath, 'utf8'));
-    const list = Array.isArray(raw) ? raw : Array.isArray(raw.providers) ? raw.providers : [];
-    list.forEach((entry, idx) => {
-      if (!entry || entry.enabled === false || !entry.apiKey) return;
-      const provider = normalizeProviderName(entry.provider);
-      if (!provider) return;
-      providers.push({
-        provider,
-        apiKey: entry.apiKey,
-        priority: Number.isFinite(Number(entry.priority)) ? Number(entry.priority) : idx + 1,
-        models: Array.isArray(entry.models) && entry.models.length > 0 ? entry.models : null,
-      });
-    });
-  }
-
-  if (process.env.GEMINI_API_KEY && !providers.some((p) => p.provider === 'google_ai_studio')) {
-    providers.push({
-      provider: 'google_ai_studio',
-      apiKey: process.env.GEMINI_API_KEY,
-      priority: providers.length + 1,
-      models: process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : null,
-    });
-  }
-  if (process.env.OPENROUTER_API_KEY && !providers.some((p) => p.provider === 'openrouter')) {
-    providers.push({
-      provider: 'openrouter',
-      apiKey: process.env.OPENROUTER_API_KEY,
-      priority: providers.length + 1,
-      models: process.env.OPENROUTER_MODEL ? [process.env.OPENROUTER_MODEL] : null,
-    });
-  }
-  if (process.env.ZAI_API_KEY && !providers.some((p) => p.provider === 'z.ai')) {
-    providers.push({
-      provider: 'z.ai',
-      apiKey: process.env.ZAI_API_KEY,
-      priority: providers.length + 1,
-      models: process.env.ZAI_MODEL ? [process.env.ZAI_MODEL] : null,
-    });
-  }
-
-  providers.sort((a, b) => a.priority - b.priority);
-  return providers;
+  return readConfiguredAiProviders({ rootDir: ROOT_DIR });
 }
 
 function loadAiProviders(providerFilter = null, modelOverride = null) {

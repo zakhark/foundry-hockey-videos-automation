@@ -7,7 +7,9 @@ import { chromium } from 'playwright';
 import { getInstallHint, hasDrawtextFilter, resolveBinary, tryResolveBinary } from './ffmpeg.mjs';
 import { LEAGUE_TEAMS, TEAM_ALIASES, normalizeLeagueTeamName } from './teams.mjs';
 
-export { LEAGUE_TEAMS };
+import { normalizeProviderName, readEnvEntries } from './ai-providers.mjs';
+
+export { LEAGUE_TEAMS, normalizeProviderName };
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const DEFAULT_SITE_URL = 'https://foundry-league-jsa.pages.dev/';
@@ -86,14 +88,6 @@ export function resolveTeamSelection(input, teams = LEAGUE_TEAMS) {
     action: 'invalid',
     error: `Unknown team "${trimmed}". Enter a number 1-${teams.length} or a team name from the list.`,
   };
-}
-
-export function normalizeProviderName(name) {
-  const s = String(name || '').trim().toLowerCase();
-  if (s === 'google_ai_studio' || s === 'gemini' || s === 'google') return 'google_ai_studio';
-  if (s === 'openrouter') return 'openrouter';
-  if (s === 'z.ai' || s === 'zai') return 'z.ai';
-  return s;
 }
 
 export function maskSecret(val) {
@@ -211,22 +205,7 @@ export function mergeAiProviders(existingRaw, providerUpdates) {
 }
 
 function parseEnvFileMap(rootDir) {
-  const envMap = {};
-  const envPath = path.join(rootDir, '.env');
-  if (!fs.existsSync(envPath)) return envMap;
-  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq === -1) continue;
-    const key = trimmed.slice(0, eq).trim();
-    let val = trimmed.slice(eq + 1).trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1).replace(/\\"/g, '"');
-    }
-    envMap[key] = val;
-  }
-  return envMap;
+  return Object.fromEntries(readEnvEntries(rootDir));
 }
 
 function checkFfmpegBinary(name) {

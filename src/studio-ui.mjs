@@ -592,8 +592,48 @@ let appState = {
   recentJobs: BOOT.recentJobs || [],
 };
 const gameDetailsCache = {};
+const gameFormState = {};
+let activeGameId = null;
 let activeStepTab = 'auto';
 let sseConnected = false;
+
+function getGameForm(id) {
+  if (!gameFormState[id]) {
+    gameFormState[id] = { process: {}, upload: {} };
+  }
+  return gameFormState[id];
+}
+
+function snapshotCurrentStepForm() {
+  if (!activeGameId) return;
+  if (activeStepTab === 'process') {
+    const t = document.getElementById('procTransition');
+    const b = document.getElementById('procEndBlur');
+    const pg = document.getElementById('procPostGame');
+    const cl = document.getElementById('procChapLead');
+    const fb = document.getElementById('chkForceFallback');
+    const up = document.getElementById('selUpscale');
+    if (!t && !up) return;
+    const proc = getGameForm(activeGameId).process;
+    if (t) proc.transitionSec = t.value;
+    if (b) proc.endBlurSec = b.value;
+    if (pg) proc.postGameSec = pg.value;
+    if (cl) proc.chapterLeadSec = cl.value;
+    if (fb) proc.forceFallback = fb.checked;
+    if (up) proc.upscale = up.value;
+  } else if (activeStepTab === 'upload') {
+    const titleEl = document.getElementById('ytTitle');
+    const privEl = document.getElementById('ytPrivacy');
+    const descEl = document.getElementById('ytExtraDesc');
+    const chapEl = document.getElementById('ytChaptersText');
+    if (!titleEl && !privEl && !descEl && !chapEl) return;
+    const up = getGameForm(activeGameId).upload;
+    if (titleEl) up.title = titleEl.value;
+    if (privEl) up.privacy = privEl.value;
+    if (descEl) up.extraDescription = descEl.value;
+    if (chapEl) up.chaptersText = chapEl.value;
+  }
+}
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -985,6 +1025,19 @@ function renderGameStepBody(detail, step) {
   }
 
   if (step === 'process') {
+    const formProc = getGameForm(id).process;
+    const transitionVal = formProc.transitionSec ?? plan?.transitionSec ?? 1;
+    const endBlurVal = formProc.endBlurSec ?? plan?.endBlurSec ?? 1.5;
+    const postGameVal = formProc.postGameSec ?? 60;
+    const chapLeadVal = formProc.chapterLeadSec ?? plan?.chapterLeadSec ?? 5;
+    const forceFallbackChecked = Boolean(formProc.forceFallback);
+    const upscaleVal = formProc.upscale ?? plan?.upscale ?? '';
+    const upscaleOpts = [
+      { value: '', label: 'Original resolution (fastest)' },
+      { value: '1080p', label: 'Upscale 1080p' },
+      { value: '1440p', label: 'Upscale 1440p (recommended for 720p)' },
+      { value: '4k', label: 'Upscale 4K' },
+    ].map((o) => '<option value="' + o.value + '"' + (o.value === upscaleVal ? ' selected' : '') + '>' + o.label + '</option>').join('');
     const segRows = (plan?.segments || []).map((s, i) =>
       '<tr><td>Period ' + (i + 1) + '</td><td class="mono">' + esc(formatSecClient(s.start)) + '</td><td class="mono">' + esc(formatSecClient(s.end)) + '</td><td class="mono">' + esc(formatSecClient(Math.max(0, s.end - s.start))) + '</td></tr>'
     ).join('');
@@ -993,13 +1046,13 @@ function renderGameStepBody(detail, step) {
         '<h3>Analyze periods and goals</h3>' +
         '<div class="sub" style="margin-bottom:16px">Detects period cuts and goal whistles into <code>' + esc(id) + '.plan.json</code></div>' +
         '<div class="grid-2">' +
-          '<div class="field"><label for="procTransition">Crossfade (sec)</label><input id="procTransition" type="number" step="0.5" min="0" value="' + esc(plan?.transitionSec ?? 1) + '" /></div>' +
-          '<div class="field"><label for="procEndBlur">End blur (sec)</label><input id="procEndBlur" type="number" step="0.5" min="0" value="' + esc(plan?.endBlurSec ?? 1.5) + '" /></div>' +
-          '<div class="field"><label for="procPostGame">Handshake trim (sec)</label><input id="procPostGame" type="number" step="5" min="0" value="60" /></div>' +
-          '<div class="field"><label for="procChapLead">Chapter lead (sec)</label><input id="procChapLead" type="number" step="1" min="0" value="5" /></div>' +
+          '<div class="field"><label for="procTransition">Crossfade (sec)</label><input id="procTransition" type="number" step="0.5" min="0" value="' + esc(transitionVal) + '" /></div>' +
+          '<div class="field"><label for="procEndBlur">End blur (sec)</label><input id="procEndBlur" type="number" step="0.5" min="0" value="' + esc(endBlurVal) + '" /></div>' +
+          '<div class="field"><label for="procPostGame">Handshake trim (sec)</label><input id="procPostGame" type="number" step="5" min="0" value="' + esc(postGameVal) + '" /></div>' +
+          '<div class="field"><label for="procChapLead">Chapter lead (sec)</label><input id="procChapLead" type="number" step="1" min="0" value="' + esc(chapLeadVal) + '" /></div>' +
         '</div>' +
         '<div class="row-flex" style="justify-content:space-between">' +
-          '<label class="chk"><input type="checkbox" id="chkForceFallback" /> Force AI fallback (no scoreboard)</label>' +
+          '<label class="chk"><input type="checkbox" id="chkForceFallback"' + (forceFallbackChecked ? ' checked' : '') + ' /> Force AI fallback (no scoreboard)</label>' +
           '<button type="button" class="' + (plan ? '' : 'primary') + '" onclick="runAnalyzeStep(\\'' + esc(id) + '\\')" ' + (!g.files.raw.exists || busy ? 'disabled' : '') + '>' + (plan ? 'Re-analyze video' : 'Analyze video') + '</button>' +
         '</div>' +
         renderPlanTimelineStrip(plan) +
@@ -1013,7 +1066,7 @@ function renderGameStepBody(detail, step) {
         '<div style="margin-bottom:16px">' +
           '<a class="btn accent-soft" href="/game/' + encodeURIComponent(id) + '/review-cuts" style="' + (!g.files.raw.exists || !plan ? 'pointer-events:none;opacity:0.45' : '') + '">' + ICONS.sliders + '<span>Open cut &amp; goal review</span>' + ICONS.arrowRight + '</a>' +
         '</div>' +
-        '<div class="field"><label for="selUpscale">Render resolution</label><select id="selUpscale"><option value="">Original resolution (fastest)</option><option value="1080p">Upscale 1080p</option><option value="1440p">Upscale 1440p (recommended for 720p)</option><option value="4k">Upscale 4K</option></select></div>' +
+        '<div class="field"><label for="selUpscale">Render resolution</label><select id="selUpscale">' + upscaleOpts + '</select></div>' +
         '<div class="row-flex" style="justify-content:space-between">' +
           '<span class="meta-line">' + (g.files.edited.exists ? ('Edited ready · ' + g.files.edited.sizeMb + ' MB') : 'Not rendered yet') + '</span>' +
           '<button type="button" class="' + (plan && !g.files.edited.exists ? 'primary' : '') + '" onclick="runRenderStep(\\'' + esc(id) + '\\')" ' + (!g.files.raw.exists || !plan || busy ? 'disabled' : '') + '>' + (g.files.edited.exists ? 'Re-render edited video' : 'Render edited video') + '</button>' +
@@ -1033,6 +1086,17 @@ function renderGameStepBody(detail, step) {
     const chapButtons = chaps.map((c) =>
       '<button type="button" class="chap-chip" onclick="seekPreviewPlayer(\\'' + esc(c.time) + '\\')"><span class="chap-ts">' + esc(c.time) + '</span><span>' + esc(c.label) + '</span></button>'
     ).join('');
+    const formUp = getGameForm(id).upload;
+    const savedUp = detail.uploadSettings || {};
+    const titleVal = formUp.title ?? (savedUp.title || detail.suggestedTitle || '');
+    const privacyVal = formUp.privacy ?? savedUp.privacy ?? 'unlisted';
+    const extraDescVal = formUp.extraDescription ?? savedUp.extraDescription ?? '';
+    const chaptersVal = formUp.chaptersText ?? detail.chaptersText ?? '';
+    const privacyOpts = [
+      { value: 'unlisted', label: 'unlisted (recommended for review)' },
+      { value: 'public', label: 'public' },
+      { value: 'private', label: 'private' },
+    ].map((o) => '<option value="' + o.value + '"' + (o.value === privacyVal ? ' selected' : '') + '>' + o.label + '</option>').join('');
 
     return '<div class="grid-2">' +
       '<div class="card">' +
@@ -1050,10 +1114,10 @@ function renderGameStepBody(detail, step) {
         (!ytAuthOk
           ? '<div class="notice warn">YouTube OAuth not authorized — <a href="#/setup">configure in Setup</a></div>'
           : '') +
-        '<div class="field"><label for="ytTitle">YouTube title</label><input id="ytTitle" type="text" value="' + esc(detail.suggestedTitle || '') + '" /></div>' +
-        '<div class="field"><label for="ytPrivacy">Privacy</label><select id="ytPrivacy"><option value="unlisted" selected>unlisted (recommended for review)</option><option value="public">public</option><option value="private">private</option></select></div>' +
-        '<div class="field"><label for="ytExtraDesc">Description note (above chapters)</label><input id="ytExtraDesc" type="text" placeholder="Optional note above timestamps" /></div>' +
-        '<div class="field"><label for="ytChaptersText">YouTube chapters (.chapters.txt)</label><textarea id="ytChaptersText" rows="7">' + esc(detail.chaptersText || '') + '</textarea></div>' +
+        '<div class="field"><label for="ytTitle">YouTube title</label><input id="ytTitle" type="text" value="' + esc(titleVal) + '" /></div>' +
+        '<div class="field"><label for="ytPrivacy">Privacy</label><select id="ytPrivacy">' + privacyOpts + '</select></div>' +
+        '<div class="field"><label for="ytExtraDesc">Description note (above chapters)</label><input id="ytExtraDesc" type="text" value="' + esc(extraDescVal) + '" placeholder="Optional note above timestamps" /></div>' +
+        '<div class="field"><label for="ytChaptersText">YouTube chapters (.chapters.txt)</label><textarea id="ytChaptersText" rows="7">' + esc(chaptersVal) + '</textarea></div>' +
         '<div class="row-flex" style="justify-content:space-between">' +
           '<button type="button" onclick="saveChaptersOnly(\\'' + esc(id) + '\\')">Save chapters</button>' +
           '<button type="button" class="primary" onclick="runUploadStep(\\'' + esc(id) + '\\')" ' + (!vidKind || !ytAuthOk || busy ? 'disabled' : '') + '>' + (g.youtubeUrl ? 'Upload new copy' : 'Upload to YouTube') + '</button>' +
@@ -1155,12 +1219,19 @@ window.runDownloadStep = async function(id) {
 window.runAnalyzeStep = async function(id) {
   try {
     showGlobalAlert('');
+    const proc = getGameForm(id).process;
+    proc.transitionSec = document.getElementById('procTransition').value;
+    proc.endBlurSec = document.getElementById('procEndBlur').value;
+    proc.postGameSec = document.getElementById('procPostGame').value;
+    proc.chapterLeadSec = document.getElementById('procChapLead').value;
+    proc.forceFallback = document.getElementById('chkForceFallback').checked;
+    delete getGameForm(id).upload.chaptersText;
     const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/analyze', {
-      transitionSec: Number(document.getElementById('procTransition').value),
-      endBlurSec: Number(document.getElementById('procEndBlur').value),
-      postGameSec: Number(document.getElementById('procPostGame').value),
-      chapterLeadSec: Number(document.getElementById('procChapLead').value),
-      forceFallback: document.getElementById('chkForceFallback').checked,
+      transitionSec: Number(proc.transitionSec),
+      endBlurSec: Number(proc.endBlurSec),
+      postGameSec: Number(proc.postGameSec),
+      chapterLeadSec: Number(proc.chapterLeadSec),
+      forceFallback: proc.forceFallback,
     });
     if (d.job) appState.activeJob = d.job;
     updateTopBar();
@@ -1171,12 +1242,21 @@ window.runAnalyzeStep = async function(id) {
 window.runRenderStep = async function(id) {
   try {
     showGlobalAlert('');
+    const proc = getGameForm(id).process;
+    proc.upscale = document.getElementById('selUpscale').value;
+    proc.transitionSec = document.getElementById('procTransition').value;
+    proc.endBlurSec = document.getElementById('procEndBlur').value;
+    proc.chapterLeadSec = document.getElementById('procChapLead').value;
+    delete getGameForm(id).upload.chaptersText;
     const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/render', {
-      upscale: document.getElementById('selUpscale').value || null,
-      transitionSec: Number(document.getElementById('procTransition').value),
-      endBlurSec: Number(document.getElementById('procEndBlur').value),
-      chapterLeadSec: Number(document.getElementById('procChapLead').value),
+      upscale: proc.upscale || null,
+      transitionSec: Number(proc.transitionSec),
+      endBlurSec: Number(proc.endBlurSec),
+      chapterLeadSec: Number(proc.chapterLeadSec),
     });
+    if (d.plan && gameDetailsCache[id]) {
+      gameDetailsCache[id].plan = d.plan;
+    }
     if (d.job) appState.activeJob = d.job;
     updateTopBar();
     render();
@@ -1186,9 +1266,14 @@ window.runRenderStep = async function(id) {
 window.saveChaptersOnly = async function(id) {
   try {
     showGlobalAlert('');
+    snapshotCurrentStepForm();
     const text = document.getElementById('ytChaptersText').value;
-    await apiPost('/api/games/' + encodeURIComponent(id) + '/chapters', { chaptersText: text });
-    delete gameDetailsCache[id];
+    const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/chapters', { chaptersText: text });
+    getGameForm(id).upload.chaptersText = text;
+    if (gameDetailsCache[id]) {
+      gameDetailsCache[id].chaptersText = text;
+      gameDetailsCache[id].chapters = d.chapters || [];
+    }
     showGlobalAlert('Saved chapters to ' + id + '.chapters.txt', 'ok');
     render();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
@@ -1197,12 +1282,22 @@ window.saveChaptersOnly = async function(id) {
 window.runUploadStep = async function(id) {
   try {
     showGlobalAlert('');
+    const up = getGameForm(id).upload;
+    up.title = document.getElementById('ytTitle').value;
+    up.privacy = document.getElementById('ytPrivacy').value;
+    up.extraDescription = document.getElementById('ytExtraDesc').value;
+    up.chaptersText = document.getElementById('ytChaptersText').value;
     const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/upload', {
-      title: document.getElementById('ytTitle').value.trim(),
-      privacy: document.getElementById('ytPrivacy').value,
-      extraDescription: document.getElementById('ytExtraDesc').value.trim(),
-      chaptersText: document.getElementById('ytChaptersText').value,
+      title: up.title.trim(),
+      privacy: up.privacy,
+      extraDescription: up.extraDescription.trim(),
+      chaptersText: up.chaptersText,
     });
+    if (gameDetailsCache[id]) {
+      if (d.uploadSettings) gameDetailsCache[id].uploadSettings = d.uploadSettings;
+      if (typeof d.chaptersText === 'string') gameDetailsCache[id].chaptersText = d.chaptersText;
+      if (Array.isArray(d.chapters)) gameDetailsCache[id].chapters = d.chapters;
+    }
     if (d.job) appState.activeJob = d.job;
     updateTopBar();
     render();
@@ -1242,6 +1337,7 @@ async function renderGameWizard(id, step) {
   const view = document.getElementById('mainView');
   let detail = gameDetailsCache[id];
   if (!detail) {
+    activeGameId = null;
     view.innerHTML = '<div class="card"><div class="sub">Loading game ' + esc(id) + '...</div></div>';
     try {
       detail = await fetchGameDetail(id);
@@ -1253,6 +1349,7 @@ async function renderGameWizard(id, step) {
 
   const g = detail.summary;
   const activeStep = ['download', 'process', 'upload', 'analytics', 'export'].includes(step) ? step : stepToTab(g.nextStep);
+  activeGameId = id;
   activeStepTab = activeStep;
   const stepDefs = [
     { key: 'download', n: 1, label: 'Download', done: g.steps.download },
@@ -1424,11 +1521,18 @@ window.startYtAuth = async function() {
 };
 
 function render() {
+  snapshotCurrentStepForm();
   updateTopBar();
   const route = parseRoute();
-  if (route.page === 'setup') renderSetup();
-  else if (route.page === 'game') renderGameWizard(route.id, route.step);
-  else renderDashboard();
+  if (route.page === 'setup') {
+    activeGameId = null;
+    renderSetup();
+  } else if (route.page === 'game') {
+    renderGameWizard(route.id, route.step);
+  } else {
+    activeGameId = null;
+    renderDashboard();
+  }
 }
 
 function connectSse() {
@@ -1475,7 +1579,12 @@ function connectSse() {
       const finished = JSON.parse(e.data);
       appState.activeJob = null;
       appState.recentJobs = [finished].concat((appState.recentJobs || []).filter((j) => j.id !== finished.id)).slice(0, 10);
-      if (finished.gameId) delete gameDetailsCache[finished.gameId];
+      if (finished.gameId) {
+        delete gameDetailsCache[finished.gameId];
+        if ((finished.type === 'analyze' || finished.type === 'render') && gameFormState[finished.gameId]?.upload) {
+          delete gameFormState[finished.gameId].upload.chaptersText;
+        }
+      }
       if (finished.status === 'succeeded') showGlobalAlert(finished.label + ' completed', 'ok');
       else if (finished.status === 'failed') showGlobalAlert(finished.label + ' failed: ' + (finished.error || 'see logs'), 'err');
       else if (finished.status === 'cancelled') showGlobalAlert(finished.label + ' cancelled', 'warn');
@@ -1485,7 +1594,9 @@ function connectSse() {
 }
 
 document.getElementById('btnRefreshAll').addEventListener('click', () => {
+  activeGameId = null;
   Object.keys(gameDetailsCache).forEach((k) => delete gameDetailsCache[k]);
+  Object.keys(gameFormState).forEach((k) => delete gameFormState[k]);
   fetchState().catch((err) => showGlobalAlert(err.message, 'err'));
 });
 document.getElementById('btnShutdown').addEventListener('click', async () => {

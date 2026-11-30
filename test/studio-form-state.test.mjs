@@ -514,3 +514,71 @@ test('Open Upload page refreshes regenerated chapters on Analyze/Render completi
     analyzeRegenerated
   );
 });
+
+test('Open Upload page preserves unsaved chapter edits when Analyze fails or is cancelled without changing chapters', async (t) => {
+  const { studio, id, downloadsDir } = await createStudioTestHarness(t);
+  const res = await fetch(studio.url);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/);
+  assert.ok(scriptMatch, 'Expected inline <script> in Studio HTML');
+
+  const { sandbox, getEventSource, getRenderSeq } = createDomSandbox(studio.url, `#/game/${id}/upload`);
+  vm.runInNewContext(scriptMatch[1], sandbox);
+
+  await waitForCondition(() => Boolean(sandbox.document.getElementById('ytChaptersText')));
+
+  const draftChapters = '00:00 Game Start\n03:55 Unsaved Draft Goal\n';
+  sandbox.document.getElementById('ytPrivacy').value = 'public';
+  sandbox.document.getElementById('ytExtraDesc').value = 'Draft note';
+  sandbox.document.getElementById('ytChaptersText').value = draftChapters;
+
+  const seqBeforeFail = getRenderSeq();
+  await getEventSource().emit('job-finished', {
+    id: 'job-analyze-fail',
+    type: 'analyze',
+    gameId: id,
+    label: `Analyze Watch #${id}`,
+    status: 'failed',
+    error: 'FFmpeg error',
+  });
+  await waitForCondition(() => getRenderSeq() > seqBeforeFail);
+
+  assert.equal(sandbox.document.getElementById('ytChaptersText').value, draftChapters);
+  assert.equal(sandbox.document.getElementById('ytPrivacy').value, 'public');
+  assert.equal(sandbox.document.getElementById('ytExtraDesc').value, 'Draft note');
+
+  const seqBeforeCancel = getRenderSeq();
+  await getEventSource().emit('job-finished', {
+    id: 'job-analyze-cancel',
+    type: 'analyze',
+    gameId: id,
+    label: `Analyze Watch #${id}`,
+    status: 'cancelled',
+  });
+  await waitForCondition(() => getRenderSeq() > seqBeforeCancel);
+
+  assert.equal(sandbox.document.getElementById('ytChaptersText').value, draftChapters);
+  assert.equal(sandbox.document.getElementById('ytPrivacy').value, 'public');
+  assert.equal(sandbox.document.getElementById('ytExtraDesc').value, 'Draft note');
+
+  // When Analyze succeeds and writes new chapters on disk, the open Upload textarea updates
+  const newlyGenerated = '00:00 Game Start\n04:45 Fresh Analyze Goal\n';
+  fs.writeFileSync(path.join(downloadsDir, `${id}.chapters.txt`), newlyGenerated, 'utf8');
+
+  const seqBeforeSuccess = getRenderSeq();
+  await getEventSource().emit('job-finished', {
+    id: 'job-analyze-ok',
+    type: 'analyze',
+    gameId: id,
+    label: `Analyze Watch #${id}`,
+    status: 'succeeded',
+  });
+  await waitForCondition(
+    () =>
+      getRenderSeq() > seqBeforeSuccess &&
+      sandbox.document.getElementById('ytChaptersText')?.value === newlyGenerated
+  );
+  assert.equal(sandbox.document.getElementById('ytPrivacy').value, 'public');
+  assert.equal(sandbox.document.getElementById('ytExtraDesc').value, 'Draft note');
+});

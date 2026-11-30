@@ -604,7 +604,7 @@ function getGameForm(id) {
   return gameFormState[id];
 }
 
-function snapshotCurrentStepForm(options = {}) {
+function snapshotCurrentStepForm() {
   if (!activeGameId) return;
   if (activeStepTab === 'process') {
     const t = document.getElementById('procTransition');
@@ -631,7 +631,7 @@ function snapshotCurrentStepForm(options = {}) {
     if (titleEl) up.title = titleEl.value;
     if (privEl) up.privacy = privEl.value;
     if (descEl) up.extraDescription = descEl.value;
-    if (chapEl && !options.skipUploadChapters) up.chaptersText = chapEl.value;
+    if (chapEl) up.chaptersText = chapEl.value;
   }
 }
 
@@ -1225,7 +1225,6 @@ window.runAnalyzeStep = async function(id) {
     proc.postGameSec = document.getElementById('procPostGame').value;
     proc.chapterLeadSec = document.getElementById('procChapLead').value;
     proc.forceFallback = document.getElementById('chkForceFallback').checked;
-    delete getGameForm(id).upload.chaptersText;
     const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/analyze', {
       transitionSec: Number(proc.transitionSec),
       endBlurSec: Number(proc.endBlurSec),
@@ -1247,13 +1246,13 @@ window.runRenderStep = async function(id) {
     proc.transitionSec = document.getElementById('procTransition').value;
     proc.endBlurSec = document.getElementById('procEndBlur').value;
     proc.chapterLeadSec = document.getElementById('procChapLead').value;
-    delete getGameForm(id).upload.chaptersText;
     const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/render', {
       upscale: proc.upscale || null,
       transitionSec: Number(proc.transitionSec),
       endBlurSec: Number(proc.endBlurSec),
       chapterLeadSec: Number(proc.chapterLeadSec),
     });
+    delete getGameForm(id).upload.chaptersText;
     if (d.plan && gameDetailsCache[id]) {
       gameDetailsCache[id].plan = d.plan;
     }
@@ -1580,14 +1579,27 @@ function connectSse() {
       appState.activeJob = null;
       appState.recentJobs = [finished].concat((appState.recentJobs || []).filter((j) => j.id !== finished.id)).slice(0, 10);
       if (finished.gameId) {
+        const isChapterProducer = finished.type === 'analyze' || finished.type === 'render';
+        const prevChaptersText = gameDetailsCache[finished.gameId]?.chaptersText;
         delete gameDetailsCache[finished.gameId];
-        if (finished.type === 'analyze' || finished.type === 'render') {
-          snapshotCurrentStepForm({ skipUploadChapters: true });
-          if (gameFormState[finished.gameId]?.upload) {
-            delete gameFormState[finished.gameId].upload.chaptersText;
+        if (isChapterProducer) {
+          snapshotCurrentStepForm();
+          let chaptersChanged = false;
+          if (typeof prevChaptersText === 'string') {
+            try {
+              const fresh = await fetchGameDetail(finished.gameId);
+              chaptersChanged = fresh.chaptersText !== prevChaptersText;
+            } catch {}
+          } else {
+            chaptersChanged = finished.status === 'succeeded' || finished.type === 'render';
           }
-          if (activeGameId === finished.gameId && activeStepTab === 'upload') {
-            activeGameId = null;
+          if (chaptersChanged) {
+            if (gameFormState[finished.gameId]?.upload) {
+              delete gameFormState[finished.gameId].upload.chaptersText;
+            }
+            if (activeGameId === finished.gameId && activeStepTab === 'upload') {
+              activeGameId = null;
+            }
           }
         }
       }

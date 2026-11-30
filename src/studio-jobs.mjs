@@ -499,12 +499,16 @@ export class JobManager {
     };
   }
 
-  start({ type, gameId = null, label, scriptPath, args = [], cwd, allowStdin = false, progressContext = {}, onComplete = null }) {
-    if (this.active && this.active.status === 'running') {
+  assertIdle() {
+    if (this.active && (this.active.status === 'running' || this.active.status === 'cancelling')) {
       const err = new Error(`Another task (${this.active.label}) is already running.`);
       err.statusCode = 409;
       throw err;
     }
+  }
+
+  start({ type, gameId = null, label, scriptPath, args = [], cwd, allowStdin = false, progressContext = {}, onComplete = null }) {
+    this.assertIdle();
 
     const jobId = crypto.randomBytes(6).toString('hex');
     const job = {

@@ -3,21 +3,34 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 
 import { startStudioServer } from '../src/studio.mjs';
 
 function createMockJobManager() {
   const started = [];
+  let active = null;
   let seq = 0;
   return {
     started,
+    setActive(job) {
+      active = job;
+    },
+    assertIdle() {
+      if (active && (active.status === 'running' || active.status === 'cancelling')) {
+        const err = new Error(`Another task (${active.label}) is already running.`);
+        err.statusCode = 409;
+        throw err;
+      }
+    },
     subscribe() {
       return () => {};
     },
     getSnapshot() {
-      return { activeJob: null, recentJobs: [] };
+      return { activeJob: active, recentJobs: [] };
     },
     start(opts) {
+      this.assertIdle();
       seq += 1;
       const job = {
         id: `mock-job-${seq}`,
@@ -91,6 +104,178 @@ async function createStudioTestHarness(t) {
   });
 
   return { studio, id, downloadsDir, jobManager };
+}
+
+function decodeHtml(str) {
+  return String(str ?? '')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function parseFormControls(html) {
+  const controls = new Map();
+  const getAttr = (attrs, name) => {
+    const m = attrs.match(new RegExp(`\\b${name}="([^"]*)"`, 'i'));
+    return m ? decodeHtml(m[1]) : null;
+  };
+
+  for (const m of html.matchAll(/<input\b([^>]*)>/gi)) {
+    const attrs = m[1];
+    const id = getAttr(attrs, 'id');
+    if (!id) continue;
+    controls.set(id, {
+      id,
+      value: getAttr(attrs, 'value') ?? '',
+      checked: /\bchecked\b/i.test(attrs),
+      style: {},
+    });
+  }
+
+  for (const m of html.matchAll(/<textarea\b([^>]*)>([\s\S]*?)<\/textarea>/gi)) {
+    const id = getAttr(m[1], 'id');
+    if (!id) continue;
+    controls.set(id, {
+      id,
+      value: decodeHtml(m[2]),
+      style: {},
+    });
+  }
+
+  for (const m of html.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>/gi)) {
+    const id = getAttr(m[1], 'id');
+    if (!id) continue;
+    const options = [...m[2].matchAll(/<option\b([^>]*)>/gi)].map((om) => ({
+      value: getAttr(om[1], 'value') ?? '',
+      selected: /\bselected\b/i.test(om[1]),
+    }));
+    const selectedOpt = options.find((o) => o.selected) || options[0];
+    controls.set(id, {
+      id,
+      value: selectedOpt ? selectedOpt.value : '',
+      style: {},
+    });
+  }
+
+  return controls;
+}
+
+function createDomSandbox(studioUrl, initialHash) {
+  const makeStaticEl = (id) => ({
+    id,
+    innerHTML: '',
+    textContent: '',
+    value: '',
+    style: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    listeners: {},
+    addEventListener(type, fn) {
+      this.listeners[type] = this.listeners[type] || [];
+      this.listeners[type].push(fn);
+    },
+    getAttribute() {
+      return null;
+    },
+    setAttribute() {},
+  });
+
+  const staticIds = [
+    'btnTheme',
+    'btnRefreshAll',
+    'btnShutdown',
+    'globalAlert',
+    'mainView',
+    'doneOverlay',
+    'navGames',
+    'navSetup',
+    'ssePill',
+    'activeJobPill',
+  ];
+  const staticEls = new Map(staticIds.map((id) => [id, makeStaticEl(id)]));
+  let dynamicEls = new Map();
+
+  const mainView = staticEls.get('mainView');
+  let mainHtml = '';
+  let renderSeq = 0;
+  Object.defineProperty(mainView, 'innerHTML', {
+    get() {
+      return mainHtml;
+    },
+    set(val) {
+      mainHtml = String(val ?? '');
+      dynamicEls = parseFormControls(mainHtml);
+      renderSeq += 1;
+    },
+  });
+
+  const eventSources = [];
+  class MockEventSource {
+    constructor(url) {
+      this.url = url;
+      this.listeners = new Map();
+      eventSources.push(this);
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    emit(type, payload) {
+      const fns = this.listeners.get(type) || [];
+      const event = { data: JSON.stringify(payload) };
+      return Promise.all(fns.map((fn) => fn(event)));
+    }
+  }
+
+  const sandbox = {
+    URL,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Math,
+    JSON,
+    Promise,
+    Set,
+    Map,
+    Error,
+    RegExp,
+    console,
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    location: { hash: initialHash },
+    localStorage: { getItem: () => null, setItem() {} },
+    matchMedia: () => ({ matches: false }),
+    EventSource: MockEventSource,
+    addEventListener() {},
+    document: {
+      documentElement: makeStaticEl('html'),
+      getElementById(id) {
+        return staticEls.get(id) || dynamicEls.get(id) || null;
+      },
+    },
+    fetch: (input, init) => fetch(new URL(String(input), studioUrl).href, init),
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  return {
+    sandbox,
+    getEventSource: () => eventSources[0],
+    getRenderSeq: () => renderSeq,
+  };
+}
+
+async function waitForCondition(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error('Timed out waiting for Studio UI state update');
 }
 
 test('Studio HTML script compiles cleanly and includes form-state preservation helpers', async (t) => {
@@ -206,4 +391,126 @@ test('POST /api/games/:id/upload persists visibility, title, description note, a
   const afterBadDetail = await (await fetch(`${studio.url}api/games/${id}`)).json();
   assert.equal(afterBadDetail.uploadSettings.privacy, 'public');
   assert.equal(afterBadDetail.chaptersText, customChapters);
+});
+
+test('POST render and upload reject 409 Conflict before writing any files when a job is active', async (t) => {
+  const { studio, id, downloadsDir, jobManager } = await createStudioTestHarness(t);
+
+  const planPath = path.join(downloadsDir, `${id}.plan.json`);
+  const metaPath = path.join(downloadsDir, `${id}.meta.json`);
+  const chaptersPath = path.join(downloadsDir, `${id}.chapters.txt`);
+
+  const planBefore = fs.readFileSync(planPath, 'utf8');
+  const metaBefore = fs.readFileSync(metaPath, 'utf8');
+  const chaptersBefore = fs.readFileSync(chaptersPath, 'utf8');
+
+  jobManager.setActive({
+    id: 'busy-1',
+    type: 'render',
+    gameId: id,
+    label: `Render Watch #${id}`,
+    status: 'running',
+  });
+
+  const renderRes = await fetch(`${studio.url}api/games/${id}/render`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token },
+    body: JSON.stringify({
+      upscale: '4k',
+      transitionSec: 3,
+      endBlurSec: 4,
+      chapterLeadSec: 12,
+    }),
+  });
+  assert.equal(renderRes.status, 409);
+  assert.equal(fs.readFileSync(planPath, 'utf8'), planBefore);
+  assert.equal(fs.readFileSync(chaptersPath, 'utf8'), chaptersBefore);
+
+  const uploadRes = await fetch(`${studio.url}api/games/${id}/upload`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token },
+    body: JSON.stringify({
+      title: 'Should Not Write',
+      privacy: 'private',
+      extraDescription: 'Conflict note',
+      chaptersText: '00:00 Overwritten\n',
+    }),
+  });
+  assert.equal(uploadRes.status, 409);
+  assert.equal(fs.readFileSync(metaPath, 'utf8'), metaBefore);
+  assert.equal(fs.readFileSync(chaptersPath, 'utf8'), chaptersBefore);
+  assert.equal(jobManager.started.length, 0);
+});
+
+test('Open Upload page refreshes regenerated chapters on Analyze/Render completion without losing edits', async (t) => {
+  const { studio, id, downloadsDir, jobManager } = await createStudioTestHarness(t);
+  const res = await fetch(studio.url);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/);
+  assert.ok(scriptMatch, 'Expected inline <script> in Studio HTML');
+
+  const { sandbox, getEventSource, getRenderSeq } = createDomSandbox(studio.url, `#/game/${id}/upload`);
+  vm.runInNewContext(scriptMatch[1], sandbox);
+
+  await waitForCondition(() => Boolean(sandbox.document.getElementById('ytChaptersText')));
+  assert.equal(
+    sandbox.document.getElementById('ytChaptersText').value,
+    '00:00 Game Start\n03:55 Goal - Sk8Balls (1-0)\n'
+  );
+
+  // User leaves Upload open and edits visibility + description note while another job finishes
+  sandbox.document.getElementById('ytPrivacy').value = 'public';
+  sandbox.document.getElementById('ytExtraDesc').value = 'Playoff note';
+
+  const renderRegenerated = '00:00 Game Start\n04:10 Regenerated After Render\n';
+  fs.writeFileSync(path.join(downloadsDir, `${id}.chapters.txt`), renderRegenerated, 'utf8');
+
+  const seqBeforeRenderFinish = getRenderSeq();
+  await getEventSource().emit('job-finished', {
+    id: 'job-render-1',
+    type: 'render',
+    gameId: id,
+    label: `Render Watch #${id}`,
+    status: 'succeeded',
+  });
+  await waitForCondition(
+    () =>
+      getRenderSeq() > seqBeforeRenderFinish &&
+      sandbox.document.getElementById('ytChaptersText')?.value === renderRegenerated
+  );
+
+  assert.equal(sandbox.document.getElementById('ytPrivacy').value, 'public');
+  assert.equal(sandbox.document.getElementById('ytExtraDesc').value, 'Playoff note');
+
+  // Verify analyze completion also updates the open Upload textarea with newly generated chapters
+  const analyzeRegenerated = '00:00 Game Start\n05:20 Regenerated After Analyze\n';
+  fs.writeFileSync(path.join(downloadsDir, `${id}.chapters.txt`), analyzeRegenerated, 'utf8');
+
+  const seqBeforeAnalyzeFinish = getRenderSeq();
+  await getEventSource().emit('job-finished', {
+    id: 'job-analyze-1',
+    type: 'analyze',
+    gameId: id,
+    label: `Analyze Watch #${id}`,
+    status: 'succeeded',
+  });
+  await waitForCondition(
+    () =>
+      getRenderSeq() > seqBeforeAnalyzeFinish &&
+      sandbox.document.getElementById('ytChaptersText')?.value === analyzeRegenerated
+  );
+
+  assert.equal(sandbox.document.getElementById('ytPrivacy').value, 'public');
+  assert.equal(sandbox.document.getElementById('ytExtraDesc').value, 'Playoff note');
+
+  // Triggering Upload now sends the regenerated chapters and preserved user selections
+  await sandbox.runUploadStep(id);
+  assert.equal(jobManager.started.length, 1);
+  assert.ok(jobManager.started[0].opts.args.includes('public'));
+  assert.ok(jobManager.started[0].opts.args.includes('Playoff note'));
+  assert.equal(
+    fs.readFileSync(path.join(downloadsDir, `${id}.chapters.txt`), 'utf8'),
+    analyzeRegenerated
+  );
 });

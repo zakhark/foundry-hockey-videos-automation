@@ -241,6 +241,24 @@ export async function startStudioServer({
     if (id) analyticsHandlers.delete(id);
   };
 
+  const ensureJobIdle = (res) => {
+    if (typeof jobManager.assertIdle === 'function') {
+      try {
+        jobManager.assertIdle();
+        return true;
+      } catch (err) {
+        sendJson(res, err.statusCode || 409, { error: err.message });
+        return false;
+      }
+    }
+    const active = jobManager.getSnapshot?.().activeJob;
+    if (active && (active.status === 'running' || active.status === 'cancelling')) {
+      sendJson(res, 409, { error: `Another task (${active.label}) is already running.` });
+      return false;
+    }
+    return true;
+  };
+
   const broadcastSse = (eventName, data) => {
     const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const client of sseClients) {
@@ -793,6 +811,7 @@ export async function startStudioServer({
           sendJson(res, 400, { error: 'Raw video and .plan.json are required before rendering.' });
           return;
         }
+        if (!ensureJobIdle(res)) return;
 
         const nextTransition = Number.isFinite(Number(body.transitionSec))
           ? Math.max(0, Number(body.transitionSec))
@@ -904,6 +923,7 @@ export async function startStudioServer({
 
         let savedChaptersText = fs.existsSync(p.chaptersPath) ? fs.readFileSync(p.chaptersPath, 'utf8') : '';
         let savedChapters = parseChaptersText(savedChaptersText);
+        let writeChapters = false;
 
         if (body.chaptersText !== undefined) {
           const rawText = String(body.chaptersText || '');
@@ -917,6 +937,12 @@ export async function startStudioServer({
           }
           savedChaptersText = rawText.trim() ? rawText.trimEnd() + '\n' : '';
           savedChapters = chapters;
+          writeChapters = true;
+        }
+
+        if (!ensureJobIdle(res)) return;
+
+        if (writeChapters) {
           fs.mkdirSync(downloadsDir, { recursive: true });
           fs.writeFileSync(p.chaptersPath, savedChaptersText, 'utf8');
         }

@@ -604,7 +604,7 @@ function getGameForm(id) {
   return gameFormState[id];
 }
 
-function snapshotCurrentStepForm() {
+function snapshotCurrentStepForm(options = {}) {
   if (!activeGameId) return;
   if (activeStepTab === 'process') {
     const t = document.getElementById('procTransition');
@@ -631,7 +631,7 @@ function snapshotCurrentStepForm() {
     if (titleEl) up.title = titleEl.value;
     if (privEl) up.privacy = privEl.value;
     if (descEl) up.extraDescription = descEl.value;
-    if (chapEl) up.chaptersText = chapEl.value;
+    if (chapEl && !options.skipUploadChapters) up.chaptersText = chapEl.value;
   }
 }
 
@@ -1581,8 +1581,14 @@ function connectSse() {
       appState.recentJobs = [finished].concat((appState.recentJobs || []).filter((j) => j.id !== finished.id)).slice(0, 10);
       if (finished.gameId) {
         delete gameDetailsCache[finished.gameId];
-        if ((finished.type === 'analyze' || finished.type === 'render') && gameFormState[finished.gameId]?.upload) {
-          delete gameFormState[finished.gameId].upload.chaptersText;
+        if (finished.type === 'analyze' || finished.type === 'render') {
+          snapshotCurrentStepForm({ skipUploadChapters: true });
+          if (gameFormState[finished.gameId]?.upload) {
+            delete gameFormState[finished.gameId].upload.chaptersText;
+          }
+          if (activeGameId === finished.gameId && activeStepTab === 'upload') {
+            activeGameId = null;
+          }
         }
       }
       if (finished.status === 'succeeded') showGlobalAlert(finished.label + ' completed', 'ok');

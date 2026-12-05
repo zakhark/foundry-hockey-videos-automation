@@ -96,6 +96,15 @@ test('buildAnalyticsV1 and hydrateGoalsFromV1 preserve overridden scoring team r
   assert.equal(hydrated[0].team, 'Sk8Balls');
   assert.equal(hydrated[0].attackingEnd, 'left');
   assert.equal(hydrated[0].scorer.name, 'Bob');
+
+  // Unrecognized team name keeps scoreboard scoringSide and team consistent
+  const unknownV1 = {
+    ...v1,
+    goals: [{ ...v1.goals[0], team: 'Unknown Alias' }],
+  };
+  const hydratedUnknown = hydrateGoalsFromV1(unknownV1, goalsMeta);
+  assert.equal(hydratedUnknown[0].scoringSide, 'left');
+  assert.equal(hydratedUnknown[0].team, 'Whalers');
 });
 
 function createAnalyticsUiDomSandbox(baseUrl) {
@@ -354,11 +363,268 @@ test('Analytics Validator UI allows changing scoring team, switches rosters, upd
   assert.equal(savedReportPayload.goals[0].scorer.name, 'Bob');
   assert.equal(savedReportPayload.goals[0].attackingEnd, 'left');
 
-  // Switching back to original team clears annotation override
+  // Switching back after saving report keeps the back-to-original override in annotations
   selTeam.value = 'left';
   selTeam.dispatchEvent({ type: 'change' });
   elements.get('btnSaveAnn').click();
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal('scoringSide' in (savedAnnotationsPayload['1'] || {}), false);
-  assert.equal('team' in (savedAnnotationsPayload['1'] || {}), false);
+  assert.equal(savedAnnotationsPayload['1'].scoringSide, 'left');
+  assert.equal(savedAnnotationsPayload['1'].team, 'Whalers');
+  assert.equal(selScorer.value, '10|Alice');
+});
+
+async function runUiSession(t, options = {}) {
+  let savedReportPayload = null;
+  let savedAnnotationsPayload = null;
+  const { handleRequest } = createAnalyticsUiHandler({
+    videoPath: 'downloads/110406.mp4',
+    duration: 3600,
+    plan: { date: '2026-11-20', teams: 'Sk8Balls vs Whalers', segments: [{ period: 1, start: 0, end: 1200 }] },
+    meta: {
+      date: '2026-11-20',
+      teams: 'Sk8Balls vs Whalers',
+      scoringSummary: [{ scorer: 'Alice', jersey: '10' }],
+    },
+    boxscore: {
+      home: {
+        teamName: 'Whalers',
+        skaters: [
+          { jersey: '10', name: 'Alice' },
+          { jersey: '12', name: 'Carol' },
+        ],
+      },
+      away: {
+        teamName: 'Sk8Balls',
+        skaters: [
+          { jersey: '99', name: 'Bob' },
+          { jersey: '24', name: 'Dan' },
+        ],
+      },
+    },
+    goalsMeta: [
+      {
+        goalNum: 1,
+        period: 1,
+        score: '1-0',
+        scoringSide: 'left',
+        team: 'Whalers',
+        rawTime: 180,
+        rawTimestamp: '03:00',
+        editedTime: 180,
+        editedTimestamp: '03:00',
+        seekTime: 180,
+        seekTimestamp: '03:00',
+        officialScorer: 'Alice',
+        officialJersey: '10',
+      },
+    ],
+    outJsonPath: 'downloads/110406.analytics.json',
+    outHtmlPath: 'downloads/110406.analytics.html',
+    annotationsPath: 'downloads/110406.annotations.json',
+    calibrationsPath: 'downloads/calibrations.json',
+    onSaveAnnotations: async (ann) => {
+      savedAnnotationsPayload = ann;
+    },
+    onSaveFinal: async (payload) => {
+      savedReportPayload = payload;
+      return { skippedGoals: 0, includedGoals: 1 };
+    },
+    ...options,
+  });
+
+  const server = http.createServer((req, res) => handleRequest(req, res, req.headers.host));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}/`;
+  const html = await (await fetch(baseUrl)).text();
+  const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/);
+  assert.ok(scriptMatch, 'Expected inline <script> in analytics UI HTML');
+  const { sandbox, elements } = createAnalyticsUiDomSandbox(baseUrl);
+  vm.runInNewContext(scriptMatch[1], sandbox);
+  return {
+    sandbox,
+    elements,
+    getSavedReport: () => savedReportPayload,
+    getSavedAnnotations: () => savedAnnotationsPayload,
+  };
+}
+
+test('Saved report + annotation reload works in both directions without stale players or team reversion', async (t) => {
+  // Direction A: saved report had Home (Whalers, Alice + Carol, verified), annotation overrides to Away (Sk8Balls)
+  const dirA = await runUiSession(t, {
+    initialAnnotations: { 1: { scoringSide: 'right', team: 'Sk8Balls' } },
+    initialGoals: [
+      {
+        goalNum: 1,
+        period: 1,
+        score: '1-0',
+        scoringSide: 'left',
+        team: 'Whalers',
+        attackingEnd: 'right',
+        scorer: { jersey: '10', name: 'Alice' },
+        primaryAssist: { jersey: '12', name: 'Carol' },
+        secondaryAssist: null,
+        isUnassisted: false,
+        verified: true,
+      },
+    ],
+  });
+  assert.equal(dirA.elements.get('selScoringTeam').value, 'right');
+  assert.equal(dirA.elements.get('selScorer').value, '');
+  assert.equal(dirA.elements.get('selA1').value, '');
+  assert.equal(dirA.elements.get('chkVerified').checked, false);
+  assert.match(dirA.elements.get('activeGoalHeader').textContent, /Sk8Balls/);
+  assert.ok(dirA.elements.get('selScorer').options.some((o) => o.value === '99|Bob'));
+
+  // Direction B: saved report had Away (Sk8Balls, Bob, verified), user flips back to Home (Whalers), saves annotations, and reloads
+  const dirB1 = await runUiSession(t, {
+    initialGoals: [
+      {
+        goalNum: 1,
+        period: 1,
+        score: '1-0',
+        scoringSide: 'right',
+        team: 'Sk8Balls',
+        attackingEnd: 'left',
+        scorer: { jersey: '99', name: 'Bob' },
+        primaryAssist: { jersey: '24', name: 'Dan' },
+        secondaryAssist: null,
+        isUnassisted: false,
+        verified: true,
+      },
+    ],
+  });
+  dirB1.elements.get('selScoringTeam').value = 'left';
+  dirB1.elements.get('selScoringTeam').dispatchEvent({ type: 'change' });
+  dirB1.elements.get('btnSaveAnn').click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(dirB1.getSavedAnnotations()['1'].scoringSide, 'left');
+  assert.equal(dirB1.getSavedAnnotations()['1'].team, 'Whalers');
+
+  const dirB2 = await runUiSession(t, {
+    initialAnnotations: dirB1.getSavedAnnotations(),
+    initialGoals: [
+      {
+        goalNum: 1,
+        period: 1,
+        score: '1-0',
+        scoringSide: 'right',
+        team: 'Sk8Balls',
+        attackingEnd: 'left',
+        scorer: { jersey: '99', name: 'Bob' },
+        primaryAssist: { jersey: '24', name: 'Dan' },
+        secondaryAssist: null,
+        isUnassisted: false,
+        verified: true,
+      },
+    ],
+  });
+  assert.equal(dirB2.elements.get('selScoringTeam').value, 'left');
+  assert.equal(dirB2.elements.get('selScorer').value, '10|Alice');
+  assert.equal(dirB2.elements.get('selA1').value, '');
+  assert.equal(dirB2.elements.get('chkVerified').checked, false);
+  assert.match(dirB2.elements.get('activeGoalHeader').textContent, /Whalers/);
+});
+
+test('Flipping team away and back restores original scorer/assists, and aiMeta guards attackingEnd flip', async (t) => {
+  const ui = await runUiSession(t, {
+    initialGoals: [
+      {
+        goalNum: 1,
+        period: 1,
+        score: '1-0',
+        scoringSide: 'left',
+        team: 'Whalers',
+        attackingEnd: 'right',
+        scorer: { jersey: '10', name: 'Alice' },
+        primaryAssist: { jersey: '12', name: 'Carol' },
+        secondaryAssist: null,
+        isUnassisted: false,
+        shotLocation: null,
+        aiMeta: { provider: 'google_ai_studio', model: 'gemini-3.8-flash' },
+        verified: false,
+      },
+    ],
+  });
+
+  const selTeam = ui.elements.get('selScoringTeam');
+  const selScorer = ui.elements.get('selScorer');
+  const selA1 = ui.elements.get('selA1');
+  assert.equal(selScorer.value, '10|Alice');
+  assert.equal(selA1.value, '12|Carol');
+
+  // Flip to Away: clears Alice/Carol, does NOT flip attackingEnd because aiMeta is set
+  selTeam.value = 'right';
+  selTeam.dispatchEvent({ type: 'change' });
+  assert.equal(selScorer.value, '');
+  assert.equal(selA1.value, '');
+  assert.match(ui.elements.get('metricsBar').innerHTML, /<strong>Net:<\/strong> right/);
+
+  // Flip back to Home: restores Alice and Carol
+  selTeam.value = 'left';
+  selTeam.dispatchEvent({ type: 'change' });
+  assert.equal(selScorer.value, '10|Alice');
+  assert.equal(selA1.value, '12|Carol');
+});
+
+test('In-flight AI analysis disables team selector, forwards goal override, and discards stale responses', async (t) => {
+  const calls = [];
+  let resolvePending;
+  const ui = await runUiSession(t, {
+    aiConfig: { enabled: true, provider: 'google_ai_studio', model: 'gemini-3.8-flash', mode: 'frames', availableModels: [] },
+    initialGoals: [
+      {
+        goalNum: 1,
+        period: 1,
+        score: '1-0',
+        scoringSide: 'right',
+        team: 'Sk8Balls',
+        attackingEnd: 'left',
+        scorer: { jersey: '99', name: 'Bob' },
+        primaryAssist: null,
+        secondaryAssist: null,
+        isUnassisted: true,
+        verified: false,
+      },
+    ],
+    onAnalyzeGoal: async (goalNum, annotation) => {
+      calls.push({ goalNum, annotation });
+      return new Promise((resolve) => {
+        resolvePending = resolve;
+      });
+    },
+  });
+
+  const selTeam = ui.elements.get('selScoringTeam');
+  assert.equal(selTeam.value, 'right');
+
+  // Start AI analysis: selector becomes disabled and overridden team is forwarded even without saved annotations
+  ui.elements.get('btnAnalyzeOne').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].annotation.scoringSide, 'right');
+  assert.equal(calls[0].annotation.team, 'Sk8Balls');
+  assert.equal(selTeam.disabled, true);
+
+  // Even if team state changes out-of-band before the delayed response resolves, the stale response is discarded
+  selTeam.value = 'left';
+  selTeam.dispatchEvent({ type: 'change' });
+  resolvePending({
+    goalNum: 1,
+    period: 1,
+    score: '1-0',
+    scoringSide: 'right',
+    team: 'Sk8Balls',
+    attackingEnd: 'left',
+    scorer: { jersey: '24', name: 'Dan' },
+    shotLocation: { x: 80, y: 5 },
+    aiMeta: { provider: 'google_ai_studio', model: 'gemini-3.8-flash' },
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(selTeam.disabled, false);
+  assert.equal(selTeam.value, 'left');
+  assert.match(ui.elements.get('activeGoalHeader').textContent, /Whalers/);
+  assert.match(ui.elements.get('statusMsg').textContent, /Ignored stale AI result/);
 });

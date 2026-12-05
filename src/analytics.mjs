@@ -2714,8 +2714,6 @@ export function hydrateGoalsFromV1(v1, goalsMeta = []) {
       } else if (v1AwayNorm && vgTeamNorm === v1AwayNorm) {
         scoringSide = 'right';
         team = v1?.game?.away || vg.team || gm.team;
-      } else {
-        team = vg.team;
       }
     }
 

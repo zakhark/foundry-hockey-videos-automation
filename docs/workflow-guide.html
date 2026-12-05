@@ -68,6 +68,7 @@
     --tl-xf-stroke: rgba(229, 169, 60, 0.65);
     --tl-link: rgba(96, 165, 250, 0.42);
     --pin-ring: #ededed;
+    --backdrop: rgba(0, 0, 0, 0.78);
   }
 
   :root[data-theme="light"] {
@@ -1287,6 +1288,150 @@
     color: var(--muted);
   }
 
+  /* Annotated Studio Screenshots & Lightbox */
+  .shot-card {
+    margin: 24px 0 0;
+    background: var(--card);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--card-shadow);
+  }
+  .shot-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--raised);
+  }
+  .shot-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .shot-stage {
+    position: relative;
+    background: var(--deep);
+    cursor: zoom-in;
+  }
+  .shot-img {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+  .shot-pin {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 2px solid var(--pin-ring);
+    background: var(--accent-solid);
+    color: var(--on-solid);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    transition: transform 120ms var(--ease-out), background-color 120ms var(--ease-out);
+  }
+  .shot-pin:hover,
+  .shot-pin.is-active {
+    transform: translate(-50%, -50%) scale(1.18);
+    background: var(--ok);
+    z-index: 3;
+  }
+  .shot-legend {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 20px;
+    padding: 14px 16px;
+    margin: 0;
+    list-style: none;
+    border-top: 1px solid var(--hairline);
+    background: var(--card);
+  }
+  @media (max-width: 720px) {
+    .shot-legend { grid-template-columns: 1fr; }
+  }
+  .shot-legend-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-2);
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+  }
+  .shot-legend-item strong { color: var(--text); font-weight: 600; }
+  .shot-legend-item.is-active {
+    background: var(--raised);
+    color: var(--text);
+  }
+  .legend-num {
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    margin-top: 1px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--accent-solid);
+    color: var(--on-solid);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .shot-legend-item.is-active .legend-num {
+    background: var(--ok);
+  }
+
+  dialog.lightbox {
+    width: min(1160px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    padding: 0;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 12px;
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55);
+    overscroll-behavior: contain;
+  }
+  dialog.lightbox::backdrop {
+    background: var(--backdrop);
+  }
+  .lightbox-head {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--card);
+  }
+  .lightbox-body {
+    overflow-y: auto;
+    max-height: calc(100vh - 96px);
+  }
+  .lightbox-body .shot-stage {
+    cursor: default;
+  }
+
   /* OS & Mode Conditional Visibility */
   [data-os-block="mac"] { display: none; }
   body.os-mac [data-os-block="win"] { display: none; }
@@ -1518,6 +1663,28 @@ npm run yt-auth</pre>
         </div>
       </div>
     </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Setup &amp; settings view (<code translate="no">#/setup</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Setup and settings">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-setup.png" width="1280" height="1215" loading="lazy" alt="Foundry Hockey Studio Setup and settings screen showing team selection, BlackBear TV and YouTube OAuth logins, optional AI keys, and installed dependency status" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:8.8%;top:17.1%" aria-label="Callout 1: Select team and save .env config">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:86.9%;top:15.1%" aria-label="Callout 2: Open BlackBear login">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:56.7%;top:24.9%" aria-label="Callout 3: Install YouTube OAuth JSON and authorize">3</button>
+          <button type="button" class="shot-pin" data-callout="4" style="left:5.2%;top:78.2%" aria-label="Callout 4: Verify installed dependencies including drawtext">4</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Pick your default <strong>Team</strong> and click <strong>Save .env config</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Click <strong>Open BlackBear login</strong> once to sign in and cache cookies.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Paste your Google OAuth JSON path, click <strong>Install JSON</strong>, then <strong>Authorize YouTube</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Confirm Node.js 22+, <code translate="no">yt-dlp</code>, Chromium, and <code translate="no">ffmpeg (drawtext supported)</code> show green.</span></li>
+        </ol>
+      </figure>
+    </div>
   </section>
 
   <!-- Stage 1: Download -->
@@ -1575,6 +1742,26 @@ npm run yt-auth</pre>
           </div>
         </div>
       </div>
+    </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Games dashboard &amp; download (<code translate="no">#/</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Games dashboard and download">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-download.png" width="1280" height="860" loading="lazy" alt="Foundry Hockey Studio dashboard showing Add a game URL input, Your local games pipeline table, and Ready on league site cards" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:85.2%;top:17.8%" aria-label="Callout 1: Paste BlackBear URL and click Download game">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:23.2%;top:70.5%" aria-label="Callout 2: Or click Download on a game from Ready on league site">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:90.5%;top:38.2%" aria-label="Callout 3: Open the next step directly from Your local games">3</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Paste any BlackBear watch URL or numeric ID and click <strong>Download game</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Or pick any recent season game under <strong>Ready on league site</strong> and click <strong>Download</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Click the next-step button on any row in <strong>Your local games</strong> to resume where you left off.</span></li>
+        </ol>
+      </figure>
     </div>
   </section>
 
@@ -1733,6 +1920,28 @@ npm run yt-auth</pre>
         <div class="tl-insp-times" id="tlTimes">Raw 08:14 – 27:42 → Edited 00:00 – 19:28</div>
       </div>
     </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Process &amp; cut workspace (<code translate="no">#/game/&lt;id&gt;/process</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Process and cut workspace">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-process.png" width="1280" height="860" loading="lazy" alt="Foundry Hockey Studio Process and cut view showing crossfade and blur settings, timeline strip, period table, Open cut and goal review link, and 1440p render control" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:38.2%;top:55.1%" aria-label="Callout 1: Adjust parameters and click Analyze video">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:8.8%;top:63.4%" aria-label="Callout 2: Inspect period cuts and goal markers on timeline strip">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:54.5%;top:35.6%" aria-label="Callout 3: Open interactive Cut and goal review before rendering">3</button>
+          <button type="button" class="shot-pin" data-callout="4" style="left:84.7%;top:50.3%" aria-label="Callout 4: Choose resolution and render edited video">4</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Set crossfade, blur, handshake tail, and chapter lead, then click <strong>Analyze video</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Verify detected <code translate="no">P1–P3</code> intervals and goal markers in the timeline strip and table.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Open <strong>Cut &amp; goal review</strong> to scrub boundaries in the browser before encoding.</span></li>
+          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Pick <strong>Upscale 1440p</strong> (recommended on 720p streams) and click <strong>Render edited video</strong>.</span></li>
+        </ol>
+      </figure>
+    </div>
   </section>
 
   <!-- Stage 3: Validate Cuts & Goals -->
@@ -1792,6 +2001,28 @@ npm run yt-auth</pre>
           Click <strong>Simulate Save &amp; Remap</strong> to preview what Studio writes when bounds are saved.
         </div>
       </div>
+    </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Cut &amp; goal review scrubber (<code translate="no">/game/&lt;id&gt;/review-cuts</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Cut and goal review scrubber">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-cut-review.png" width="1280" height="860" loading="lazy" alt="Cut and goal review screen showing video preview with timeline scrub bar, nudge buttons, raw period bounds with Go and Set buttons, and goal timestamps" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:25%;top:72.4%" aria-label="Callout 1: Scrub and nudge video with +/- controls">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:61.5%;top:29.3%" aria-label="Callout 2: Jump to or update period start and end timestamps">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:61.5%;top:51.5%" aria-label="Callout 3: Verify goal timestamps against puck drop">3</button>
+          <button type="button" class="shot-pin" data-callout="4" style="left:82.4%;top:69.7%" aria-label="Callout 4: Save cuts and return to Studio">4</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Use the scrub timeline, speed picker (<code translate="no">1x–3x</code>), and <code translate="no">-10s..+10s</code> buttons to locate exact faceoffs.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Click <strong>Go</strong> to jump to a period bound or <strong>Set</strong> to capture the current playhead timestamp.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Confirm each goal sits inside its period segment (adjust timestamps with <strong>Set</strong> if needed).</span></li>
+          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Click <strong>Save Cuts &amp; Return to Studio</strong> to validate and update <code translate="no">.plan.json</code> + chapters.</span></li>
+        </ol>
+      </figure>
     </div>
   </section>
 
@@ -1861,6 +2092,26 @@ npm run yt-auth</pre>
           <div><strong>Writeback:</strong> Saves <code translate="no">youtubeVideoId</code> &amp; <code translate="no">youtubeUrl</code> into <code translate="no">.meta.json</code> so analytics reports link to the exact YouTube second.</div>
         </div>
       </div>
+    </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Edited preview &amp; YouTube upload (<code translate="no">#/game/&lt;id&gt;/upload</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Edited preview and YouTube upload">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-upload.png" width="1280" height="860" loading="lazy" alt="Studio Upload screen showing edited video player with clickable chapter timestamp chips on the left and YouTube title, privacy, note, chapters text, and Upload to YouTube button on the right" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:8.8%;top:72.5%" aria-label="Callout 1: Click chapter chips to spot-check edited timestamps">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:57.7%;top:34%" aria-label="Callout 2: Set YouTube title and privacy visibility">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:86.5%;top:79.2%" aria-label="Callout 3: Save chapters or Upload to YouTube">3</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Click any chapter chip under the player to jump straight to that period or goal in the rendered MP4.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Edit <strong>YouTube title</strong>, <strong>Privacy</strong> (<code translate="no">unlisted</code> recommended for review), and optional note.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Click <strong>Save chapters</strong> or <strong>Upload to YouTube</strong> — all inputs persist automatically in <code translate="no">.meta.json</code>.</span></li>
+        </ol>
+      </figure>
     </div>
   </section>
 
@@ -1988,6 +2239,28 @@ npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls
       </div>
     </div>
 
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Goal Validator &amp; Review (<code translate="no">/game/&lt;id&gt;/analytics/</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Goal Validator and Review">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-analytics.png" width="1280" height="1107" loading="lazy" alt="Goal Validator and Review screen showing goal pills, calibrated video player, Mark shot frame button, interactive rink with shot and pass pins, Scoring team dropdown, Scorer and Assist selectors, and Export v1 JSON button" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:4.5%;top:29%" aria-label="Callout 1: Mark shot frame and calibrate net">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:60%;top:41%" aria-label="Callout 2: Place or inspect shot and pass pins on the SVG rink">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:59.5%;top:58.5%" aria-label="Callout 3: Flip Scoring team if the arena misattributed an own goal">3</button>
+          <button type="button" class="shot-pin" data-callout="4" style="left:13%;top:15%" aria-label="Callout 4: Save report or Export v1 JSON">4</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Scrub to puck release, press <kbd class="kbd">M</kbd> (<strong>Mark shot frame</strong>), and click the shooter on calibrated ice.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Place or fine-tune shot &amp; pass pins directly on the SVG rink and toggle <strong>Verified</strong> (<kbd class="kbd">V</kbd>).</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Use <strong>Scoring team</strong> to correct own-goal / arena scoring attribution before assigning Scorer &amp; Assists.</span></li>
+          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Click <strong>Save &amp; generate report</strong> for the HTML heatmap and <strong>Export v1 JSON</strong> for league submission.</span></li>
+        </ol>
+      </figure>
+    </div>
+
     <!-- Peak-End Completion Bar -->
     <div class="completion-bar" id="completionBar">
       <div class="completion-copy">
@@ -2108,6 +2381,14 @@ npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
   <span id="toastText">Copied</span>
 </div>
+
+<dialog class="lightbox" id="shotLightbox" aria-labelledby="lightboxTitle">
+  <div class="lightbox-head">
+    <span class="shot-title" id="lightboxTitle">Studio screenshot</span>
+    <button type="button" class="sm" id="btnCloseLightbox">Close</button>
+  </div>
+  <div class="lightbox-body" id="lightboxBody"></div>
+</dialog>
 
 <script>
 const THEME_KEY = 'foundry-studio-theme';
@@ -2691,6 +2972,79 @@ document.getElementById('btnClearFileFilters')?.addEventListener('click', () => 
   });
   applyFileFilter();
   fileInput?.focus();
+});
+
+// Annotated Screenshot Pin <-> Legend Highlight & Lightbox
+function bindCalloutSync(container) {
+  if (!container) return;
+  const pins = container.querySelectorAll('.shot-pin[data-callout]');
+  const items = container.querySelectorAll('.shot-legend-item[data-callout]');
+  const setActive = (id) => {
+    pins.forEach((p) => p.classList.toggle('is-active', Boolean(id) && p.dataset.callout === id));
+    items.forEach((li) => li.classList.toggle('is-active', Boolean(id) && li.dataset.callout === id));
+  };
+  pins.forEach((pin) => {
+    pin.addEventListener('mouseenter', () => setActive(pin.dataset.callout));
+    pin.addEventListener('mouseleave', () => setActive(''));
+    pin.addEventListener('focus', () => setActive(pin.dataset.callout));
+    pin.addEventListener('blur', () => setActive(''));
+    pin.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setActive(pin.dataset.callout);
+    });
+  });
+  items.forEach((item) => {
+    item.addEventListener('mouseenter', () => setActive(item.dataset.callout));
+    item.addEventListener('mouseleave', () => setActive(''));
+  });
+}
+
+const lightbox = document.getElementById('shotLightbox');
+const lightboxTitle = document.getElementById('lightboxTitle');
+const lightboxBody = document.getElementById('lightboxBody');
+const btnCloseLightbox = document.getElementById('btnCloseLightbox');
+let lastLightboxTrigger = null;
+
+function openShotLightbox(card, triggerEl) {
+  if (!lightbox || !lightboxBody || typeof lightbox.showModal !== 'function') return;
+  lastLightboxTrigger = triggerEl || document.activeElement;
+  const titleEl = card.querySelector('.shot-title');
+  if (lightboxTitle) lightboxTitle.textContent = titleEl ? titleEl.textContent : 'Studio screenshot';
+
+  lightboxBody.innerHTML = '';
+  const stageClone = card.querySelector('.shot-stage')?.cloneNode(true);
+  const legendClone = card.querySelector('.shot-legend')?.cloneNode(true);
+  if (stageClone) {
+    const img = stageClone.querySelector('img');
+    if (img) img.removeAttribute('loading');
+    lightboxBody.appendChild(stageClone);
+  }
+  if (legendClone) lightboxBody.appendChild(legendClone);
+  bindCalloutSync(lightboxBody);
+
+  lightbox.showModal();
+  btnCloseLightbox?.focus();
+}
+
+btnCloseLightbox?.addEventListener('click', () => lightbox?.close());
+lightbox?.addEventListener('click', (e) => {
+  if (e.target === lightbox) lightbox.close();
+});
+lightbox?.addEventListener('close', () => {
+  if (lastLightboxTrigger && typeof lastLightboxTrigger.focus === 'function') {
+    lastLightboxTrigger.focus();
+  }
+});
+
+document.querySelectorAll('[data-shot-card]').forEach((card) => {
+  bindCalloutSync(card);
+  const zoomBtn = card.querySelector('.shot-zoom-btn');
+  const stage = card.querySelector('.shot-stage');
+  zoomBtn?.addEventListener('click', () => openShotLightbox(card, zoomBtn));
+  stage?.addEventListener('click', (e) => {
+    if (e.target.closest('.shot-pin')) return;
+    openShotLightbox(card, zoomBtn || stage);
+  });
 });
 </script>
 </body>

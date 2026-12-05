@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  buildLocalAudioGoals,
   buildLocalAudioSegments,
   detectHornsFromAudio,
   detectWhistlesFromAudio,
@@ -124,7 +125,42 @@ test('buildLocalAudioSegments handles zero and single horn edge cases gracefully
   assert.equal(singleResult.horns[0].suggestedPeriod, 1);
 });
 
-test('buildReviewHtml compiles cleanly with local-audio cues and keyboard shortcut handlers', () => {
+test('buildLocalAudioGoals generates chronological local audio goal drafts and candidate arrays', () => {
+  const duration = 4200;
+  const { bands } = makeSyntheticGameAudio(duration);
+  const segments = [
+    { start: 120, end: 1203 },
+    { start: 1340, end: 2523 },
+    { start: 2660, end: 3960 },
+  ];
+  const summary = [
+    { period: 1, clockTime: '10:00', scoringSide: 'left', team: 'Tigers', scorer: 'A. One' },
+    { period: 2, clockTime: '08:00', scoringSide: 'right', team: 'Bears', scorer: 'B. Two' },
+    { period: 3, clockTime: '07:00', scoringSide: 'left', team: 'Tigers', scorer: 'C. Three' },
+  ];
+
+  const goals = buildLocalAudioGoals(bands, segments, summary, {
+    leftTeam: 'Tigers',
+    rightTeam: 'Bears',
+  });
+
+  assert.equal(goals.length, 3);
+  assert.deepEqual(
+    goals.map((g) => g.score),
+    ['1-0', '1-1', '2-1']
+  );
+  assert.equal(goals[0].period, 1);
+  assert.equal(goals[0].clockTime, '10:00');
+  for (let i = 0; i < goals.length; i++) {
+    const g = goals[i];
+    const seg = segments[i];
+    assert.ok(g.rawTime >= seg.start && g.rawTime <= seg.end, `Goal ${i + 1} rawTime outside segment`);
+    assert.ok(Array.isArray(g.candidates) && g.candidates.length >= 2 && g.candidates.length <= 3);
+    if (i > 0) assert.ok(g.rawTime > goals[i - 1].rawTime);
+  }
+});
+
+test('buildReviewHtml compiles cleanly with local-audio cues, goal candidate chips, and keyboard shortcuts', () => {
   const html = buildReviewHtml({
     mode: 'process',
     videoPath: 'C:/tmp/sample.mp4',
@@ -138,7 +174,17 @@ test('buildReviewHtml compiles cleanly with local-audio cues and keyboard shortc
       whistles: [{ t: 400, score: 1.4 }],
     },
     segments: [{ period: 1, start: 120, end: 1203 }],
-    goals: [],
+    goals: [
+      {
+        team: 'Tigers',
+        score: '1-0',
+        scorer: 'A. One',
+        period: 1,
+        clockTime: '11:30',
+        rawTime: 400,
+        candidates: [400, 460, 340],
+      },
+    ],
   });
 
   const script = extractInlineScript(html);
@@ -146,6 +192,11 @@ test('buildReviewHtml compiles cleanly with local-audio cues and keyboard shortc
   assert.ok(html.includes('"detectionMode":"local-audio"'));
   assert.ok(html.includes('cueBarHost'));
   assert.ok(html.includes('jumpCue'));
+  assert.ok(html.includes('pickGoalCandidate'));
+  assert.ok(html.includes('addGoal'));
+  assert.ok(html.includes('removeGoal'));
+  assert.ok(html.includes('goal-cands'));
+  assert.ok(html.includes('+ Add goal'));
   assert.ok(html.includes('KeyH') && html.includes('KeyW'));
 });
 

@@ -251,6 +251,7 @@ export function buildReviewHtml(state) {
   .cue-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .cue-chip { height: 26px; padding: 0 9px; border-radius: 6px; font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
   .cue-chip.suggested { border-color: var(--err); color: var(--text); }
+  .cue-chip.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
   label.chk { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); cursor: pointer; user-select: none; }
   label.chk input { width: auto; min-height: auto; margin: 0; accent-color: var(--accent); }
 
@@ -275,7 +276,12 @@ export function buildReviewHtml(state) {
   .row { display: grid; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--hairline); font-size: 13px; }
   .row:last-child { border-bottom: none; }
   .row-period { grid-template-columns: 64px 76px auto 76px auto auto; }
-  .row-goal { grid-template-columns: 1fr 80px auto auto; }
+  .goal-item { padding: 8px 0; border-bottom: 1px solid var(--hairline); }
+  .goal-item:last-child { border-bottom: none; }
+  .row-goal { grid-template-columns: 1fr 80px auto auto auto; padding: 0; border-bottom: none; }
+  .goal-cands { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+  .goal-cands-lbl { font-size: 11px; color: var(--muted); }
+  .goal-meta { font-size: 11px; color: var(--muted); margin-left: 6px; font-family: var(--mono); }
   .row-chap { grid-template-columns: 76px 1fr auto auto auto; }
   .btn-group { display: inline-flex; gap: 4px; align-items: center; }
   input, select, textarea { min-height: 32px; background: var(--deep); color: var(--text); border: 1px solid var(--hairline-strong); border-radius: 6px; padding: 4px 8px; font-size: 13px; font-family: var(--font); }
@@ -558,18 +564,35 @@ function renderEditor() {
       '</div>';
     });
 
-    if (STATE.goals.length > 0) {
-      html += '<div class="section-title" style="margin-top:16px"><span>Goals (raw video time)</span></div>';
-      STATE.goals.forEach((g, i) => {
-        const label = (i + 1) + '. ' + g.team + ' (' + g.score + ')' + (g.scorer ? ' - ' + g.scorer : '');
-        html += '<div class="row row-goal">' +
-          '<span>' + escapeHtml(label) + '</span>' +
+    html += '<div class="section-title" style="margin-top:16px"><span>Goals (raw video time)</span><button type="button" onclick="addGoal()">+ Add goal</button></div>';
+    if (STATE.goals.length === 0) {
+      html += '<div class="hint" style="margin-top:0;margin-bottom:8px">No goals yet &mdash; scrub or press <kbd>W</kbd> (whistles) and click <strong>+ Add goal</strong> at the playhead.</div>';
+    }
+    STATE.goals.forEach((g, i) => {
+      const label = (i + 1) + '. ' + (g.team || 'Goal') + (g.score ? ' (' + g.score + ')' : '') + (g.scorer ? ' - ' + g.scorer : '');
+      const metaBadge = g.period && g.clockTime ? '<span class="goal-meta">P' + escapeHtml(g.period) + ' ' + escapeHtml(g.clockTime) + '</span>' : '';
+      const labelHtml = g.manualLabel || (!g.score && !g.scorer)
+        ? '<input value="' + escapeAttr(g.team || '') + '" placeholder="Goal label (e.g. Sk8Balls 1-0)" oninput="STATE.goals[' + i + '].team=this.value" />'
+        : '<span>' + escapeHtml(label) + metaBadge + '</span>';
+      html += '<div class="goal-item">' +
+        '<div class="row row-goal">' +
+          labelHtml +
           '<input class="ts" id="goal_' + i + '" value="' + fmt(g.rawTime) + '" oninput="applyGoal(' + i + ', true)" />' +
           '<button type="button" onclick="goInput(\\'goal_' + i + '\\', -3)">Go</button>' +
           '<button type="button" class="set-btn" onclick="fillCurrent(\\'goal_' + i + '\\', ()=>applyGoal(' + i + ', true))">Set</button>' +
+          '<button type="button" class="danger" onclick="removeGoal(' + i + ')" title="Remove">&times;</button>' +
         '</div>';
-      });
-    }
+      if (Array.isArray(g.candidates) && g.candidates.length > 0) {
+        html += '<div class="goal-cands"><span class="goal-cands-lbl">Audio cues:</span>';
+        g.candidates.forEach((candT, cIdx) => {
+          const tNum = Number(candT);
+          const isActive = Math.abs(Number(g.rawTime) - tNum) <= 1;
+          html += '<button type="button" class="cue-chip' + (isActive ? ' active' : '') + '" onclick="pickGoalCandidate(' + i + ', ' + tNum + ')" title="Use audio candidate #' + (cIdx + 1) + ' and seek to t-3s">#' + (cIdx + 1) + ' ' + fmt(tNum) + '</button>';
+        });
+        html += '</div>';
+      }
+      html += '</div>';
+    });
 
     html += '<div class="err-banner" id="errBanner"></div>' +
       '<div class="footer">' +
@@ -611,6 +634,24 @@ function goInput(id, offset = 0) { const el = document.getElementById(id); const
 function fillCurrent(id, cb) { const el = document.getElementById(id); if (el) { el.value = fmt(vid.currentTime); if (cb) cb(); } }
 function applySeg(i, key) { const el = document.getElementById('seg_' + key + '_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.segments[i][key] = n; renderTimeline(); } }
 function applyGoal(i, manual) { const el = document.getElementById('goal_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.goals[i].rawTime = n; if (manual) STATE.goals[i].detectionMethod = 'manual-ui'; renderTimeline(); } }
+function pickGoalCandidate(i, t) {
+  if (!STATE.goals[i]) return;
+  const n = Number(t);
+  if (!Number.isFinite(n)) return;
+  STATE.goals[i].rawTime = n;
+  STATE.goals[i].detectionMethod = 'audio-candidate';
+  seek(Math.max(0, n - 3));
+  renderEditor();
+}
+function addGoal() {
+  const sec = Math.round(vid.currentTime || 0);
+  const entry = { team: '', score: '', scorer: '', rawTime: sec, detectionMethod: 'manual-ui', manualLabel: true };
+  const idx = STATE.goals.findIndex((g) => Number(g.rawTime) > sec);
+  if (idx === -1) STATE.goals.push(entry);
+  else STATE.goals.splice(idx, 0, entry);
+  renderEditor();
+}
+function removeGoal(i) { STATE.goals.splice(i, 1); renderEditor(); }
 function applyChap(i) { const el = document.getElementById('chap_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.chapters[i].time = fmt(n); renderTimeline(); } }
 function addPeriod() { const last = STATE.segments[STATE.segments.length - 1]; const s = last ? Math.min((vid.duration || 5000) - 60, last.end + 60) : 0; STATE.segments.push({ start: Math.round(s), end: Math.round(s + 1200) }); renderEditor(); }
 function removePeriod(i) { if (STATE.segments.length > 1) { STATE.segments.splice(i, 1); renderEditor(); } }

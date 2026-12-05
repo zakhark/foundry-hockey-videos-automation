@@ -822,6 +822,110 @@ function findGoalCandidatesAudio(ffmpegBin, inputPath, estimatedRawTime, minStar
   return picked.length > 0 ? picked : [{ rawTime: Math.round(estimatedRawTime), method: 'clock-estimate' }];
 }
 
+function defaultFormatSec(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+/**
+ * Maps boxscore scoringSummary entries onto period segments using local audio candidates
+ * (zero AI calls), preserving running score and chronological candidate timestamps.
+ */
+export function buildLocalAudioGoals(audioBands, segments, summary, options = {}) {
+  const list = Array.isArray(summary) ? summary : [];
+  const segs = Array.isArray(segments) ? segments : [];
+  if (list.length === 0 || segs.length === 0) return [];
+
+  const transitionSec = Number.isFinite(Number(options.transitionSec)) ? Number(options.transitionSec) : 0.5;
+  const leftTeam = options.leftTeam || 'Home';
+  const rightTeam = options.rightTeam || 'Away';
+  const mapTimeFn = typeof options.mapTimeFn === 'function' ? options.mapTimeFn : (t) => t;
+  const formatFn = typeof options.formatFn === 'function' ? options.formatFn : defaultFormatSec;
+  const searchHalfWin = Number.isFinite(Number(options.searchHalfWin)) ? Number(options.searchHalfWin) : 180;
+  const topK = Number.isFinite(Number(options.topK)) ? Math.max(1, Number(options.topK)) : 3;
+
+  const maxClock = list.reduce((m, g) => Math.max(m, parseGoalClockSec(g.clockTime) || 0), 0);
+  const periodLenSec = maxClock > 900 ? 1200 : 900;
+
+  let leftScore = 0;
+  let rightScore = 0;
+  const lastRawByPeriod = {};
+  const goals = [];
+
+  for (let idx = 0; idx < list.length; idx++) {
+    const item = list[idx];
+    if (item.scoringSide === 'left') leftScore++;
+    else rightScore++;
+
+    const pIdx = Math.max(0, (Number(item.period) || 1) - 1);
+    const seg = segs[Math.min(pIdx, segs.length - 1)];
+    const segStart = Number(seg.start) || 0;
+    const segEnd = Math.max(segStart + 1, Number(seg.end) || segStart + 1);
+    const minStart = lastRawByPeriod[pIdx] !== undefined ? Math.min(segEnd - 2, lastRawByPeriod[pIdx] + 8) : segStart;
+
+    const estRaw = estimateGoalRawTime(item, { start: segStart, end: segEnd }, periodLenSec);
+    let maxEnd = segEnd;
+    if (idx + 1 < list.length) {
+      const nextPIdx = Math.max(0, (Number(list[idx + 1].period) || 1) - 1);
+      if (nextPIdx === pIdx) {
+        const nextEst = estimateGoalRawTime(list[idx + 1], { start: segStart, end: segEnd }, periodLenSec);
+        maxEnd = Math.min(segEnd, Math.round((estRaw + nextEst) / 2) + 8);
+      }
+    }
+    maxEnd = Math.min(segEnd, Math.max(minStart + 16, maxEnd));
+    const clampedEst = Math.max(minStart, Math.min(maxEnd, estRaw));
+
+    const candidates = audioBands
+      ? findGoalCandidatesAudio(null, null, clampedEst, minStart, maxEnd, topK, searchHalfWin, audioBands)
+      : [{ rawTime: Math.round(clampedEst), method: 'clock-estimate' }];
+
+    const clampedCands = candidates
+      .map((c) => ({
+        rawTime: Math.max(segStart, Math.min(segEnd, Number(c.rawTime))),
+        method: c.method || 'audio-contrast',
+      }))
+      .filter((c) => Number.isFinite(c.rawTime));
+
+    let chosen = clampedCands[0] || { rawTime: Math.round(clampedEst), method: 'clock-estimate' };
+    if (lastRawByPeriod[pIdx] !== undefined && chosen.rawTime <= lastRawByPeriod[pIdx] + 6) {
+      const minAllowed = Math.min(segEnd, lastRawByPeriod[pIdx] + 8);
+      const alt = clampedCands.find((c) => c.rawTime >= minAllowed);
+      chosen = alt || { rawTime: Math.round(minAllowed), method: chosen.method };
+    }
+    chosen = {
+      rawTime: Math.max(segStart, Math.min(segEnd, chosen.rawTime)),
+      method: chosen.method,
+    };
+    lastRawByPeriod[pIdx] = chosen.rawTime;
+
+    const editedTime = Number(mapTimeFn(chosen.rawTime, segs, transitionSec));
+    const candTimes = [...new Set(clampedCands.map((c) => c.rawTime))];
+    const periodNum = Number(item.period);
+    const clockStr = item.clockTime ? String(item.clockTime).trim() : '';
+
+    goals.push({
+      score: `${leftScore}-${rightScore}`,
+      scoringSide: item.scoringSide,
+      team: item.team || (item.scoringSide === 'left' ? leftTeam : rightTeam),
+      scorer: item.scorer || '',
+      ...(Number.isFinite(periodNum) && periodNum > 0 ? { period: periodNum } : {}),
+      ...(clockStr ? { clockTime: clockStr } : {}),
+      rawTime: chosen.rawTime,
+      detectionMethod: chosen.method,
+      ...(candTimes.length > 1 ? { candidates: candTimes } : {}),
+      editedTime,
+      editedTimestamp: formatFn(editedTime),
+    });
+  }
+
+  return goals;
+}
+
 /**
  * Builds one 3x3 image per goal (Row A, B, C = top 3 audio candidates at t-2s, t+4s, t+12s)
  * and asks Vision which row shows a goal celebration + center-ice faceoff.
@@ -1246,9 +1350,17 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
     console.log(`Local audio detection built ${segments.length} draft period(s) from ${horns.filter((h) => h.suggestedPeriod).length} matched horn(s) (${whistles.length} whistles marked).`);
   }
 
-  const goals = [];
+  let goals = [];
   const summary = summaryArr;
-  if (summary.length > 0) {
+  if (summary.length > 0 && !hasVisionKey()) {
+    goals = buildLocalAudioGoals(audioBands, segments, summary, {
+      transitionSec: args.transitionSec,
+      leftTeam: args.leftTeam,
+      rightTeam: args.rightTeam,
+      mapTimeFn,
+      formatFn,
+    });
+  } else if (summary.length > 0) {
     const faceoffMap = await detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments, summary, tempDir, formatFn, audioBands);
     const maxClock = summary.reduce((m, g) => Math.max(m, parseGoalClockSec(g.clockTime) || 0), 0);
     const periodLenSec = maxClock > 900 ? 1200 : 900;
@@ -1367,11 +1479,15 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
 
       const editedTime = mapTimeFn(g.chosen.rawTime, segments, args.transitionSec);
       const candidates = g.candidates.length > 1 ? g.candidates.map((c) => c.rawTime) : undefined;
+      const periodNum = Number(g.item.period);
+      const clockStr = g.item.clockTime ? String(g.item.clockTime).trim() : '';
       goals.push({
         score: g.score,
         scoringSide: g.item.scoringSide,
         team: g.item.team || (g.item.scoringSide === 'left' ? args.leftTeam || 'Home' : args.rightTeam || 'Away'),
         scorer: g.item.scorer || '',
+        ...(Number.isFinite(periodNum) && periodNum > 0 ? { period: periodNum } : {}),
+        ...(clockStr ? { clockTime: clockStr } : {}),
         rawTime: g.chosen.rawTime,
         detectionMethod: g.chosen.method,
         ...(candidates ? { candidates } : {}),

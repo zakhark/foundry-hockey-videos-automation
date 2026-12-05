@@ -1,0 +1,1177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Foundry Hockey Studio — Workflow &amp; Pipeline Guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
+<style>
+  :root {
+    color-scheme: dark;
+    --font: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    --mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+    --deep: #0f0f10;
+    --bg: #141415;
+    --card: #19191b;
+    --raised: #232325;
+    --raised-hover: #2c2c2f;
+    --hairline: rgba(237, 237, 237, 0.08);
+    --hairline-strong: rgba(237, 237, 237, 0.16);
+    --card-shadow: none;
+    --btn-inset: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+    --text: #ededed;
+    --text-2: #a1a1a6;
+    --muted: #85858b;
+
+    --accent: #60a5fa;
+    --accent-solid: #2563eb;
+    --accent-soft: rgba(96, 165, 250, 0.12);
+    --accent-border: rgba(96, 165, 250, 0.32);
+
+    --home: #2563eb;
+    --away: #ea580c;
+
+    --primary-bg: #ededed;
+    --primary-hover: #ffffff;
+    --primary-text: #141415;
+
+    --ok: #4cc38a;
+    --ok-soft: rgba(76, 195, 138, 0.14);
+    --warn: #e5a93c;
+    --warn-soft: rgba(229, 169, 60, 0.12);
+    --err: #e5484d;
+    --err-soft: rgba(229, 72, 77, 0.12);
+
+    --ice-fill: #1b222c;
+    --ice-line: rgba(237, 237, 237, 0.22);
+    --ice-red: rgba(229, 72, 77, 0.55);
+    --ice-blue: rgba(96, 165, 250, 0.55);
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --deep: #f4f4f5;
+    --bg: #fafafa;
+    --card: #ffffff;
+    --raised: #f4f4f5;
+    --raised-hover: #e4e4e7;
+    --hairline: rgba(23, 23, 23, 0.08);
+    --hairline-strong: rgba(23, 23, 23, 0.16);
+    --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    --btn-inset: none;
+
+    --text: #171717;
+    --text-2: #525252;
+    --muted: #737373;
+
+    --accent: #1d4ed8;
+    --accent-solid: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.08);
+    --accent-border: rgba(37, 99, 235, 0.28);
+
+    --primary-bg: #171717;
+    --primary-hover: #2e2e30;
+    --primary-text: #ffffff;
+
+    --ok: #16a34a;
+    --ok-soft: rgba(22, 163, 74, 0.10);
+    --warn: #b45309;
+    --warn-soft: rgba(180, 83, 9, 0.10);
+    --err: #dc2626;
+    --err-soft: rgba(220, 38, 38, 0.10);
+
+    --ice-fill: #f0f6fc;
+    --ice-line: rgba(23, 23, 23, 0.22);
+    --ice-red: rgba(220, 38, 38, 0.55);
+    --ice-blue: rgba(37, 99, 235, 0.55);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: var(--font);
+    font-size: 14px;
+    line-height: 1.55;
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--raised);
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--hairline);
+  }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  button:focus-visible, a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--card);
+  }
+  .topbar-inner {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 0 24px;
+    min-height: 56px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .brand-mark { color: var(--accent); flex-shrink: 0; }
+  .nav-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .nav-btn {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+    transition: color 150ms var(--ease), background-color 150ms var(--ease);
+  }
+  .nav-btn:hover { color: var(--text); background: var(--raised); text-decoration: none; }
+  .nav-right { display: flex; align-items: center; gap: 8px; }
+
+  .seg-group {
+    display: inline-flex;
+    background: var(--deep);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-btn {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    box-shadow: none;
+  }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.active {
+    background: var(--raised);
+    color: var(--text);
+    box-shadow: var(--btn-inset);
+  }
+
+  button.sm {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 8px;
+    background: var(--raised);
+    color: var(--text);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--btn-inset);
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  button.sm:hover { background: var(--raised-hover); }
+  button.sm svg { width: 14px; height: 14px; color: var(--text-2); }
+
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 28px 24px 80px; }
+
+  .hero {
+    display: grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 24px;
+    align-items: center;
+    margin-bottom: 24px;
+  }
+  @media (max-width: 900px) { .hero { grid-template-columns: 1fr; } }
+  .hero h1 { margin: 0 0 8px; font-size: 26px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.2; }
+  .hero p { margin: 0 0 14px; color: var(--text-2); font-size: 14px; }
+  .pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 11px;
+    background: var(--raised);
+    border: 1px solid var(--hairline);
+    color: var(--text-2);
+  }
+  .badge.ok { background: var(--ok-soft); border-color: rgba(76, 195, 138, 0.3); color: var(--ok); }
+  .badge.accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+  .badge.warn { background: var(--warn-soft); border-color: rgba(229, 169, 60, 0.32); color: var(--warn); }
+
+  .stepper {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 32px;
+  }
+  @media (max-width: 960px) { .stepper { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 560px) { .stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .step-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--card);
+    border: 1px solid var(--hairline);
+    color: var(--text);
+    transition: border-color 150ms var(--ease), background-color 150ms var(--ease);
+  }
+  .step-card:hover { border-color: var(--accent-border); background: var(--raised); text-decoration: none; }
+  .step-card.active { border-color: var(--accent); background: var(--accent-soft); }
+  .step-top { display: flex; align-items: center; justify-content: space-between; }
+  .step-num {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--raised);
+    color: var(--text-2);
+    border: 1px solid var(--hairline);
+  }
+  .step-card.active .step-num { background: var(--accent-solid); color: #fff; border-color: transparent; }
+  .step-time { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .step-title { font-size: 13px; font-weight: 600; }
+  .step-sub { font-size: 12px; color: var(--muted); }
+
+  .section { scroll-margin-top: 76px; margin-bottom: 36px; }
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .section-title { display: flex; align-items: center; gap: 10px; }
+  .section-title h2 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; }
+  .step-tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+    padding: 20px;
+    margin-bottom: 16px;
+    box-shadow: var(--card-shadow);
+  }
+  .card h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+  .card p { margin: 0 0 12px; color: var(--text-2); }
+  .card p:last-child { margin-bottom: 0; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 880px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+  .sub { font-size: 13px; color: var(--muted); }
+  ul.clean { margin: 0; padding-left: 18px; color: var(--text-2); }
+  ul.clean li { margin-bottom: 6px; }
+  ul.clean li strong { color: var(--text); font-weight: 500; }
+
+  .code-wrap {
+    position: relative;
+    background: var(--deep);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 8px;
+    margin: 10px 0 12px;
+    overflow: hidden;
+  }
+  .code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--raised);
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .copy-btn {
+    border: 1px solid var(--hairline-strong);
+    background: var(--card);
+    color: var(--text-2);
+    border-radius: 5px;
+    padding: 2px 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .copy-btn:hover { color: var(--text); background: var(--raised-hover); }
+  .code-wrap pre {
+    margin: 0;
+    padding: 12px 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.55;
+    overflow-x: auto;
+    color: var(--text);
+  }
+
+  .notice {
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--hairline);
+    background: var(--raised);
+    font-size: 13px;
+    color: var(--text-2);
+    margin-top: 12px;
+  }
+  .notice.ok { background: var(--ok-soft); border-color: rgba(76, 195, 138, 0.32); color: var(--text); }
+  .notice.warn { background: var(--warn-soft); border-color: rgba(229, 169, 60, 0.34); color: var(--text); }
+  .notice.accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--text); }
+  .notice strong { color: var(--text); }
+
+  table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.tbl th, table.tbl td {
+    text-align: left;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--hairline);
+    vertical-align: top;
+  }
+  table.tbl th {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    background: var(--raised);
+  }
+  table.tbl tr:last-child td { border-bottom: none; }
+
+  .diagram-box {
+    background: var(--deep);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 10px;
+    padding: 14px;
+    margin-top: 10px;
+  }
+  .diagram-label {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .rink-wrap {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr;
+    gap: 16px;
+    align-items: center;
+  }
+  @media (max-width: 780px) { .rink-wrap { grid-template-columns: 1fr; } }
+  .rink-svg { width: 100%; height: auto; display: block; border-radius: 8px; }
+  .goal-pin { cursor: pointer; transition: transform 150ms var(--ease); }
+  .goal-pin:hover circle.pin-ring { stroke-width: 2.5; }
+  .pin-detail {
+    background: var(--card);
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    padding: 14px;
+    font-size: 13px;
+  }
+  .pin-kv {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px 12px;
+    margin-top: 10px;
+    font-size: 12px;
+  }
+  .pin-kv dt { color: var(--muted); }
+  .pin-kv dd { margin: 0; font-family: var(--mono); color: var(--text); }
+
+  .kbd {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-family: var(--mono);
+    font-size: 11px;
+    background: var(--deep);
+    border: 1px solid var(--hairline-strong);
+    color: var(--text);
+  }
+
+  [data-os-block="mac"] { display: none; }
+  body.os-mac [data-os-block="win"] { display: none; }
+  body.os-mac [data-os-block="mac"] { display: block; }
+  body.os-mac span[data-os-block="mac"], body:not(.os-mac) span[data-os-block="win"] { display: inline; }
+
+  .mode-panel { display: none; }
+  .mode-panel.active { display: block; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2" y="4" width="20" height="16" rx="4" />
+        <line x1="12" y1="4" x2="12" y2="20" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
+      <span>Foundry Hockey Studio — Workflow Guide</span>
+    </div>
+    <nav class="nav-links" aria-label="Page sections">
+      <a class="nav-btn" href="#setup">Setup</a>
+      <a class="nav-btn" href="#pipeline">Pipeline</a>
+      <a class="nav-btn" href="#files">Files</a>
+      <a class="nav-btn" href="#youtube-sharing">YouTube OAuth</a>
+      <a class="nav-btn" href="#shortcuts">Shortcuts</a>
+    </nav>
+    <div class="nav-right">
+      <div class="seg-group" role="group" aria-label="Operating system commands">
+        <button type="button" class="seg-btn active" data-os="win">Windows</button>
+        <button type="button" class="seg-btn" data-os="mac">macOS</button>
+      </div>
+      <button type="button" class="sm" id="btnTheme" title="Toggle Light / Dark theme"></button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero card">
+    <div>
+      <h1>From BlackBear TV Broadcast to YouTube &amp; Shot Heatmap</h1>
+      <p>
+        End-to-end post-game pipeline for Foundry Hockey League games: download the raw stream with metadata,
+        detect periods and goals, review cut boundaries, render and upload to YouTube with chapters, and tag
+        shot &amp; pass locations for <code>analytics-v1</code> league export.
+      </p>
+      <div class="pill-row">
+        <span class="badge accent">Studio Web UI: npm start</span>
+        <span class="badge ok">Works 100% Offline for Manual Analytics</span>
+        <span class="badge">Windows + macOS (Node 22+)</span>
+      </div>
+    </div>
+    <div>
+      <div class="code-wrap" style="margin:0">
+        <div class="code-head">
+          <span>Recommended launch</span>
+          <button type="button" class="copy-btn" data-copy="npm start">Copy</button>
+        </div>
+        <pre>npm start</pre>
+      </div>
+      <div class="sub" style="margin-top:8px">
+        Opens <code>http://127.0.0.1:3470/</code> in your browser. Everything below runs from the Studio UI — or via individual CLI scripts if you prefer scripting.
+      </div>
+    </div>
+  </section>
+
+  <!-- Interactive 6-stage stepper -->
+  <div class="stepper" id="stepperNav">
+    <a class="step-card active" href="#setup" data-step="setup">
+      <div class="step-top"><span class="step-num">0</span><span class="step-time">Once</span></div>
+      <div class="step-title">Setup &amp; Auth</div>
+      <div class="step-sub">FFmpeg, BlackBear, YouTube</div>
+    </a>
+    <a class="step-card" href="#step-download" data-step="download">
+      <div class="step-top"><span class="step-num">1</span><span class="step-time">~2–4m</span></div>
+      <div class="step-title">Download</div>
+      <div class="step-sub">MP4 + TimeToScore meta</div>
+    </a>
+    <a class="step-card" href="#step-analyze" data-step="analyze">
+      <div class="step-top"><span class="step-num">2</span><span class="step-time">~45s</span></div>
+      <div class="step-title">Analyze &amp; Cut</div>
+      <div class="step-sub">OCR / AI periods &amp; goals</div>
+    </a>
+    <a class="step-card" href="#step-validate-cuts" data-step="validate">
+      <div class="step-top"><span class="step-num">3</span><span class="step-time">~1m</span></div>
+      <div class="step-title">Validate Cuts</div>
+      <div class="step-sub">Scrub periods &amp; goal marks</div>
+    </a>
+    <a class="step-card" href="#step-render-upload" data-step="upload">
+      <div class="step-top"><span class="step-num">4</span><span class="step-time">~2–5m</span></div>
+      <div class="step-title">Render &amp; Upload</div>
+      <div class="step-sub">Title, blur, YouTube chapters</div>
+    </a>
+    <a class="step-card" href="#step-analytics" data-step="analytics">
+      <div class="step-top"><span class="step-num">5</span><span class="step-time">~3–5m</span></div>
+      <div class="step-title">Goal Analytics</div>
+      <div class="step-sub">Shot pins, heatmap &amp; v1 JSON</div>
+    </a>
+  </div>
+
+  <!-- Stage 0: Setup -->
+  <section class="section" id="setup">
+    <div class="section-head">
+      <div class="section-title">
+        <span class="step-tag">STAGE 0 · ONE-TIME</span>
+        <h2>One-Time Setup &amp; Dependencies</h2>
+      </div>
+      <div class="seg-group" data-mode-group="s0">
+        <button type="button" class="seg-btn active" data-target="s0-studio">Studio UI</button>
+        <button type="button" class="seg-btn" data-target="s0-cli">CLI</button>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>1. System Tools &amp; Packages</h3>
+        <p>Requires <strong>Node.js 22+</strong>, <code>yt-dlp</code>, <code>FFmpeg</code> (with <code>drawtext</code>), and Playwright Chromium.</p>
+        <div data-os-block="win">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>Windows PowerShell</span>
+              <button type="button" class="copy-btn" data-copy="winget install yt-dlp.yt-dlp&#10;winget install Gyan.FFmpeg&#10;npm install&#10;npx playwright install chromium">Copy</button>
+            </div>
+            <pre>winget install yt-dlp.yt-dlp
+winget install Gyan.FFmpeg
+npm install
+npx playwright install chromium</pre>
+          </div>
+          <div class="sub">Restart your terminal after <code>winget install</code> so binaries are picked up cleanly.</div>
+        </div>
+        <div data-os-block="mac">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>macOS Terminal (Homebrew)</span>
+              <button type="button" class="copy-btn" data-copy="brew install yt-dlp ffmpeg-full&#10;npm install&#10;npx playwright install chromium">Copy</button>
+            </div>
+            <pre>brew install yt-dlp ffmpeg-full
+npm install
+npx playwright install chromium</pre>
+          </div>
+          <div class="notice warn" style="margin-top:8px">
+            <strong>Use <code>ffmpeg-full</code>, not <code>ffmpeg</code>:</strong> Homebrew's standard <code>ffmpeg</code> lacks <code>libfreetype</code> (<code>drawtext</code>), which breaks intro titles and frame timestamps. Studio auto-detects keg-only <code>/opt/homebrew/opt/ffmpeg-full/bin</code> and <code>/usr/local/opt/ffmpeg-full/bin</code>.
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>2. Credentials &amp; Config</h3>
+        <div class="mode-panel active" id="s0-studio">
+          <ul class="clean">
+            <li>Open the <strong>Setup</strong> tab in Studio (<code>npm start</code>) to check dependency status (including FFmpeg <code>drawtext</code> support).</li>
+            <li>Select your default <strong>Team</strong> (saved as <code>TEAM_NAME</code> in <code>.env</code>).</li>
+            <li>Click <strong>Open BlackBear login</strong> once to sign in and save your session in <code>.auth/browser-profile/</code>.</li>
+            <li>Install your Google OAuth Desktop JSON into <code>.auth/youtube-client.json</code> and click <strong>Authorize YouTube</strong>.</li>
+            <li><em>Optional:</em> Add Gemini / OpenRouter / Z.ai API keys into <code>.auth/ai.json</code> for AI-assisted fallback and goal tagging.</li>
+          </ul>
+        </div>
+        <div class="mode-panel" id="s0-cli">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>Interactive wizard &amp; verification</span>
+              <button type="button" class="copy-btn" data-copy="npm run setup&#10;npm run setup -- --check&#10;npm run login&#10;npm run yt-auth">Copy</button>
+            </div>
+            <pre>npm run setup
+npm run setup -- --check
+npm run login
+npm run yt-auth</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Stage 1: Download -->
+  <section class="section" id="pipeline">
+    <div id="step-download" style="scroll-margin-top:76px"></div>
+    <div class="section-head">
+      <div class="section-title">
+        <span class="step-tag">STAGE 1</span>
+        <h2>Download Game Stream &amp; Metadata</h2>
+      </div>
+      <div class="seg-group" data-mode-group="s1">
+        <button type="button" class="seg-btn active" data-target="s1-studio">Studio UI</button>
+        <button type="button" class="seg-btn" data-target="s1-cli">CLI</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="grid-2">
+        <div>
+          <h3>How it works</h3>
+          <ul class="clean">
+            <li>Launches Playwright Chromium with your saved <code>.auth/browser-profile/</code> session and opens the <code>blackbearsports.tv/watch/&lt;id&gt;</code> page.</li>
+            <li>Skips pre-roll ads and sniffs the highest-resolution HLS (<code>.m3u8</code>) stream URL plus auth cookies, then downloads with <code>yt-dlp</code> (or <code>ffmpeg</code> fallback).</li>
+            <li>Extracts game metadata (date, teams, rink, TimeToScore ID, and official scoring summary) from the page / gamecenter.</li>
+          </ul>
+        </div>
+        <div>
+          <div class="mode-panel active" id="s1-studio">
+            <h3>In Studio</h3>
+            <ul class="clean">
+              <li>Pick a game from <strong>Ready on league site</strong> (from <code>games.json</code>) or paste any BlackBear watch URL / numeric ID into <strong>Add a game</strong>.</li>
+              <li>Click <strong>Start download</strong> (toggle <code>Show browser (--headed)</code> if you ever need to watch the player or refresh login).</li>
+            </ul>
+          </div>
+          <div class="mode-panel" id="s1-cli">
+            <div class="code-wrap">
+              <div class="code-head">
+                <span>Download command</span>
+                <button type="button" class="copy-btn" data-copy="npm run download -- https://blackbearsports.tv/watch/110406">Copy</button>
+              </div>
+              <pre>npm run download -- https://blackbearsports.tv/watch/110406</pre>
+            </div>
+          </div>
+          <div class="notice ok">
+            <strong>Outputs:</strong> <code>downloads/&lt;id&gt;.mp4</code> (raw broadcast) and <code>downloads/&lt;id&gt;.meta.json</code> (teams, date, TimeToScore scoring summary).
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Stage 2: Analyze & Cut -->
+  <section class="section" id="step-analyze">
+    <div class="section-head">
+      <div class="section-title">
+        <span class="step-tag">STAGE 2</span>
+        <h2>Analyze &amp; Cut Detection</h2>
+      </div>
+      <div class="seg-group" data-mode-group="s2">
+        <button type="button" class="seg-btn active" data-target="s2-studio">Studio UI</button>
+        <button type="button" class="seg-btn" data-target="s2-cli">CLI</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="grid-2">
+        <div>
+          <h3>Two Detection Paths</h3>
+          <ul class="clean">
+            <li><strong>Path A — Scoreboard OCR (automatic):</strong> Crops the scoreboard overlay every 5s and uses <code>tesseract.js</code> to find running game clocks, period boundaries, score jumps, and final-buzzer freeze. Groups segments by team-name crop so leading/trailing adjacent games are dropped.</li>
+            <li><strong>Path B — AI Vision Fallback (no scoreboard):</strong> Triggered automatically when no scoreboard exists (or via <code>Force AI fallback</code>). Uses contact sheets + referee faceoff / goal-horn audio peak detection.</li>
+          </ul>
+          <div class="notice accent">
+            <strong>Configurable options:</strong> Crossfade (default <code>1s</code>), End blur (default <code>1.5s</code>), Handshake trim (default <code>60s</code> after buzzer), and Chapter lead (default <code>5s</code> before goal).
+          </div>
+        </div>
+        <div>
+          <div class="mode-panel active" id="s2-studio">
+            <h3>In Studio → Process &amp; cut</h3>
+            <ul class="clean">
+              <li>Adjust crossfade, end blur, handshake trim, or chapter lead if needed and click <strong>Analyze video</strong>.</li>
+              <li>Inspect the visual timeline strip and period table (`Period 1–3` start, end, length) directly inside the card.</li>
+            </ul>
+          </div>
+          <div class="mode-panel" id="s2-cli">
+            <div class="code-wrap">
+              <div class="code-head">
+                <span>Analyze-only preview (~45s)</span>
+                <button type="button" class="copy-btn" data-copy="npm run process -- downloads/110406.mp4 --analyze-only">Copy</button>
+              </div>
+              <pre>npm run process -- downloads/110406.mp4 --analyze-only</pre>
+            </div>
+          </div>
+          <div class="notice ok">
+            <strong>Outputs:</strong> <code>downloads/&lt;id&gt;.plan.json</code> (cut segments + raw/edited goal times) and <code>downloads/&lt;id&gt;.chapters.txt</code> (YouTube timestamps).
+          </div>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <div class="diagram-label">
+          <span>TIMELINE TRANSFORM · RAW BROADCAST (~90 MIN) → EDITED VIDEO (~60 MIN)</span>
+          <span class="mono">Input-level demuxer seek (-ss/-to) + crossfades</span>
+        </div>
+        <svg viewBox="0 0 920 132" width="100%" height="auto" role="img" aria-label="Broadcast timeline transformation diagram">
+          <text x="10" y="18" fill="currentColor" opacity="0.65" font-size="11" font-family="IBM Plex Mono, monospace">RAW MP4</text>
+          <rect x="80" y="6" width="90" height="22" rx="4" fill="rgba(229,72,77,0.22)" stroke="rgba(229,72,77,0.5)" />
+          <text x="125" y="21" text-anchor="middle" fill="currentColor" font-size="10" font-family="IBM Plex Mono, monospace">Warmup</text>
+          <rect x="174" y="6" width="180" height="22" rx="4" fill="rgba(96,165,250,0.22)" stroke="rgba(96,165,250,0.65)" />
+          <text x="264" y="21" text-anchor="middle" fill="currentColor" font-size="11" font-family="IBM Plex Sans, sans-serif" font-weight="500">Period 1</text>
+          <rect x="358" y="6" width="54" height="22" rx="4" fill="rgba(229,72,77,0.22)" stroke="rgba(229,72,77,0.5)" />
+          <text x="385" y="21" text-anchor="middle" fill="currentColor" font-size="10" font-family="IBM Plex Mono, monospace">Int</text>
+          <rect x="416" y="6" width="180" height="22" rx="4" fill="rgba(96,165,250,0.22)" stroke="rgba(96,165,250,0.65)" />
+          <text x="506" y="21" text-anchor="middle" fill="currentColor" font-size="11" font-family="IBM Plex Sans, sans-serif" font-weight="500">Period 2</text>
+          <rect x="600" y="6" width="54" height="22" rx="4" fill="rgba(229,72,77,0.22)" stroke="rgba(229,72,77,0.5)" />
+          <text x="627" y="21" text-anchor="middle" fill="currentColor" font-size="10" font-family="IBM Plex Mono, monospace">Int</text>
+          <rect x="658" y="6" width="175" height="22" rx="4" fill="rgba(96,165,250,0.22)" stroke="rgba(96,165,250,0.65)" />
+          <text x="745" y="21" text-anchor="middle" fill="currentColor" font-size="11" font-family="IBM Plex Sans, sans-serif" font-weight="500">Period 3 +60s</text>
+          <rect x="837" y="6" width="75" height="22" rx="4" fill="rgba(229,72,77,0.22)" stroke="rgba(229,72,77,0.5)" />
+          <text x="874" y="21" text-anchor="middle" fill="currentColor" font-size="10" font-family="IBM Plex Mono, monospace">Next Game</text>
+
+          <path d="M 264 34 L 220 68 M 506 34 L 404 68 M 745 34 L 588 68" stroke="rgba(96,165,250,0.45)" stroke-width="1.2" stroke-dasharray="4 3" fill="none" />
+
+          <text x="10" y="88" fill="currentColor" opacity="0.65" font-size="11" font-family="IBM Plex Mono, monospace">EDITED</text>
+          <rect x="80" y="72" width="190" height="26" rx="4" fill="rgba(76,195,138,0.2)" stroke="rgba(76,195,138,0.65)" />
+          <text x="175" y="89" text-anchor="middle" fill="currentColor" font-size="11" font-family="IBM Plex Sans, sans-serif" font-weight="500">P1 (0–8s Date &amp; Teams Title)</text>
+          <rect x="270" y="72" width="18" height="26" fill="rgba(229,169,60,0.35)" />
+          <text x="279" y="89" text-anchor="middle" fill="currentColor" font-size="9" font-family="IBM Plex Mono, monospace">xf</text>
+          <rect x="288" y="72" width="190" height="26" rx="4" fill="rgba(76,195,138,0.2)" stroke="rgba(76,195,138,0.65)" />
+          <text x="383" y="89" text-anchor="middle" fill="currentColor" font-size="11" font-family="IBM Plex Sans, sans-serif" font-weight="500">Period 2</text>
+          <rect x="478" y="72" width="18" height="26" fill="rgba(229,169,60,0.35)" />
+          <text x="487" y="89" text-anchor="middle" fill="currentColor" font-size="9" font-family="IBM Plex Mono, monospace">xf</text>
+          <rect x="496" y="72" width="185" height="26" rx="4" fill="rgba(76,195,138,0.2)" stroke="rgba(76,195,138,0.65)" />
+          <text x="588" y="89" text-anchor="middle" fill="currentColor" font-size="11" font-family="IBM Plex Sans, sans-serif" font-weight="500">Period 3 + Handshake</text>
+          <rect x="681" y="72" width="46" height="26" rx="4" fill="rgba(229,169,60,0.28)" stroke="rgba(229,169,60,0.65)" />
+          <text x="704" y="89" text-anchor="middle" fill="currentColor" font-size="10" font-family="IBM Plex Mono, monospace">Blur</text>
+
+          <circle cx="152" cy="112" r="4" fill="#2563eb" /><circle cx="344" cy="112" r="4" fill="#ea580c" /><circle cx="556" cy="112" r="4" fill="#2563eb" />
+          <text x="80" y="116" fill="currentColor" opacity="0.6" font-size="10" font-family="IBM Plex Mono, monospace">Goal chapters remapped to edited timeline (-5s lead)</text>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- Stage 3: Validate Cuts & Goals -->
+  <section class="section" id="step-validate-cuts">
+    <div class="section-head">
+      <div class="section-title">
+        <span class="step-tag">STAGE 3</span>
+        <h2>Validate Period Cuts &amp; Goal Timestamps</h2>
+      </div>
+    </div>
+    <div class="card">
+      <div class="grid-2">
+        <div>
+          <h3>Why check before rendering?</h3>
+          <p>Rendering takes 2–5 minutes, whereas scrubbing cuts in the browser takes under a minute. Checking cuts upfront prevents re-renders if a scoreboard clock started late or an intermission wasn't cleanly trimmed.</p>
+          <ul class="clean">
+            <li>Click <strong>Open cut &amp; goal review</strong> on the Process &amp; cut tab (or run CLI without <code>--yes</code> on fallback/<code>--review</code>).</li>
+            <li>Seek directly to any period <strong>Start / End</strong> or goal mark, tweak timestamps, add or remove periods, or adjust scoring team / goal labels.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>What clicking Save does</h3>
+          <ul class="clean">
+            <li>Validates period bounds (non-overlapping, within video duration, longer than crossfade) and ensures every goal sits inside an active segment.</li>
+            <li>Recomputes <code>editedTime</code> for all goals, updates <code>downloads/&lt;id&gt;.plan.json</code>, and regenerates <code>downloads/&lt;id&gt;.chapters.txt</code>.</li>
+          </ul>
+          <div class="notice ok">
+            <strong>Tip:</strong> You can also edit chapters or goal cuts later without re-analyzing the video.
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Stage 4: Render & Upload -->
+  <section class="section" id="step-render-upload">
+    <div class="section-head">
+      <div class="section-title">
+        <span class="step-tag">STAGE 4</span>
+        <h2>Render Edited Video &amp; Upload to YouTube</h2>
+      </div>
+      <div class="seg-group" data-mode-group="s4">
+        <button type="button" class="seg-btn active" data-target="s4-studio s4-upload-studio">Studio UI</button>
+        <button type="button" class="seg-btn" data-target="s4-cli s4-upload-cli">CLI</button>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Render (FFmpeg)</h3>
+        <div class="mode-panel active" id="s4-studio">
+          <ul class="clean">
+            <li>Choose <strong>Render resolution</strong>: <code>Original</code> (fastest) or <code>1440p</code> (recommended for 720p streams so YouTube serves crisp VP9/AV1 bitrate instead of heavy 720p H.264 compression).</li>
+            <li>Studio auto-detects hardware H.264 encoders (<code>h264_nvenc</code> / <code>h264_qsv</code> / <code>h264_amf</code> on Windows, <code>h264_videotoolbox</code> on macOS) and falls back to <code>libx264</code>.</li>
+            <li>Your selected resolution and render parameters are persisted into <code>&lt;id&gt;.plan.json</code>.</li>
+          </ul>
+        </div>
+        <div class="mode-panel" id="s4-cli">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>Render from saved plan</span>
+              <button type="button" class="copy-btn" data-copy="npm run process -- --plan downloads/110406.plan.json --upscale 1440p">Copy</button>
+            </div>
+            <pre>npm run process -- --plan downloads/110406.plan.json --upscale 1440p</pre>
+          </div>
+        </div>
+        <div class="notice ok">
+          <strong>Output:</strong> <code>downloads/&lt;id&gt;.edited.mp4</code> with 8s intro title overlay and smooth end blur/audio fade.
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Upload to YouTube</h3>
+        <div class="mode-panel active" id="s4-upload-studio">
+          <ul class="clean">
+            <li>Preview the edited video with clickable chapter chips to verify timestamps match goals.</li>
+            <li>Edit <strong>Title</strong>, <strong>Privacy</strong> (<code>unlisted</code>, <code>public</code>, or <code>private</code>), optional <strong>Description note</strong> above chapters, and <strong>Chapters</strong> text.</li>
+            <li>Your chosen visibility, title, description note, and chapters stay preserved on screen and in <code>&lt;id&gt;.meta.json</code> (<code>uploadSettings</code>) across renders and reloads.</li>
+          </ul>
+        </div>
+        <div class="mode-panel" id="s4-upload-cli">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>Upload edited MP4</span>
+              <button type="button" class="copy-btn" data-copy="npm run upload -- downloads/110406.edited.mp4 --privacy unlisted">Copy</button>
+            </div>
+            <pre>npm run upload -- downloads/110406.edited.mp4 --privacy unlisted</pre>
+          </div>
+        </div>
+        <div class="notice ok">
+          <strong>Output:</strong> Saves <code>youtubeVideoId</code> and <code>youtubeUrl</code> back into <code>downloads/&lt;id&gt;.meta.json</code> so Goal Analytics links each goal straight to the exact YouTube second.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Stage 5: Goal Analytics -->
+  <section class="section" id="step-analytics">
+    <div class="section-head">
+      <div class="section-title">
+        <span class="step-tag">STAGE 5</span>
+        <h2>Goal Analytics, Shot Map &amp; Export v1</h2>
+      </div>
+      <div class="seg-group" data-mode-group="s5">
+        <button type="button" class="seg-btn active" data-target="s5-studio">Studio UI</button>
+        <button type="button" class="seg-btn" data-target="s5-cli">CLI</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="grid-2">
+        <div>
+          <h3>Step-by-step in Goal Validator</h3>
+          <ul class="clean">
+            <li><strong>Step frame-by-frame:</strong> Scrub around each goal (<kbd class="kbd">Space</kbd>, <kbd class="kbd">,</kbd>/<kbd class="kbd">.</kbd>, <kbd class="kbd">&larr;</kbd>/<kbd class="kbd">&rarr;</kbd>) and press <kbd class="kbd">M</kbd> on the exact shot release frame.</li>
+            <li><strong>Calibrate or place pins:</strong> Use 4-point ice calibration (stored per arena in <code>calibrations.json</code>) to project video clicks automatically onto rink coordinates, or click/drag pins directly on the SVG rink.</li>
+            <li><strong>Fix misattributed goals (own goals / arena errors):</strong> Use the <strong>Scoring team</strong> selector right above Scorer to flip Home/Away — updates the roster dropdowns, goal pill color, net end, AI prompt, and v1 export.</li>
+            <li><strong>Tag players &amp; verify:</strong> Pick <strong>Scorer / A1 / A2</strong> from official rosters (optional: run <strong>Analyze goal with AI</strong>; locked pins stay protected), toggle <strong>Verified</strong> (<kbd class="kbd">V</kbd>), and click <strong>Save JSON &amp; HTML Report</strong>.</li>
+            <li><strong>Export for League Website:</strong> Pick <strong>Submitter</strong> team (or <code>League (official)</code>) and click <strong>Export v1 JSON</strong> to validate against <code>analytics-v1.schema.json</code> and save <code>&lt;num&gt;-&lt;slug&gt;.json</code>.</li>
+          </ul>
+          <div class="mode-panel" id="s5-cli" style="margin-top:12px">
+            <div class="code-wrap">
+              <div class="code-head">
+                <span>Launch Validator UI or export directly from CLI</span>
+                <button type="button" class="copy-btn" data-copy="npm run analytics -- 110406 --validate&#10;npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls --verified">Copy</button>
+              </div>
+              <pre>npm run analytics -- 110406 --validate
+npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls --verified</pre>
+            </div>
+          </div>
+          <div class="mode-panel active" id="s5-studio" style="margin-top:12px">
+            <div class="notice ok">
+              <strong>Offline-first:</strong> Manual validation and <code>analytics-v1</code> export work 100% offline with zero AI keys required.
+            </div>
+          </div>
+        </div>
+
+        <div class="diagram-box">
+          <div class="diagram-label">
+            <span>INTERACTIVE RINK COORDINATES · CLICK A GOAL PIN</span>
+            <span class="mono">x: -100..100 ft · y: -42.5..42.5 ft</span>
+          </div>
+          <div class="rink-wrap">
+            <svg class="rink-svg" viewBox="-106 -48 212 96" role="img" aria-label="Interactive hockey rink diagram">
+              <rect x="-100" y="-42.5" width="200" height="85" rx="14" fill="var(--ice-fill)" stroke="var(--ice-line)" stroke-width="1.2" />
+              <line x1="-89" y1="-41" x2="-89" y2="41" stroke="var(--ice-red)" stroke-width="0.9" />
+              <line x1="89" y1="-41" x2="89" y2="41" stroke="var(--ice-red)" stroke-width="0.9" />
+              <line x1="-25" y1="-42.5" x2="-25" y2="42.5" stroke="var(--ice-blue)" stroke-width="1.3" />
+              <line x1="25" y1="-42.5" x2="25" y2="42.5" stroke="var(--ice-blue)" stroke-width="1.3" />
+              <line x1="0" y1="-42.5" x2="0" y2="42.5" stroke="var(--ice-red)" stroke-width="1.4" />
+              <circle cx="0" cy="0" r="15" fill="none" stroke="var(--ice-blue)" stroke-width="0.9" />
+              <circle cx="-69" cy="-22" r="15" fill="none" stroke="var(--ice-red)" stroke-width="0.8" />
+              <circle cx="-69" cy="22" r="15" fill="none" stroke="var(--ice-red)" stroke-width="0.8" />
+              <circle cx="69" cy="-22" r="15" fill="none" stroke="var(--ice-red)" stroke-width="0.8" />
+              <circle cx="69" cy="22" r="15" fill="none" stroke="var(--ice-red)" stroke-width="0.8" />
+              <!-- Creases -->
+              <path d="M -89 -6 A 6 6 0 0 1 -89 6 Z" fill="rgba(96,165,250,0.22)" stroke="var(--ice-red)" stroke-width="0.8" />
+              <path d="M 89 -6 A 6 6 0 0 0 89 6 Z" fill="rgba(96,165,250,0.22)" stroke="var(--ice-red)" stroke-width="0.8" />
+              <!-- Pass lines -->
+              <line x1="64" y1="24" x2="77" y2="4" stroke="#2563eb" stroke-width="1.1" stroke-dasharray="2.5 2" opacity="0.85" />
+              <circle cx="64" cy="24" r="2.2" fill="none" stroke="#2563eb" stroke-width="1.1" />
+              <line x1="-58" y1="-16" x2="-74" y2="-5" stroke="#ea580c" stroke-width="1.1" stroke-dasharray="2.5 2" opacity="0.85" />
+              <circle cx="-58" cy="-16" r="2.2" fill="none" stroke="#ea580c" stroke-width="1.1" />
+              <!-- Interactive Goal Pins -->
+              <g class="goal-pin" data-pin="g1">
+                <circle class="pin-ring" cx="77" cy="4" r="5" fill="#2563eb" stroke="#ffffff" stroke-width="1.4" />
+                <text x="77" y="5.5" text-anchor="middle" fill="#fff" font-size="4.8" font-family="IBM Plex Mono, monospace">1</text>
+              </g>
+              <g class="goal-pin" data-pin="g2">
+                <circle class="pin-ring" cx="-74" cy="-5" r="5" fill="#ea580c" stroke="#ffffff" stroke-width="1.4" />
+                <text x="-74" y="-3.5" text-anchor="middle" fill="#fff" font-size="4.8" font-family="IBM Plex Mono, monospace">2</text>
+              </g>
+              <g class="goal-pin" data-pin="g3">
+                <circle class="pin-ring" cx="56" cy="-19" r="5" fill="#2563eb" stroke="#ffffff" stroke-width="1.4" />
+                <text x="56" y="-17.5" text-anchor="middle" fill="#fff" font-size="4.8" font-family="IBM Plex Mono, monospace">3</text>
+              </g>
+            </svg>
+            <div class="pin-detail" id="pinDetailBox">
+              <div style="font-weight:600" id="pinTitle">G1 · Home (Whalers)</div>
+              <div class="sub" id="pinSub">Wrist shot · Low slot · Verified</div>
+              <dl class="pin-kv">
+                <dt>Shot (x, y)</dt><dd id="pinShot">(77.0, 4.0)</dd>
+                <dt>Pass origin</dt><dd id="pinPass">(64.0, 24.0)</dd>
+                <dt>Dist / Angle</dt><dd id="pinMetrics">12.6 ft · 18° · xG 0.28</dd>
+              </dl>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Files & Artifacts Map -->
+  <section class="section" id="files">
+    <div class="section-head">
+      <div class="section-title">
+        <span class="step-tag">ARTIFACTS</span>
+        <h2>Generated Files &amp; Directory Map</h2>
+      </div>
+    </div>
+    <div class="card" style="padding:0;overflow:hidden">
+      <table class="tbl">
+        <thead>
+          <tr><th>File</th><th>Created by</th><th>Contains &amp; Purpose</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>.auth/browser-profile/</code></td><td>Setup / Login</td><td>Persistent Chromium cookies for <code>blackbearsports.tv</code> (never commit).</td></tr>
+          <tr><td><code>.auth/youtube-client.json</code> &amp; <code>youtube-token.json</code></td><td>Setup / YT Auth</td><td>Google OAuth Desktop client JSON + refresh token for uploads.</td></tr>
+          <tr><td><code>.auth/ai.json</code></td><td>Setup (optional)</td><td>Priority-ordered AI provider keys &amp; model lists (Gemini, OpenRouter, Z.ai).</td></tr>
+          <tr><td><code>downloads/&lt;id&gt;.mp4</code></td><td>Stage 1 (Download)</td><td>Full raw broadcast stream downloaded from BlackBear TV.</td></tr>
+          <tr><td><code>downloads/&lt;id&gt;.meta.json</code></td><td>Stage 1, 4</td><td>Matchup metadata, TimeToScore scoring summary, YouTube URL, saved upload settings.</td></tr>
+          <tr><td><code>downloads/&lt;id&gt;.plan.json</code></td><td>Stage 2, 3, 4</td><td>Period cut intervals, raw/edited goal timestamps, transition/blur/upscale settings.</td></tr>
+          <tr><td><code>downloads/&lt;id&gt;.chapters.txt</code></td><td>Stage 2, 3, 4</td><td>YouTube description timestamps (<code>MM:SS Goal - Team (score) - Scorer</code>).</td></tr>
+          <tr><td><code>downloads/&lt;id&gt;.edited.mp4</code></td><td>Stage 4 (Render)</td><td>Cut, titled, crossfaded, and end-blurred MP4 uploaded to YouTube.</td></tr>
+          <tr><td><code>downloads/&lt;id&gt;.annotations.json</code></td><td>Stage 5</td><td>Manual shot frames, locked rink pins, pass origins, and scoring-team overrides.</td></tr>
+          <tr><td><code>downloads/&lt;id&gt;.analytics.json</code> &amp; <code>.html</code></td><td>Stage 5</td><td>Full analytics dataset + standalone interactive rink heatmap report.</td></tr>
+          <tr><td><code>downloads/&lt;num&gt;-&lt;slug&gt;.json</code></td><td>Stage 5 (Export v1)</td><td>Schema-validated <code>analytics-v1</code> JSON ready for <code>seasons/&lt;season&gt;/analytics/</code>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- YouTube OAuth Sharing -->
+  <section class="section" id="youtube-sharing">
+    <div class="section-head">
+      <div class="section-title">
+        <span class="step-tag">OAUTH &amp; SHARING</span>
+        <h2>Can Other People Use Your YouTube Upload App?</h2>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Option A — Share your Desktop OAuth client (Small group)</h3>
+        <p>Yes — teammates can reuse your <code>.auth/youtube-client.json</code> to upload to <strong>their own</strong> YouTube channels (each user gets their own <code>.auth/youtube-token.json</code> locally), subject to Google's <strong>Testing</strong> mode constraints:</p>
+        <ul class="clean">
+          <li><strong>Test Users limit:</strong> Every teammate's Google email must be manually added under <strong>Google Auth Platform &rarr; Audience &rarr; Test users</strong> (max 100 users). Anyone else gets <code>Error 403: access_denied</code>.</li>
+          <li><strong>7-day token expiry:</strong> While the app stays in <em>Testing</em> (unverified), Google expires refresh tokens every <strong>7 days</strong>, so users have to re-run <code>Authorize YouTube</code> weekly.</li>
+          <li><strong>Shared daily quota:</strong> All users share the Google Cloud project's <code>10,000 units/day</code> default quota (~<code>1,600 units</code> per <code>videos.insert</code> &asymp; <strong>6 uploads/day total</strong> across everyone).</li>
+          <li><strong>Secret handling:</strong> Never commit <code>.auth/youtube-client.json</code> to GitHub — share it privately (e.g., 1Password / DM).</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Option B — Each person creates their own (Recommended)</h3>
+        <p>Creating a personal Google Cloud project + Desktop OAuth client is free and takes ~3 minutes (see Part 1, Step 3 in <code>README.md</code>).</p>
+        <ul class="clean">
+          <li><strong>Dedicated quota:</strong> Each teammate gets their own 10,000 units/day (~6 uploads/day) instead of sharing one pool.</li>
+          <li><strong>No Test User management:</strong> They only add their own Gmail address and control their own credentials.</li>
+          <li><strong>If you want public multi-user without 7-day expiry:</strong> You would need to publish the OAuth consent screen to <strong>In production</strong> and complete Google's restricted-scope OAuth verification (which is overkill for a 12-team rec league).</li>
+        </ul>
+        <div class="notice ok">
+          <strong>Rule of thumb:</strong> Sharing <code>youtube-client.json</code> privately works fine for 2–4 trusted captains; for a whole league, have each uploader create their own Desktop OAuth client (or run <code>Analytics</code> offline without YouTube OAuth at all).
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Shortcuts & Troubleshooting -->
+  <section class="section" id="shortcuts">
+    <div class="section-head">
+      <div class="section-title">
+        <span class="step-tag">REFERENCE</span>
+        <h2>Goal Validator Shortcuts &amp; Quick Fixes</h2>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Goal Validator Keyboard Shortcuts</h3>
+        <table class="tbl">
+          <tbody>
+            <tr><td><kbd class="kbd">Space</kbd></td><td>Play / pause clip</td></tr>
+            <tr><td><kbd class="kbd">,</kbd> / <kbd class="kbd">.</kbd></td><td>Step 1 frame backward / forward (&plusmn;0.04s)</td></tr>
+            <tr><td><kbd class="kbd">&larr;</kbd> / <kbd class="kbd">&rarr;</kbd></td><td>Jump &plusmn;0.5s (hold <kbd class="kbd">Shift</kbd> for &plusmn;0.1s)</td></tr>
+            <tr><td><kbd class="kbd">M</kbd></td><td>Mark current frame as shot release</td></tr>
+            <tr><td><kbd class="kbd">V</kbd></td><td>Toggle Verified on active goal</td></tr>
+            <tr><td><kbd class="kbd">[</kbd> / <kbd class="kbd">]</kbd></td><td>Previous / next goal</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h3>Common Fixes</h3>
+        <ul class="clean">
+          <li><strong>Download finds no stream:</strong> Re-run <strong>Open BlackBear login</strong> in Studio Setup (or <code>npm run login</code>) to refresh expired cookies.</li>
+          <li><strong>Own goal / wrong team credited:</strong> Open Goal Validator and change the <strong>Scoring team</strong> dropdown — rosters and exports update automatically.</li>
+          <li><strong>macOS render fails on titles:</strong> Install <code>brew install ffmpeg-full</code> and verify with <code>npm run setup -- --check</code> that <code>drawtext supported</code> appears.</li>
+          <li><strong><code>Error 403: access_denied</code> on YouTube auth:</strong> Add that Google email under <strong>Google Auth Platform &rarr; Audience &rarr; Test users</strong>.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const THEME_KEY = 'foundry-studio-theme';
+const OS_KEY = 'foundry-guide-os';
+const SUN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>';
+const MOON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+
+function applyTheme(t) {
+  const theme = t === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', theme);
+  const btn = document.getElementById('btnTheme');
+  if (btn) btn.innerHTML = theme === 'light' ? (MOON_SVG + '<span>Dark</span>') : (SUN_SVG + '<span>Light</span>');
+}
+
+function getInitialTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {}
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+applyTheme(getInitialTheme());
+document.getElementById('btnTheme')?.addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+  const next = cur === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+  try { localStorage.setItem(THEME_KEY, next); } catch {}
+});
+
+function applyOs(osName) {
+  const isMac = osName === 'mac';
+  document.body.classList.toggle('os-mac', isMac);
+  document.querySelectorAll('[data-os]').forEach((b) => b.classList.toggle('active', b.dataset.os === (isMac ? 'mac' : 'win')));
+}
+
+let initOs = 'win';
+try {
+  const savedOs = localStorage.getItem(OS_KEY);
+  if (savedOs === 'mac' || savedOs === 'win') initOs = savedOs;
+  else if (navigator.platform && /mac/i.test(navigator.platform)) initOs = 'mac';
+} catch {}
+applyOs(initOs);
+document.querySelectorAll('[data-os]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const nextOs = btn.dataset.os === 'mac' ? 'mac' : 'win';
+    applyOs(nextOs);
+    try { localStorage.setItem(OS_KEY, nextOs); } catch {}
+  });
+});
+
+document.querySelectorAll('[data-mode-group]').forEach((group) => {
+  const buttons = group.querySelectorAll('[data-target]');
+  buttons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      buttons.forEach((b) => b.classList.toggle('active', b === btn));
+      buttons.forEach((b) => {
+        const isActive = b === btn;
+        for (const id of (b.dataset.target || '').split(/\s+/).filter(Boolean)) {
+          const panel = document.getElementById(id);
+          if (panel) panel.classList.toggle('active', isActive);
+        }
+      });
+    });
+  });
+});
+
+document.querySelectorAll('.copy-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const text = btn.getAttribute('data-copy') || '';
+    try {
+      await navigator.clipboard.writeText(text);
+      const prev = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(() => { btn.textContent = prev; }, 1400);
+    } catch {
+      btn.textContent = 'Select & Ctrl+C';
+    }
+  });
+});
+
+document.querySelectorAll('.step-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    document.querySelectorAll('.step-card').forEach((c) => c.classList.toggle('active', c === card));
+  });
+});
+
+const SAMPLE_PINS = {
+  g1: {
+    title: 'G1 · Home (Whalers)',
+    sub: 'Wrist shot · Low slot · Verified',
+    shot: '(77.0, 4.0)',
+    pass: '(64.0, 24.0)',
+    metrics: '12.6 ft · 18° · xG 0.28',
+  },
+  g2: {
+    title: 'G2 · Away (Sk8Balls)',
+    sub: 'Snap shot · Left circle · Scoring team overridden (own goal)',
+    shot: '(-74.0, -5.0)',
+    pass: '(-58.0, -16.0)',
+    metrics: '15.8 ft · 18° · xG 0.22',
+  },
+  g3: {
+    title: 'G3 · Home (Whalers)',
+    sub: 'One-timer · Right circle · Verified',
+    shot: '(56.0, -19.0)',
+    pass: 'Unassisted',
+    metrics: '38.1 ft · 30° · xG 0.08',
+  },
+};
+
+function selectSamplePin(key) {
+  const p = SAMPLE_PINS[key];
+  if (!p) return;
+  document.getElementById('pinTitle').textContent = p.title;
+  document.getElementById('pinSub').textContent = p.sub;
+  document.getElementById('pinShot').textContent = p.shot;
+  document.getElementById('pinPass').textContent = p.pass;
+  document.getElementById('pinMetrics').textContent = p.metrics;
+}
+
+document.querySelectorAll('.goal-pin').forEach((pin) => {
+  pin.addEventListener('click', () => selectSamplePin(pin.dataset.pin));
+  pin.addEventListener('mouseenter', () => selectSamplePin(pin.dataset.pin));
+});
+</script>
+</body>
+</html>

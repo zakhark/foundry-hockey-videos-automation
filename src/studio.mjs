@@ -453,6 +453,8 @@ export async function startStudioServer({
         transitionSec: plan.transitionSec ?? 0.5,
         date: plan.date || meta?.date || '',
         teams: plan.teams || meta?.teams || `Game ${id}`,
+        detectionMode: plan.detectionMode || '',
+        audioCues: plan.audioCues || null,
         segments: plan.segments || [],
         goals: plan.goals || [],
         videoUrl: `/api/games/${encodeURIComponent(id)}/video?kind=raw`,

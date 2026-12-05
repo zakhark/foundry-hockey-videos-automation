@@ -584,19 +584,7 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
 
     const aiAvailable = hasVisionKey();
     if (!aiAvailable) {
-      console.warn('No AI fallback credentials configured in .auth/ai.json (or .env).');
-      if (!args.analyzeOnly && !args.yes && process.stdin.isTTY) {
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        try {
-          const ans = (await rl.question('Skip editing and proceed to upload raw video as-is? (y/N): ')).trim().toLowerCase();
-          if (ans === 'y' || ans === 'yes') {
-            return { skipEdit: true };
-          }
-          throw new Error('Aborted by user (no scoreboard and no AI fallback configured).');
-        } finally {
-          rl.close();
-        }
-      }
+      console.log('No AI credentials configured -> running local audio detection (arena horns + whistles)...');
     } else {
       console.log('AI fallback is available -> running AI + audio timestamp detection...');
     }
@@ -618,6 +606,8 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
       endBlurSec: args.endBlurSec,
       duration: info.duration,
       usedFallback: true,
+      ...(fb.detectionMode ? { detectionMode: fb.detectionMode } : {}),
+      ...(fb.audioCues ? { audioCues: fb.audioCues } : {}),
       segments: fb.segments,
       goals: fb.goals,
     };
@@ -1153,6 +1143,8 @@ async function reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, chapt
       headerTitle: `${plan.date || ''} ${plan.teams || ''}`.trim() || path.basename(plan.input),
       duration: plan.duration,
       transitionSec: plan.transitionSec ?? 1,
+      detectionMode: plan.detectionMode || '',
+      audioCues: plan.audioCues || null,
       segments: plan.segments,
       goals: plan.goals || [],
     });

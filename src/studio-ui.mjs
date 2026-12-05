@@ -987,9 +987,14 @@ function renderPlanTimelineStrip(plan) {
     const leftPct = Math.max(0, Math.min(100, ((Number(g.rawTime) || 0) / dur) * 100));
     return '<div class="plan-goal" style="left:' + leftPct.toFixed(2) + '%" title="' + esc((g.team || 'Goal') + ' (' + (g.score || '') + ') @ ' + formatSecClient(g.rawTime)) + '"></div>';
   }).join('');
+  const hornsLen = Array.isArray(plan.audioCues?.horns) ? plan.audioCues.horns.length : 0;
+  const whistlesLen = Array.isArray(plan.audioCues?.whistles) ? plan.audioCues.whistles.length : 0;
+  const cuesText = (hornsLen || whistlesLen)
+    ? ' · ' + hornsLen + ' horn' + (hornsLen === 1 ? '' : 's') + ', ' + whistlesLen + ' whistle' + (whistlesLen === 1 ? '' : 's')
+    : '';
   return '<div class="plan-strip-box">' +
     '<div class="plan-strip">' + segEls + goalEls + '</div>' +
-    '<div class="plan-axis"><span>00:00</span><span>' + (plan.goals?.length || 0) + ' goal markers · ' + segs.length + ' periods</span><span>' + esc(formatSecClient(dur)) + '</span></div>' +
+    '<div class="plan-axis"><span>00:00</span><span>' + (plan.goals?.length || 0) + ' goal markers · ' + segs.length + ' periods' + esc(cuesText) + '</span><span>' + esc(formatSecClient(dur)) + '</span></div>' +
   '</div>';
 }
 
@@ -1052,7 +1057,7 @@ function renderGameStepBody(detail, step) {
           '<div class="field"><label for="procChapLead">Chapter lead (sec)</label><input id="procChapLead" type="number" step="1" min="0" value="' + esc(chapLeadVal) + '" /></div>' +
         '</div>' +
         '<div class="row-flex" style="justify-content:space-between">' +
-          '<label class="chk"><input type="checkbox" id="chkForceFallback"' + (forceFallbackChecked ? ' checked' : '') + ' /> Force AI fallback (no scoreboard)</label>' +
+          '<label class="chk"><input type="checkbox" id="chkForceFallback"' + (forceFallbackChecked ? ' checked' : '') + ' /> No-scoreboard fallback (audio / optional AI)</label>' +
           '<button type="button" class="' + (plan ? '' : 'primary') + '" onclick="runAnalyzeStep(\\'' + esc(id) + '\\')" ' + (!g.files.raw.exists || busy ? 'disabled' : '') + '>' + (plan ? 'Re-analyze video' : 'Analyze video') + '</button>' +
         '</div>' +
         renderPlanTimelineStrip(plan) +

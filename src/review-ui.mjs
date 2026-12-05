@@ -189,6 +189,7 @@ export function buildReviewHtml(state) {
     --amber: #e5a93c;
     --err: #e5484d;
     --err-soft: rgba(229, 72, 77, 0.12);
+    --cyan: #38bdf8;
     --playhead: #ededed;
     --overlay-bg: rgba(15, 15, 16, 0.92);
   }
@@ -221,6 +222,7 @@ export function buildReviewHtml(state) {
     --amber: #d97706;
     --err: #dc2626;
     --err-soft: rgba(220, 38, 38, 0.10);
+    --cyan: #0284c7;
     --playhead: #171717;
     --overlay-bg: rgba(250, 250, 250, 0.94);
   }
@@ -240,8 +242,17 @@ export function buildReviewHtml(state) {
   .time-readout { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 16px; font-weight: 500; color: var(--accent); margin-right: auto; }
   .timeline { position: relative; height: 24px; background: var(--deep); border: 1px solid var(--hairline); border-radius: 6px; margin-top: 12px; cursor: pointer; overflow: hidden; }
   .tl-seg { position: absolute; top: 0; bottom: 0; background: var(--ok-soft); border-left: 2px solid var(--ok); border-right: 1px solid var(--ok); }
+  .tl-horn { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--err); opacity: 0.85; pointer-events: none; }
+  .tl-whistle { position: absolute; top: 12px; bottom: 2px; width: 2px; margin-left: -1px; background: var(--cyan); opacity: 0.72; pointer-events: none; }
   .tl-goal { position: absolute; top: 2px; bottom: 2px; width: 4px; margin-left: -2px; background: var(--amber); border-radius: 2px; }
   .tl-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--playhead); pointer-events: none; }
+
+  .cue-bar { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 8px; }
+  .cue-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .cue-chip { height: 26px; padding: 0 9px; border-radius: 6px; font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .cue-chip.suggested { border-color: var(--err); color: var(--text); }
+  label.chk { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); cursor: pointer; user-select: none; }
+  label.chk input { width: auto; min-height: auto; margin: 0; accent-color: var(--accent); }
 
   button, a.btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -297,14 +308,15 @@ export function buildReviewHtml(state) {
         <button type="button" onclick="nudge(1)">+1s</button>
         <button type="button" onclick="nudge(5)">+5s</button>
         <button type="button" onclick="nudge(10)">+10s</button>
-        <select id="speedSel" onchange="vid.playbackRate = Number(this.value)" title="Playback speed" style="width:auto">
+        <select id="speedSel" title="Playback speed" style="width:auto">
           <option value="1">1x</option>
           <option value="1.5">1.5x</option>
           <option value="2">2x</option>
           <option value="3">3x</option>
         </select>
       </div>
-      <div class="hint"><span><kbd>Space</kbd> play/pause</span><span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> -/+5s</span><span><kbd>Shift</kbd>+<kbd>&larr;</kbd>/<kbd>&rarr;</kbd> -/+1s</span><span style="margin-left:auto"><code id="filePath"></code></span></div>
+      <div id="cueBarHost"></div>
+      <div class="hint"><span><kbd>Space</kbd> play/pause</span><span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> -/+5s</span><span><kbd>Shift</kbd>+<kbd>&larr;</kbd>/<kbd>&rarr;</kbd> -/+1s</span><span id="cueHintWrap"></span><span style="margin-left:auto"><code id="filePath"></code></span></div>
     </div>
     <div class="card" id="editorCard"></div>
   </div>
@@ -350,7 +362,9 @@ const editorCard = document.getElementById('editorCard');
 document.getElementById('titleLabel').textContent = STATE.headerTitle || [STATE.teams, STATE.date].filter(Boolean).join(' · ') || 'Video';
 document.getElementById('filePath').textContent = STATE.videoPath || '';
 document.getElementById('bannerNote').textContent = STATE.mode === 'process'
-  ? 'Period times crop out warmups and intermissions and are baked into the edited video. Scrub to any moment and click Set to update.'
+  ? (STATE.detectionMode === 'local-audio'
+      ? 'Draft periods and jump-to markers were detected locally from arena horns and whistles. Scrub to a horn or faceoff and click Set to fine-tune before rendering.'
+      : 'Period times crop out warmups and intermissions and are baked into the edited video. Scrub to any moment and click Set to update.')
   : 'These chapters go into the YouTube video description and can also be edited later in YouTube Studio.';
 
 function fmt(sec) {
@@ -382,6 +396,79 @@ function nudge(delta) {
   seek(vid.currentTime + delta);
 }
 
+const AUDIO_HORNS = Array.isArray(STATE.audioCues?.horns) ? STATE.audioCues.horns : [];
+const AUDIO_WHISTLES = Array.isArray(STATE.audioCues?.whistles) ? STATE.audioCues.whistles : [];
+let showHorns = true;
+let showWhistles = true;
+
+function jumpCue(kind, dir) {
+  const list = kind === 'horn' ? AUDIO_HORNS : AUDIO_WHISTLES;
+  if (!list.length) return;
+  const cur = Number(vid.currentTime) || 0;
+  let target = null;
+  if (dir > 0) {
+    target = list.find((c) => Number(c.t) > cur + 2.5) || list[0];
+  } else {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (Number(list[i].t) < cur + 1.5) {
+        target = list[i];
+        break;
+      }
+    }
+    if (!target) target = list[list.length - 1];
+  }
+  if (target) seek(Math.max(0, Number(target.t) - 2));
+}
+
+function renderCueBar() {
+  const host = document.getElementById('cueBarHost');
+  const hintWrap = document.getElementById('cueHintWrap');
+  if (!host || STATE.mode !== 'process' || (AUDIO_HORNS.length === 0 && AUDIO_WHISTLES.length === 0)) {
+    if (host) host.innerHTML = '';
+    if (hintWrap) hintWrap.innerHTML = '';
+    return;
+  }
+
+  let html = '<div class="cue-bar"><div class="cue-row">';
+  if (AUDIO_HORNS.length > 0) {
+    html += '<label class="chk"><input type="checkbox" id="chkShowHorns" ' + (showHorns ? 'checked' : '') + ' /> Horns (' + AUDIO_HORNS.length + ')</label>' +
+      '<button type="button" onclick="jumpCue(\\'horn\\', -1)" title="Previous arena horn (Shift+H)">&larr; Horn</button>' +
+      '<button type="button" onclick="jumpCue(\\'horn\\', 1)" title="Next arena horn (H)">Horn &rarr;</button>';
+  }
+  if (AUDIO_WHISTLES.length > 0) {
+    html += '<label class="chk"><input type="checkbox" id="chkShowWhistles" ' + (showWhistles ? 'checked' : '') + ' /> Whistles (' + AUDIO_WHISTLES.length + ')</label>' +
+      '<button type="button" onclick="jumpCue(\\'whistle\\', -1)" title="Previous whistle (Shift+W)">&larr; Whistle</button>' +
+      '<button type="button" onclick="jumpCue(\\'whistle\\', 1)" title="Next whistle (W)">Whistle &rarr;</button>';
+  }
+  html += '</div>';
+
+  if (AUDIO_HORNS.length > 0) {
+    html += '<div class="cue-row">' +
+      AUDIO_HORNS.map((h) => {
+        const tag = h.suggestedPeriod ? ('P' + h.suggestedPeriod + ' end') : 'Horn';
+        const cls = h.suggestedPeriod ? 'cue-chip suggested' : 'cue-chip';
+        const target = Math.max(0, Number(h.t) - 3);
+        return '<button type="button" class="' + cls + '" onclick="seek(' + target + ')" title="Jump to horn @ ' + escapeAttr(fmt(h.t)) + '">' + escapeHtml(tag) + ' ' + escapeHtml(fmt(h.t)) + '</button>';
+      }).join('') +
+      '</div>';
+  }
+  html += '</div>';
+  host.innerHTML = html;
+
+  document.getElementById('chkShowHorns')?.addEventListener('change', (e) => { showHorns = e.target.checked; renderTimeline(); });
+  document.getElementById('chkShowWhistles')?.addEventListener('change', (e) => { showWhistles = e.target.checked; renderTimeline(); });
+
+  if (hintWrap) {
+    hintWrap.innerHTML =
+      (AUDIO_HORNS.length ? '<span><kbd>H</kbd> next/prev horn</span>' : '') +
+      (AUDIO_WHISTLES.length ? '<span><kbd>W</kbd> next/prev whistle</span>' : '');
+  }
+}
+
+document.getElementById('speedSel')?.addEventListener('change', (e) => {
+  vid.playbackRate = Number(e.target.value) || 1;
+});
+
 function renderTimeline() {
   const dur = vid.duration || STATE.duration || 1;
   timelineEl.innerHTML = '';
@@ -392,6 +479,24 @@ function renderTimeline() {
       div.style.left = (seg.start / dur * 100) + '%';
       div.style.width = (Math.max(0, seg.end - seg.start) / dur * 100) + '%';
       timelineEl.appendChild(div);
+    }
+    if (showWhistles) {
+      for (const w of AUDIO_WHISTLES) {
+        const tick = document.createElement('div');
+        tick.className = 'tl-whistle';
+        tick.style.left = (w.t / dur * 100) + '%';
+        tick.title = 'Whistle @ ' + fmt(w.t);
+        timelineEl.appendChild(tick);
+      }
+    }
+    if (showHorns) {
+      for (const h of AUDIO_HORNS) {
+        const tick = document.createElement('div');
+        tick.className = 'tl-horn';
+        tick.style.left = (h.t / dur * 100) + '%';
+        tick.title = (h.suggestedPeriod ? 'Suggested P' + h.suggestedPeriod + ' horn' : 'Horn') + ' @ ' + fmt(h.t);
+        timelineEl.appendChild(tick);
+      }
     }
     for (const g of STATE.goals) {
       const pin = document.createElement('div');
@@ -435,6 +540,8 @@ document.addEventListener('keydown', (e) => {
   if (e.code === 'Space') { e.preventDefault(); vid.paused ? vid.play() : vid.pause(); }
   else if (e.code === 'ArrowLeft') { e.preventDefault(); nudge(e.shiftKey ? -1 : -5); }
   else if (e.code === 'ArrowRight') { e.preventDefault(); nudge(e.shiftKey ? 1 : 5); }
+  else if (e.code === 'KeyH' && STATE.mode === 'process' && AUDIO_HORNS.length > 0) { e.preventDefault(); jumpCue('horn', e.shiftKey ? -1 : 1); }
+  else if (e.code === 'KeyW' && STATE.mode === 'process' && AUDIO_WHISTLES.length > 0) { e.preventDefault(); jumpCue('whistle', e.shiftKey ? -1 : 1); }
 });
 
 function renderEditor() {
@@ -632,6 +739,7 @@ async function submitAction(action) {
   ov.style.display = 'grid';
 }
 
+renderCueBar();
 renderEditor();
 </script>
 </body>

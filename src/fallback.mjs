@@ -360,13 +360,14 @@ export async function buildStackedGridSheet(ffmpegBin, inputPath, tiles, cols, o
 
 export async function decodeGameAudioBands(ffmpegBin, inputPath) {
   const sampleRate = 16000;
-  const bytesPerFrame = 4; // 2 interleaved s16le channels: broadband + whistle
+  const bytesPerFrame = 6; // 3 interleaved s16le channels: broadband + horn (200-900Hz) + whistle (2.2-4.8kHz)
   const framesPerSec = sampleRate;
   const filterComplex =
-    '[0:a]aresample=16000:ochl=mono:rematrix_maxval=1.0,asplit=2[ab][aw];' +
+    '[0:a]aresample=16000:ochl=mono:rematrix_maxval=1.0,asplit=3[ab][ah][aw];' +
     '[ab]aresample=8000,aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono[ab8];' +
+    '[ah]highpass=f=200,lowpass=f=900,aformat=sample_fmts=s16:channel_layouts=mono[ahf];' +
     '[aw]highpass=f=2200,lowpass=f=4800,aformat=sample_fmts=s16:channel_layouts=mono[awf];' +
-    '[ab8][awf]amerge=inputs=2[aout]';
+    '[ab8][ahf][awf]amerge=inputs=3[aout]';
 
   return new Promise((resolve) => {
     const proc = spawn(
@@ -377,10 +378,12 @@ export async function decodeGameAudioBands(ffmpegBin, inputPath) {
     proc.stderr?.resume();
 
     const broadband = [];
+    const horn = [];
     const whistle = [];
     let frameCount = 0;
     let sumSq0 = 0;
     let sumSq1 = 0;
+    let sumSq2 = 0;
     let leftover = Buffer.alloc(0);
 
     proc.stdout.on('data', (chunk) => {
@@ -389,15 +392,19 @@ export async function decodeGameAudioBands(ffmpegBin, inputPath) {
       for (let off = 0; off < alignedLen; off += bytesPerFrame) {
         const s0 = buf.readInt16LE(off) / 32768;
         const s1 = buf.readInt16LE(off + 2) / 32768;
+        const s2 = buf.readInt16LE(off + 4) / 32768;
         sumSq0 += s0 * s0;
         sumSq1 += s1 * s1;
+        sumSq2 += s2 * s2;
         frameCount++;
         if (frameCount === framesPerSec) {
           broadband.push(Math.sqrt(sumSq0 / framesPerSec));
-          whistle.push(Math.sqrt(sumSq1 / framesPerSec));
+          horn.push(Math.sqrt(sumSq1 / framesPerSec));
+          whistle.push(Math.sqrt(sumSq2 / framesPerSec));
           frameCount = 0;
           sumSq0 = 0;
           sumSq1 = 0;
+          sumSq2 = 0;
         }
       }
       leftover = alignedLen < buf.length ? Buffer.from(buf.subarray(alignedLen)) : Buffer.alloc(0);
@@ -411,6 +418,7 @@ export async function decodeGameAudioBands(ffmpegBin, inputPath) {
       }
       resolve({
         broadband: Float32Array.from(broadband),
+        horn: Float32Array.from(horn),
         whistle: Float32Array.from(whistle),
       });
     });
@@ -446,6 +454,289 @@ function extractAudioRms(ffmpegBin, inputPath, winStart, dur, audioFilter = null
     rms.push(Math.sqrt(sumSq / step));
   }
   return rms;
+}
+
+function medianNumber(values) {
+  if (!values || values.length === 0) return 0;
+  const sorted = Array.from(values).sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Detects sustained arena horn/buzzer blasts followed by a sustained quiet intermission/stoppage window.
+ * Returns chronologically sorted `[{ t, score }]`.
+ */
+export function detectHornsFromAudio(audioBands, duration = 0, options = {}) {
+  const broad = audioBands?.broadband;
+  const horn = audioBands?.horn || broad;
+  if (!broad || !horn) return [];
+
+  const n = Math.min(horn.length, broad.length, duration > 0 ? Math.floor(duration) : horn.length);
+  if (n < 45) return [];
+
+  const topK = options.topK ?? 12;
+  const minSepSec = options.minSepSec ?? 45;
+  const medianBroad = medianNumber(broad.subarray(0, n));
+  const medianHorn = medianNumber(horn.subarray(0, n));
+  const minBroadRms = options.minBroadRms ?? Math.max(0.012, medianBroad * 2.1);
+  const minHornRms = options.minHornRms ?? Math.max(0.0055, medianHorn * 1.85);
+
+  const raw = [];
+  for (let i = 20; i < n - 12; i++) {
+    const afterStart = Math.min(n - 1, i + 5);
+    const afterEnd = Math.min(n - 1, i + 45);
+    if (afterEnd - afterStart < 6) continue;
+
+    const broad2s = (broad[i] + broad[i + 1]) / 2;
+    const horn2s = (horn[i] + horn[i + 1]) / 2;
+    if (broad2s < minBroadRms || horn2s < minHornRms) continue;
+
+    let beforeSum = 0;
+    for (let k = i - 18; k <= i - 3; k++) beforeSum += broad[k];
+    const beforeMean = beforeSum / 16;
+
+    // Median over [i+5..i+45] ignores single 1-2s whistles/bangs right after the buzzer
+    const afterMedBroad = medianNumber(broad.subarray(afterStart, afterEnd + 1));
+    const afterMedHorn = medianNumber(horn.subarray(afterStart, afterEnd + 1));
+
+    if (broad2s < afterMedBroad * 2.1 || horn2s < afterMedHorn * 1.85 || beforeMean < afterMedBroad * 1.2) {
+      continue;
+    }
+
+    const quietness = broad2s / Math.max(0.0018, afterMedBroad);
+    const playDrop = beforeMean / Math.max(0.0018, afterMedBroad);
+    const score = broad2s * quietness * Math.min(3.5, playDrop);
+    raw.push({ t: i + 2, score: Number(score.toFixed(3)) });
+  }
+
+  raw.sort((a, b) => b.score - a.score);
+  const picked = [];
+  for (const cand of raw) {
+    if (picked.every((p) => Math.abs(p.t - cand.t) >= minSepSec)) {
+      picked.push(cand);
+      if (picked.length >= topK) break;
+    }
+  }
+  return picked.sort((a, b) => a.t - b.t);
+}
+
+/**
+ * Detects referee whistles (2.2-4.8 kHz spikes) and stoppage/goal audio spikes vs local baseline.
+ * Returns chronologically sorted `[{ t, score }]`.
+ */
+export function detectWhistlesFromAudio(audioBands, duration = 0, horns = [], options = {}) {
+  const broad = audioBands?.broadband;
+  const whistle = audioBands?.whistle;
+  if (!broad || !whistle) return [];
+
+  const n = Math.min(whistle.length, broad.length, duration > 0 ? Math.floor(duration) : whistle.length);
+  if (n < 20) return [];
+
+  const topK = options.topK ?? Math.max(48, Math.round(n / 75));
+  const minSepSec = options.minSepSec ?? 12;
+  const globalMedW = medianNumber(whistle.subarray(0, n));
+  const globalMedB = medianNumber(broad.subarray(0, n));
+  const minWhistleRms = options.minWhistleRms ?? Math.max(0.003, globalMedW * 1.6);
+  const minBroadRms = Math.max(0.0085, globalMedB * 1.65);
+  const hornTimes = (Array.isArray(horns) ? horns : []).map((h) => Number(h?.t)).filter(Number.isFinite);
+
+  const raw = [];
+  for (let i = 5; i < n - 15; i++) {
+    if (hornTimes.some((ht) => Math.abs(ht - i) <= 5)) continue;
+
+    const w = whistle[i];
+    const b = broad[i];
+    const lo = Math.max(0, i - 10);
+    const hi = Math.min(n - 1, i + 10);
+    const localMedW = medianNumber(whistle.subarray(lo, hi + 1));
+    const localMedB = medianNumber(broad.subarray(lo, hi + 1));
+
+    const hfRatio = w / Math.max(0.002, b);
+    const isWhistleSpike = w >= minWhistleRms && w >= localMedW * 1.55 && hfRatio >= 0.14;
+    const isStoppageSpike = b >= minBroadRms && b >= localMedB * 1.65 && w >= globalMedW * 1.35;
+    if (!isWhistleSpike && !isStoppageSpike) continue;
+
+    let afterSum = 0;
+    for (let k = i + 4; k <= i + 13; k++) afterSum += broad[k];
+    const afterMean = afterSum / 10;
+    const dip = (b + w) / Math.max(0.002, afterMean);
+    if (dip < 1.15) continue;
+
+    const score =
+      (b + 1.2 * w) *
+      Math.max(w / Math.max(0.0008, localMedW), b / Math.max(0.002, localMedB)) *
+      Math.min(2.5, dip);
+    raw.push({ t: i, score: Number(score.toFixed(4)) });
+  }
+
+  raw.sort((a, b) => b.score - a.score);
+  const picked = [];
+  for (const cand of raw) {
+    if (picked.every((p) => Math.abs(p.t - cand.t) >= minSepSec)) {
+      picked.push(cand);
+      if (picked.length >= topK) break;
+    }
+  }
+  return picked.sort((a, b) => a.t - b.t);
+}
+
+function findOpeningFaceoffAfterIntermission(broadband, whistles, prevEnd, curEnd) {
+  const defaultStart = prevEnd + 90;
+  if (!broadband || broadband.length === 0) return Math.min(curEnd - 60, defaultStart);
+
+  const scanStart = Math.min(broadband.length - 1, Math.max(0, Math.floor(prevEnd + 20)));
+  const scanEnd = Math.min(broadband.length - 12, Math.floor(Math.min(curEnd - 480, prevEnd + 360)));
+  if (scanEnd <= scanStart + 20) return Math.min(curEnd - 60, Math.max(prevEnd + 10, defaultStart));
+
+  // Locate the quiet intermission floor and pick when sustained play resumes
+  let minMean = Infinity;
+  for (let i = scanStart; i <= scanEnd - 15; i += 5) {
+    let s = 0;
+    for (let k = 0; k < 15; k++) s += broadband[i + k];
+    minMean = Math.min(minMean, s / 15);
+  }
+  const threshold = Math.max(0.006, minMean * 1.45);
+  let resumeT = null;
+  for (let i = scanStart + 15; i <= scanEnd - 10; i++) {
+    let s = 0;
+    for (let k = 0; k < 10; k++) s += broadband[i + k];
+    if (s / 10 >= threshold) {
+      resumeT = i;
+      break;
+    }
+  }
+
+  let chosen = resumeT ?? Math.min(scanEnd, defaultStart);
+  const nearWhistle = (whistles || []).find((w) => w.t >= chosen - 15 && w.t <= chosen + 15);
+  if (nearWhistle) chosen = Math.max(prevEnd + 10, nearWhistle.t - 3);
+  return Math.round(Math.min(curEnd - 120, Math.max(prevEnd + 10, chosen)));
+}
+
+function findPeriod1Start(broadband, whistles, p1End) {
+  const defaultStart = Math.max(0, Math.round(p1End - 1260));
+  if (!broadband || broadband.length === 0) return defaultStart;
+
+  const minS = Math.max(0, Math.floor(p1End - 1560));
+  const maxS = Math.max(minS, Math.floor(p1End - 900));
+  if (maxS <= minS + 30) return defaultStart;
+
+  const openingWhistle = (whistles || []).find((w) => w.t >= Math.max(0, p1End - 1440) && w.t <= Math.max(0, p1End - 1020));
+  if (openingWhistle) return Math.max(0, Math.round(openingWhistle.t - 5));
+
+  return defaultStart;
+}
+
+/**
+ * Builds draft period cut segments purely from detected arena horns, broadband energy, and whistles.
+ */
+export function buildLocalAudioSegments(audioBands, duration, horns = [], whistles = [], options = {}) {
+  const safeDur = Math.max(60, Number(duration) || audioBands?.broadband?.length || 0);
+  const expectedPeriods = Math.max(1, Math.min(5, Number(options.expectedPeriods) || 3));
+  const postGameSec = Math.max(0, Number(options.postGameSec ?? 60));
+  const sortedHorns = (Array.isArray(horns) ? horns : [])
+    .map((h) => ({ t: Number(h.t), score: Number(h.score) || 0 }))
+    .filter((h) => Number.isFinite(h.t) && h.t > 60 && h.t < safeDur)
+    .sort((a, b) => a.t - b.t);
+
+  if (sortedHorns.length === 0) {
+    return {
+      segments: [{ start: 0, end: Number(safeDur.toFixed(2)) }],
+      horns: [],
+    };
+  }
+
+  const broad = audioBands?.broadband || null;
+  const minP1EndSec = options.minP1EndSec ?? (safeDur >= 3000 ? 720 : Math.floor(safeDur * 0.18));
+  const minGapSec = options.minGapSec ?? (safeDur >= 3000 ? 1020 : Math.floor(safeDur * 0.22));
+  const maxGapSec = options.maxGapSec ?? (safeDur >= 3000 ? 2220 : Math.floor(safeDur * 0.65));
+  const hasMatureHorn = sortedHorns.some((h) => h.t >= minP1EndSec);
+
+  // Pick best chronological chain of up to `expectedPeriods` horns spaced cleanly apart
+  let bestChain = [];
+  let bestChainScore = -Infinity;
+  const n = sortedHorns.length;
+
+  function dfs(idx, chain, scoreSum) {
+    if (chain.length > 0) {
+      // Strongly prefer hitting expectedPeriods length cleanly; slight bonus when final horn lands near EOF
+      const lenBonus = chain.length * 10000;
+      const tailBonus = safeDur - chain[chain.length - 1].t <= 150 ? 0.25 : 0;
+      const total = lenBonus + scoreSum + tailBonus;
+      if (total > bestChainScore) {
+        bestChainScore = total;
+        bestChain = chain.slice();
+      }
+    }
+    if (chain.length >= expectedPeriods) return;
+    const prevT = chain.length > 0 ? chain[chain.length - 1].t : null;
+    const prevGap = chain.length >= 2 ? chain[chain.length - 1].t - chain[chain.length - 2].t : null;
+    for (let next = idx; next < n; next++) {
+      const h = sortedHorns[next];
+      if (prevT !== null) {
+        const gap = h.t - prevT;
+        if (gap < minGapSec) continue;
+        if (gap > maxGapSec) break;
+        const spacingPenalty = Math.abs(gap - 1320) * 0.00015 + (prevGap !== null ? Math.abs(gap - prevGap) * 0.00015 : 0);
+        chain.push(h);
+        dfs(next + 1, chain, scoreSum + h.score - spacingPenalty);
+        chain.pop();
+      } else {
+        if (hasMatureHorn && h.t < minP1EndSec) continue;
+        chain.push(h);
+        dfs(next + 1, chain, scoreSum + h.score);
+        chain.pop();
+      }
+    }
+  }
+  dfs(0, [], 0);
+
+  // If fewer than expectedPeriods spaced horns found (e.g. final horn missed or P1 missed), project symmetrically ~22m
+  const periodEnds = bestChain.map((h) => ({ hornT: h.t, isRealHorn: true }));
+  while (periodEnds.length < expectedPeriods) {
+    const first = periodEnds[0];
+    const last = periodEnds[periodEnds.length - 1];
+    if (last.hornT + 1320 <= safeDur - 60) {
+      periodEnds.push({ hornT: Math.round(last.hornT + 1320), isRealHorn: false });
+    } else if (first.hornT - 1320 >= 600) {
+      periodEnds.unshift({ hornT: Math.round(first.hornT - 1320), isRealHorn: false });
+    } else {
+      break;
+    }
+  }
+
+  const periodIndexByHornT = new Map();
+  periodEnds.forEach((p, idx) => {
+    if (p.isRealHorn) periodIndexByHornT.set(p.hornT, idx + 1);
+  });
+
+  const rawSegments = [];
+  for (let i = 0; i < periodEnds.length; i++) {
+    const isFinal = i === periodEnds.length - 1;
+    const rawEnd = isFinal ? Math.min(safeDur, periodEnds[i].hornT + postGameSec) : Math.min(safeDur, periodEnds[i].hornT + 3);
+    const start =
+      i === 0
+        ? findPeriod1Start(broad, whistles, periodEnds[0].hornT)
+        : findOpeningFaceoffAfterIntermission(broad, whistles, rawSegments[i - 1].end, rawEnd);
+    const safeStart = i > 0 ? Math.max(rawSegments[i - 1].end + 5, start) : start;
+    if (rawEnd > safeStart + 30) {
+      rawSegments.push({
+        start: Number(Math.max(0, safeStart).toFixed(2)),
+        end: Number(Math.min(safeDur, rawEnd).toFixed(2)),
+      });
+    }
+  }
+
+  const taggedHorns = sortedHorns.map((h) => ({
+    t: h.t,
+    score: h.score,
+    ...(periodIndexByHornT.has(h.t) ? { suggestedPeriod: periodIndexByHornT.get(h.t) } : {}),
+  }));
+
+  return {
+    segments: rawSegments.length > 0 ? rawSegments : [{ start: 0, end: Number(safeDur.toFixed(2)) }],
+    horns: taggedHorns,
+  };
 }
 
 /**
@@ -501,6 +792,9 @@ function findGoalCandidatesAudio(ffmpegBin, inputPath, estimatedRawTime, minStar
   const rms = audioBands?.broadband
     ? sliceAudioRms(audioBands.broadband, winStart, winEnd - winStart)
     : extractAudioRms(ffmpegBin, inputPath, winStart, winEnd - winStart);
+  const whistleRms = audioBands?.whistle
+    ? sliceAudioRms(audioBands.whistle, winStart, winEnd - winStart)
+    : extractAudioRms(ffmpegBin, inputPath, winStart, winEnd - winStart, 'highpass=f=2200,lowpass=f=4800');
   if (rms.length < 15) {
     return [{ rawTime: Math.round(estimatedRawTime), method: 'clock-estimate' }];
   }
@@ -508,12 +802,13 @@ function findGoalCandidatesAudio(ffmpegBin, inputPath, estimatedRawTime, minStar
   const scored = [];
   for (let i = 2; i < rms.length - 13; i++) {
     const spike = rms[i];
+    const whistleSpike = whistleRms[i] ?? spike;
     let afterSum = 0;
     for (let k = i + 3; k <= i + 12; k++) afterSum += rms[k];
     const afterMean = afterSum / 10;
     const contrast = spike / Math.max(0.002, afterMean);
     const distPenalty = 1 / (1 + Math.abs(winStart + i - estimatedRawTime) / 70);
-    scored.push({ rawTime: Math.round(winStart + i), score: spike * contrast * distPenalty });
+    scored.push({ rawTime: Math.round(winStart + i), score: (spike + 0.75 * whistleSpike) * contrast * distPenalty });
   }
 
   scored.sort((a, b) => b.score - a.score);
@@ -525,6 +820,110 @@ function findGoalCandidatesAudio(ffmpegBin, inputPath, estimatedRawTime, minStar
     }
   }
   return picked.length > 0 ? picked : [{ rawTime: Math.round(estimatedRawTime), method: 'clock-estimate' }];
+}
+
+function defaultFormatSec(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+/**
+ * Maps boxscore scoringSummary entries onto period segments using local audio candidates
+ * (zero AI calls), preserving running score and chronological candidate timestamps.
+ */
+export function buildLocalAudioGoals(audioBands, segments, summary, options = {}) {
+  const list = Array.isArray(summary) ? summary : [];
+  const segs = Array.isArray(segments) ? segments : [];
+  if (list.length === 0 || segs.length === 0) return [];
+
+  const transitionSec = Number.isFinite(Number(options.transitionSec)) ? Number(options.transitionSec) : 0.5;
+  const leftTeam = options.leftTeam || 'Home';
+  const rightTeam = options.rightTeam || 'Away';
+  const mapTimeFn = typeof options.mapTimeFn === 'function' ? options.mapTimeFn : (t) => t;
+  const formatFn = typeof options.formatFn === 'function' ? options.formatFn : defaultFormatSec;
+  const searchHalfWin = Number.isFinite(Number(options.searchHalfWin)) ? Number(options.searchHalfWin) : 180;
+  const topK = Number.isFinite(Number(options.topK)) ? Math.max(1, Number(options.topK)) : 3;
+
+  const maxClock = list.reduce((m, g) => Math.max(m, parseGoalClockSec(g.clockTime) || 0), 0);
+  const periodLenSec = maxClock > 900 ? 1200 : 900;
+
+  let leftScore = 0;
+  let rightScore = 0;
+  const lastRawByPeriod = {};
+  const goals = [];
+
+  for (let idx = 0; idx < list.length; idx++) {
+    const item = list[idx];
+    if (item.scoringSide === 'left') leftScore++;
+    else rightScore++;
+
+    const pIdx = Math.max(0, (Number(item.period) || 1) - 1);
+    const seg = segs[Math.min(pIdx, segs.length - 1)];
+    const segStart = Number(seg.start) || 0;
+    const segEnd = Math.max(segStart + 1, Number(seg.end) || segStart + 1);
+    const minStart = lastRawByPeriod[pIdx] !== undefined ? Math.min(segEnd - 2, lastRawByPeriod[pIdx] + 8) : segStart;
+
+    const estRaw = estimateGoalRawTime(item, { start: segStart, end: segEnd }, periodLenSec);
+    let maxEnd = segEnd;
+    if (idx + 1 < list.length) {
+      const nextPIdx = Math.max(0, (Number(list[idx + 1].period) || 1) - 1);
+      if (nextPIdx === pIdx) {
+        const nextEst = estimateGoalRawTime(list[idx + 1], { start: segStart, end: segEnd }, periodLenSec);
+        maxEnd = Math.min(segEnd, Math.round((estRaw + nextEst) / 2) + 8);
+      }
+    }
+    maxEnd = Math.min(segEnd, Math.max(minStart + 16, maxEnd));
+    const clampedEst = Math.max(minStart, Math.min(maxEnd, estRaw));
+
+    const candidates = audioBands
+      ? findGoalCandidatesAudio(null, null, clampedEst, minStart, maxEnd, topK, searchHalfWin, audioBands)
+      : [{ rawTime: Math.round(clampedEst), method: 'clock-estimate' }];
+
+    const clampedCands = candidates
+      .map((c) => ({
+        rawTime: Math.max(segStart, Math.min(segEnd, Number(c.rawTime))),
+        method: c.method || 'audio-contrast',
+      }))
+      .filter((c) => Number.isFinite(c.rawTime));
+
+    let chosen = clampedCands[0] || { rawTime: Math.round(clampedEst), method: 'clock-estimate' };
+    if (lastRawByPeriod[pIdx] !== undefined && chosen.rawTime <= lastRawByPeriod[pIdx] + 6) {
+      const minAllowed = Math.min(segEnd, lastRawByPeriod[pIdx] + 8);
+      const alt = clampedCands.find((c) => c.rawTime >= minAllowed);
+      chosen = alt || { rawTime: Math.round(minAllowed), method: chosen.method };
+    }
+    chosen = {
+      rawTime: Math.max(segStart, Math.min(segEnd, chosen.rawTime)),
+      method: chosen.method,
+    };
+    lastRawByPeriod[pIdx] = chosen.rawTime;
+
+    const editedTime = Number(mapTimeFn(chosen.rawTime, segs, transitionSec));
+    const candTimes = [...new Set(clampedCands.map((c) => c.rawTime))];
+    const periodNum = Number(item.period);
+    const clockStr = item.clockTime ? String(item.clockTime).trim() : '';
+
+    goals.push({
+      score: `${leftScore}-${rightScore}`,
+      scoringSide: item.scoringSide,
+      team: item.team || (item.scoringSide === 'left' ? leftTeam : rightTeam),
+      scorer: item.scorer || '',
+      ...(Number.isFinite(periodNum) && periodNum > 0 ? { period: periodNum } : {}),
+      ...(clockStr ? { clockTime: clockStr } : {}),
+      rawTime: chosen.rawTime,
+      detectionMethod: chosen.method,
+      ...(candTimes.length > 1 ? { candidates: candTimes } : {}),
+      editedTime,
+      editedTimestamp: formatFn(editedTime),
+    });
+  }
+
+  return goals;
 }
 
 /**
@@ -877,13 +1276,16 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
   tokenTotals.output = 0;
   tokenTotals.total = 0;
   let segments = null;
+  let detectionMode = 'local-audio';
+  const summaryArr = Array.isArray(args.scoringSummary) ? args.scoringSummary : [];
+  const expectedPeriods = summaryArr.reduce((m, g) => Math.max(m, Number(g.period) || 1), 3);
   const audioBands = await decodeGameAudioBands(ffmpegBin, inputPath);
+  let horns = detectHornsFromAudio(audioBands, duration);
+  const whistles = detectWhistlesFromAudio(audioBands, duration, horns);
 
   if (hasVisionKey()) {
     try {
       const sheets = await generateContactSheets(ffmpegBin, inputPath, tempDir, 15);
-      const summaryArr = Array.isArray(args.scoringSummary) ? args.scoringSummary : [];
-      const expectedPeriods = summaryArr.reduce((m, g) => Math.max(m, Number(g.period) || 1), 3);
       const prompt =
         `You are analyzing a hockey game video (total duration ${Math.floor(duration / 60)}m ${Math.round(duration % 60)}s). ` +
         `These contact sheets show frames sampled every 15 seconds with HH:MM:SS timestamps in yellow on each tile.\n` +
@@ -925,22 +1327,40 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
           }
         }
         segments = segments.filter((s) => s.end > s.start + 10);
-        console.log(`\nVision + horn + start-zoom detected ${segments.length} period(s) (with 10s pre-P1 padding).`);
+        if (segments.length > 0) {
+          detectionMode = 'vision+audio';
+          console.log(`\nVision + horn + start-zoom detected ${segments.length} period(s) (with 10s pre-P1 padding).`);
+        }
       }
     } catch (err) {
-      console.warn(`\nVision API fallback failed (${err.message}); using full video as single segment.`);
+      console.warn(`\nVision API fallback failed (${err.message}); falling back to local audio detection.`);
     }
   } else {
-    console.warn('\nNo scoreboard overlay detected and no GEMINI_API_KEY / OPENROUTER_API_KEY set.');
+    console.log(`\nNo AI credentials configured -> using local audio horn/whistle detection (${horns.length} horn(s), ${whistles.length} whistle(s)).`);
   }
 
   if (!segments || segments.length === 0) {
-    segments = [{ start: 0, end: duration }];
+    const localPlan = buildLocalAudioSegments(audioBands, duration, horns, whistles, {
+      expectedPeriods,
+      postGameSec: args.postGameSec ?? 60,
+    });
+    segments = localPlan.segments;
+    horns = localPlan.horns;
+    detectionMode = 'local-audio';
+    console.log(`Local audio detection built ${segments.length} draft period(s) from ${horns.filter((h) => h.suggestedPeriod).length} matched horn(s) (${whistles.length} whistles marked).`);
   }
 
-  const goals = [];
-  const summary = Array.isArray(args.scoringSummary) ? args.scoringSummary : [];
-  if (summary.length > 0) {
+  let goals = [];
+  const summary = summaryArr;
+  if (summary.length > 0 && !hasVisionKey()) {
+    goals = buildLocalAudioGoals(audioBands, segments, summary, {
+      transitionSec: args.transitionSec,
+      leftTeam: args.leftTeam,
+      rightTeam: args.rightTeam,
+      mapTimeFn,
+      formatFn,
+    });
+  } else if (summary.length > 0) {
     const faceoffMap = await detectCenterIceFaceoffsWithVision(ffmpegBin, inputPath, segments, summary, tempDir, formatFn, audioBands);
     const maxClock = summary.reduce((m, g) => Math.max(m, parseGoalClockSec(g.clockTime) || 0), 0);
     const periodLenSec = maxClock > 900 ? 1200 : 900;
@@ -1058,13 +1478,19 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
       finalLastByPeriod[pIdx] = g.chosen.rawTime;
 
       const editedTime = mapTimeFn(g.chosen.rawTime, segments, args.transitionSec);
+      const candidates = g.candidates.length > 1 ? g.candidates.map((c) => c.rawTime) : undefined;
+      const periodNum = Number(g.item.period);
+      const clockStr = g.item.clockTime ? String(g.item.clockTime).trim() : '';
       goals.push({
         score: g.score,
         scoringSide: g.item.scoringSide,
         team: g.item.team || (g.item.scoringSide === 'left' ? args.leftTeam || 'Home' : args.rightTeam || 'Away'),
         scorer: g.item.scorer || '',
+        ...(Number.isFinite(periodNum) && periodNum > 0 ? { period: periodNum } : {}),
+        ...(clockStr ? { clockTime: clockStr } : {}),
         rawTime: g.chosen.rawTime,
         detectionMethod: g.chosen.method,
+        ...(candidates ? { candidates } : {}),
         editedTime,
         editedTimestamp: formatFn(editedTime),
       });
@@ -1077,5 +1503,10 @@ export async function analyzeWithoutScoreboard(ffmpegBin, inputPath, duration, a
     );
   }
 
-  return { segments, goals };
+  return {
+    segments,
+    goals,
+    detectionMode,
+    audioCues: { horns, whistles },
+  };
 }

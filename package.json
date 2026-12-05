@@ -21,8 +21,8 @@
     "analytics": "node src/analytics.mjs"
   },
   "dependencies": {
-    "googleapis": "^190.0.0",
-    "playwright": "^1.65.1",
+    "googleapis": "^191.0.0",
+    "playwright": "^1.65.2",
     "pngjs": "^7.0.0",
     "tesseract.js": "^7.0.0"
   }

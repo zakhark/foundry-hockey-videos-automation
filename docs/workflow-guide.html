@@ -37,10 +37,12 @@
 
     --home: #2563eb;
     --away: #ea580c;
+    --away-solid: #c2410c;
 
     --on-solid: #ffffff;
 
     --ok: #4cc38a;
+    --ok-solid: #15803d;
     --ok-soft: rgba(76, 195, 138, 0.14);
     --ok-border: rgba(76, 195, 138, 0.36);
 
@@ -95,10 +97,12 @@
 
     --home: #1d4ed8;
     --away: #c2410c;
+    --away-solid: #c2410c;
 
     --on-solid: #ffffff;
 
     --ok: #15803d;
+    --ok-solid: #15803d;
     --ok-soft: rgba(22, 163, 74, 0.10);
     --ok-border: rgba(22, 163, 74, 0.30);
 
@@ -626,10 +630,11 @@
     color: var(--on-solid);
     border-color: var(--accent-solid);
   }
-  .rail-step.is-done .rail-node {
-    background: var(--ok);
+  .rail-step.is-done .rail-node,
+  .rail-step[aria-current="step"].is-done .rail-node {
+    background: var(--ok-solid);
     color: var(--on-solid);
-    border-color: var(--ok);
+    border-color: var(--ok-solid);
   }
   .rail-time {
     font-family: var(--mono);
@@ -747,6 +752,14 @@
     grid-template-columns: 1fr 1fr;
     gap: 24px 32px;
     align-items: start;
+  }
+  .hero > *,
+  .split-asym > *,
+  .split-wide-right > *,
+  .split-refs > *,
+  .split-two > *,
+  .rink-wrap > * {
+    min-width: 0;
   }
   @media (max-width: 880px) {
     .split-asym, .split-wide-right, .split-refs, .split-two {
@@ -1346,7 +1359,7 @@
   .shot-pin:hover,
   .shot-pin.is-active {
     transform: translate(-50%, -50%) scale(1.18);
-    background: var(--ok);
+    background: var(--ok-solid);
     z-index: 3;
   }
   .shot-legend {
@@ -1395,7 +1408,7 @@
     font-variant-numeric: tabular-nums;
   }
   .shot-legend-item.is-active .legend-num {
-    background: var(--ok);
+    background: var(--ok-solid);
   }
 
   dialog.lightbox {
@@ -1491,7 +1504,7 @@
         <a class="btn-primary" href="#setup">Start Stage 0</a>
         <a class="btn-ghost" href="#files">Browse generated files</a>
       </div>
-      <div class="hero-spec">Windows &amp; macOS · Node 22+ · Goal Analytics works 100% offline</div>
+      <div class="hero-spec">Windows &amp; macOS · Node 22+ · Goal Analytics works offline (pass manual Game # when league feed is offline)</div>
     </div>
 
     <div class="hero-launch">
@@ -1708,7 +1721,7 @@ npm run yt-auth</pre>
         <h3>What happens under the hood</h3>
         <ol class="clean">
           <li>Launches Playwright Chromium with your <code translate="no">.auth/browser-profile/</code> session and opens <code translate="no">blackbearsports.tv/watch/&lt;id&gt;</code>.</li>
-          <li>Skips pre-roll ads, captures the highest-bitrate HLS (<code translate="no">.m3u8</code>) stream + auth headers, and downloads via <code translate="no">yt-dlp</code> (with <code translate="no">ffmpeg</code> fallback).</li>
+          <li>Skips pre-roll ads, picks the master HLS (<code translate="no">.m3u8</code>) playlist via URL/format scoring + auth cookies, and downloads the best stream via <code translate="no">yt-dlp</code> (with <code translate="no">ffmpeg</code> fallback).</li>
           <li>Extracts teams, date, rink, TimeToScore ID, and official scoring summary from the gamecenter feed.</li>
         </ol>
       </div>
@@ -2074,7 +2087,7 @@ npm run yt-auth</pre>
           <ul class="clean">
             <li>Preview the rendered video with clickable chapter chips to confirm each goal timestamp before uploading.</li>
             <li>Customize <strong>Title</strong>, <strong>Privacy</strong> (<code translate="no">unlisted</code>, <code translate="no">public</code>, <code translate="no">private</code>), optional <strong>Description note</strong>, and <strong>Chapters</strong> text.</li>
-            <li>All form inputs persist automatically in <code translate="no">&lt;id&gt;.meta.json</code> (<code translate="no">uploadSettings</code>) across renders and page reloads.</li>
+            <li>Unsaved edits stay in memory while switching Studio tabs; <strong>Save chapters</strong> writes <code translate="no">&lt;id&gt;.chapters.txt</code>, and clicking <strong>Upload to YouTube</strong> saves Title, Privacy, and Description note into <code translate="no">&lt;id&gt;.meta.json</code> (<code translate="no">uploadSettings</code>).</li>
           </ul>
         </div>
         <div data-mode="cli">
@@ -2109,7 +2122,7 @@ npm run yt-auth</pre>
         <ol class="shot-legend">
           <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Click any chapter chip under the player to jump straight to that period or goal in the rendered MP4.</span></li>
           <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Edit <strong>YouTube title</strong>, <strong>Privacy</strong> (<code translate="no">unlisted</code> recommended for review), and optional note.</span></li>
-          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Click <strong>Save chapters</strong> or <strong>Upload to YouTube</strong> — all inputs persist automatically in <code translate="no">.meta.json</code>.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Click <strong>Save chapters</strong> to write <code translate="no">.chapters.txt</code>, or <strong>Upload to YouTube</strong> to save Title, Privacy, and Note into <code translate="no">.meta.json</code> and upload.</span></li>
         </ol>
       </figure>
     </div>
@@ -2136,7 +2149,7 @@ npm run yt-auth</pre>
         <h3>Goal Validator &amp; Review workflow</h3>
         <ol class="clean">
           <li><strong>Find release frame:</strong> Scrub with <kbd class="kbd">Space</kbd>, <kbd class="kbd">,</kbd>/<kbd class="kbd">.</kbd> (±1 frame), <kbd class="kbd">&larr;</kbd>/<kbd class="kbd">&rarr;</kbd>, and press <kbd class="kbd">M</kbd> on shot release.</li>
-          <li><strong>Place coordinates:</strong> Calibrate 4 rink landmarks once per arena (<code translate="no">calibrations.json</code>) to project video clicks automatically, or click/drag pins directly on the SVG rink.</li>
+          <li><strong>Place coordinates:</strong> Calibrate 4 rink landmarks once per arena (<code translate="no">downloads/rink-calibrations.json</code>) to project video clicks automatically, or click/drag pins directly on the SVG rink.</li>
           <li><strong>Fix arena own-goal errors:</strong> Switch <strong>Scoring team</strong> above Scorer to flip Home/Away — updates roster lists, pill colors, defending net end, AI context, and export JSON cleanly.</li>
           <li><strong>Verify &amp; export v1:</strong> Assign <strong>Scorer / A1 / A2</strong> (optional AI analysis keeps locked pins intact), toggle <strong>Verified</strong> (<kbd class="kbd">V</kbd>), save JSON + HTML report, then click <strong>Export v1 JSON</strong> for <code translate="no">analytics-v1.schema.json</code> validation.</li>
         </ol>
@@ -2144,7 +2157,7 @@ npm run yt-auth</pre>
         <div data-mode="studio" style="margin-top:16px">
           <div class="callout ok">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-            <div><strong>Offline-ready:</strong> Manual validation, shot mapping, and <code translate="no">analytics-v1</code> league export work 100% offline with zero AI keys.</div>
+            <div><strong>Offline workflow:</strong> Manual validation and shot mapping work offline with zero AI keys. For offline <code translate="no">analytics-v1</code> export when <code translate="no">games.json</code> is unreachable, enter the league <strong>Game #</strong> field manually (or pass <code translate="no">--game-num &lt;n&gt;</code> in CLI).</div>
           </div>
         </div>
 
@@ -2152,10 +2165,10 @@ npm run yt-auth</pre>
           <div class="code-wrap flush">
             <div class="code-head">
               <span>Launch Validator or run v1 export from CLI</span>
-              <button type="button" class="copy-btn" data-copy="npm run analytics -- 110406 --validate&#10;npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls --verified">Copy</button>
+              <button type="button" class="copy-btn" data-copy="npm run analytics -- 110406 --validate&#10;npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls --verified --game-num 88">Copy</button>
             </div>
             <pre translate="no">npm run analytics -- 110406 --validate
-npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls --verified</pre>
+npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls --verified --game-num 88</pre>
           </div>
         </div>
       </div>
@@ -2197,7 +2210,7 @@ npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls
             </g>
             <g class="goal-pin" data-pin="g2" tabindex="0" role="button" aria-pressed="false" aria-label="Goal 2, Sk8Balls Away snap shot">
               <circle class="pin-halo" cx="-74" cy="-5" r="7.5" fill="none" stroke="var(--accent)" stroke-width="1.3" />
-              <circle class="pin-ring" id="pinCircle-g2" cx="-74" cy="-5" r="5.2" fill="var(--away)" stroke="var(--pin-ring)" stroke-width="1.3" />
+              <circle class="pin-ring" id="pinCircle-g2" cx="-74" cy="-5" r="5.2" fill="var(--away-solid)" stroke="var(--pin-ring)" stroke-width="1.3" />
               <text x="-74" y="-3.4" text-anchor="middle" fill="var(--on-solid)" font-size="4.8" font-weight="600" font-family="IBM Plex Mono, monospace">2</text>
             </g>
             <g class="goal-pin" data-pin="g3" tabindex="0" role="button" aria-pressed="false" aria-label="Goal 3, Whalers Home one-timer">
@@ -2221,7 +2234,7 @@ npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls
             <dl class="pin-kv">
               <dt>Shot (x, y)</dt><dd id="pinShot">(77.0, 4.0)</dd>
               <dt>Pass origin</dt><dd id="pinPass">(64.0, 24.0)</dd>
-              <dt>Metrics</dt><dd id="pinMetrics">12.6 ft · 18° · xG 0.28</dd>
+              <dt>Metrics</dt><dd id="pinMetrics">12.6 ft · 18.4° · xG 0.223</dd>
               <dt>Target net</dt><dd id="pinNet">East net (+89, 0)</dd>
             </dl>
 
@@ -2372,7 +2385,7 @@ npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls
   </section>
 
   <footer class="guide-footer">
-    <span>Foundry Hockey Studio Workflow Guide · Self-contained HTML · Works offline via <code translate="no">file://</code></span>
+    <span>Foundry Hockey Studio Workflow Guide · Static HTML + local screenshots · Open from a local checkout via <code translate="no">file://</code></span>
     <a href="#main-content">Back to top</a>
   </footer>
 </main>
@@ -2561,20 +2574,55 @@ function applyOs(osName, persist) {
   });
 })();
 
-// Copy buttons with feedback
+// Copy buttons with file:// fallback and visible text-selection fallback
+function copyViaTextarea(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  ta.style.top = '0';
+  document.body.appendChild(ta);
+  ta.focus({ preventScroll: true });
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch {}
+  document.body.removeChild(ta);
+  return ok;
+}
+
 document.querySelectorAll('.copy-btn').forEach((btn) => {
   btn.addEventListener('click', async () => {
     const text = btn.getAttribute('data-copy') || '';
+    const prev = btn.textContent;
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(text);
-      const prev = btn.textContent;
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) copied = copyViaTextarea(text);
+
+    if (copied) {
       btn.textContent = 'Copied';
       showToast('Copied command to clipboard');
       setTimeout(() => { btn.textContent = prev; }, 1400);
-    } catch {
-      btn.textContent = 'Ctrl+C';
-      showToast('Select command and press Ctrl+C');
+      return;
     }
+
+    const pre = btn.closest('.code-wrap')?.querySelector('pre');
+    if (pre && window.getSelection && document.createRange) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }
+    btn.textContent = 'Selected';
+    showToast('Command selected — press Ctrl+C');
+    setTimeout(() => { btn.textContent = prev; }, 1800);
   });
 });
 
@@ -2808,6 +2856,22 @@ document.getElementById('btnSimSaveCut')?.addEventListener('click', () => {
 });
 
 // Interactive Widget #3: Rink Pins + Own-Goal Team Override Demo
+// Mirrors computeShotMetrics() in src/analytics-ui.mjs using normalized attacking-end coordinates
+function computeDemoShotMetrics(shotLoc, shotType) {
+  const dx = 89 - Math.abs(Number(shotLoc.x));
+  const dy = Number(shotLoc.y);
+  const distanceFt = Number(Math.hypot(dx, dy).toFixed(1));
+  const angleDeg = Number(((Math.atan2(Math.abs(dy), Math.max(0.5, dx)) * 180) / Math.PI).toFixed(1));
+  let xg = 1 / (1 + Math.exp(0.11 * distanceFt + 0.025 * angleDeg - 0.6));
+  const t = String(shotType || '').toLowerCase();
+  if (t === 'empty-net') xg = 0.98;
+  else if (t === 'rebound' || t === 'breakaway') xg *= 1.4;
+  else if (t === 'tip-in' || t === 'wraparound') xg *= 1.2;
+  else if (t === 'slap') xg *= 0.9;
+  xg = Number(Math.max(0.01, Math.min(0.99, xg)).toFixed(3));
+  return `${distanceFt} ft · ${angleDeg}° · xG ${xg}`;
+}
+
 const SAMPLE_PINS = {
   g1: {
     goalIndex: 1,
@@ -2815,9 +2879,10 @@ const SAMPLE_PINS = {
     homeTeam: 'Whalers',
     awayTeam: 'Sk8Balls',
     type: 'Wrist shot · Low slot · Verified',
+    shotType: 'wrist',
+    shotLoc: { x: 77.0, y: 4.0 },
     shot: '(77.0, 4.0)',
     pass: '(64.0, 24.0)',
-    metrics: '12.6 ft · 18° · xG 0.28',
     overridden: false,
   },
   g2: {
@@ -2826,9 +2891,10 @@ const SAMPLE_PINS = {
     homeTeam: 'Whalers',
     awayTeam: 'Sk8Balls',
     type: 'Snap shot · Left circle · Arena misattributed own goal',
+    shotType: 'snap',
+    shotLoc: { x: -74.0, y: -5.0 },
     shot: '(-74.0, -5.0)',
     pass: '(-58.0, -16.0)',
-    metrics: '15.8 ft · 18° · xG 0.22',
     overridden: false,
   },
   g3: {
@@ -2837,9 +2903,10 @@ const SAMPLE_PINS = {
     homeTeam: 'Whalers',
     awayTeam: 'Sk8Balls',
     type: 'One-timer · Right circle · Verified',
+    shotType: 'one-timer',
+    shotLoc: { x: 56.0, y: -19.0 },
     shot: '(56.0, -19.0)',
     pass: 'Unassisted',
-    metrics: '38.1 ft · 30° · xG 0.08',
     overridden: false,
   },
 };
@@ -2861,7 +2928,7 @@ function renderActivePin() {
   document.getElementById('pinSub').textContent = p.type + (p.overridden ? ' · Overridden' : '');
   document.getElementById('pinShot').textContent = p.shot;
   document.getElementById('pinPass').textContent = p.pass;
-  document.getElementById('pinMetrics').textContent = p.metrics;
+  document.getElementById('pinMetrics').textContent = computeDemoShotMetrics(p.shotLoc, p.shotType);
   document.getElementById('pinNet').textContent = isHome ? 'East net (+89, 0)' : 'West net (-89, 0)';
 
   const flipBtn = document.getElementById('btnFlipTeam');
@@ -2880,13 +2947,14 @@ function renderActivePin() {
   // Update SVG pin & pass vector color live
   for (const key of ['g1', 'g2', 'g3']) {
     const item = SAMPLE_PINS[key];
-    const colorVar = item.side === 'home' ? 'var(--home)' : 'var(--away)';
+    const strokeVar = item.side === 'home' ? 'var(--home)' : 'var(--away)';
+    const fillVar = item.side === 'home' ? 'var(--home)' : 'var(--away-solid)';
     const c = document.getElementById('pinCircle-' + key);
-    if (c) c.setAttribute('fill', colorVar);
+    if (c) c.setAttribute('fill', fillVar);
     const pl = document.getElementById('passLine-' + key);
-    if (pl) pl.setAttribute('stroke', colorVar);
+    if (pl) pl.setAttribute('stroke', strokeVar);
     const pd = document.getElementById('passDot-' + key);
-    if (pd) pd.setAttribute('stroke', colorVar);
+    if (pd) pd.setAttribute('stroke', strokeVar);
 
     const gEl = document.querySelector(`.goal-pin[data-pin="${key}"]`);
     if (gEl) gEl.setAttribute('aria-pressed', key === activePinKey ? 'true' : 'false');

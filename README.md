@@ -6,6 +6,8 @@ Automates your post-game workflow from `blackbearsports.tv` to YouTube:
 3. **Upload to YouTube** (sets title, chapters in description, and `unlisted` privacy by default)
 4. **Analyze goals & shot heatmap (optional)** (extracts TimeToScore boxscore + official rosters, lets you validate shot frames/pins locally or analyze with multimodal AI, and generates a self-contained HTML shot-heatmap & xG report with YouTube clip deep-links)
 
+> **Visual Walkthrough:** Open [`docs/workflow-guide.html`](docs/workflow-guide.html) locally in your browser for an interactive step-by-step guide with annotated Studio UI screenshots, Windows/macOS install commands, and an interactive timeline & rink demo.
+
 ---
 
 ## Part 1: One-Time Setup

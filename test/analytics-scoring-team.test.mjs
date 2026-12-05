@@ -151,8 +151,9 @@ function createAnalyticsUiDomSandbox(baseUrl) {
         }
         return child;
       },
-      play: async () => {},
-      pause() {},
+      play: async function play() { this.paused = false; },
+      pause() { this.paused = true; },
+      paused: true,
       remove() {},
       click() {
         this.dispatchEvent({ type: 'click' });
@@ -160,6 +161,16 @@ function createAnalyticsUiDomSandbox(baseUrl) {
       setAttribute() {},
       getAttribute() { return null; },
       setPointerCapture() {},
+      createSVGPoint() {
+        return {
+          x: 0,
+          y: 0,
+          matrixTransform() { return { x: this.x, y: this.y }; },
+        };
+      },
+      getScreenCTM() {
+        return { inverse: () => ({}) };
+      },
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 360 }),
     };
     if (tag === 'select') {
@@ -191,6 +202,9 @@ function createAnalyticsUiDomSandbox(baseUrl) {
     'gameSub', 'goalStrip', 'activeGoalHeader', 'calBadge', 'btnCalibrate',
     'btnResetCal', 'btnAutoCal', 'chkAutoPin', 'chkIceGrid', 'calCard',
     'calTitle', 'calPrompt', 'calSteps', 'calSkip', 'calCancel', 'aiDetails',
+    'aiPill', 'lockPinLabel', 'videoToolsDetails', 'boardHint', 'btnJumpGoal',
+    'btnClearClicks', 'btnCalibrateNet', 'btnCalUndo', 'btnCalReset', 'btnCalCancel',
+    'calPanel', 'calStepLabel',
   ];
   for (const id of knownIds) {
     const tag = id.startsWith('sel') ? 'select' : id.startsWith('txt') ? 'input' : 'div';
@@ -627,4 +641,64 @@ test('In-flight AI analysis disables team selector, forwards goal override, and 
   assert.equal(selTeam.value, 'left');
   assert.match(ui.elements.get('activeGoalHeader').textContent, /Whalers/);
   assert.match(ui.elements.get('statusMsg').textContent, /Ignored stale AI result/);
+});
+
+test('Board-first no-AI mode hides AI chrome, defaults video click to Play/Pause, and supports Shift+Click pass origin', async (t) => {
+  const ui = await runUiSession(t, {
+    aiConfig: { enabled: false },
+  });
+
+  // AI-only controls should be hidden when no AI keys exist
+  assert.equal(ui.elements.get('aiPill').style.display, 'none');
+  assert.equal(ui.elements.get('btnAnalyzeAll').style.display, 'none');
+  assert.equal(ui.elements.get('btnAnalyzeOne').style.display, 'none');
+  assert.equal(ui.elements.get('aiDetails').style.display, 'none');
+  assert.equal(ui.elements.get('lockPinLabel').style.display, 'none');
+
+  // Progress pill reflects mapped/verified counts without AI clutter
+  assert.equal(ui.elements.get('progressPill').textContent, '0/1 mapped · 0/1 verified');
+
+  // Video click defaults to Play/Pause (not placing shooter crosshair)
+  const vid = ui.elements.get('vid');
+  assert.equal(vid.paused, true);
+  ui.elements.get('vidOverlay').dispatchEvent({ type: 'click', clientX: 320, clientY: 180 });
+  assert.equal(vid.paused, false);
+  assert.equal(ui.elements.get('btnPlay').textContent, 'Pause');
+
+  // Direct click on SVG rink sets shotLocation; Shift+Click sets passOrigin without flipping pinMode
+  ui.elements.get('rinkSvg').dispatchEvent({ type: 'pointerdown', clientX: 75, clientY: 12, shiftKey: false, button: 0, pointerId: 1 });
+  ui.elements.get('rinkSvg').dispatchEvent({ type: 'pointerup', pointerId: 1 });
+  ui.elements.get('rinkSvg').dispatchEvent({ type: 'pointerdown', clientX: 48, clientY: -20, shiftKey: true, button: 0, pointerId: 2 });
+  ui.elements.get('rinkSvg').dispatchEvent({ type: 'pointerup', pointerId: 2 });
+
+  assert.equal(ui.elements.get('progressPill').textContent, '1/1 mapped · 1/1 verified');
+  assert.match(ui.elements.get('metricsBar').innerHTML, /<strong>Shot:<\/strong> \(75, 12\)/);
+
+  ui.elements.get('btnSaveAnn').click();
+  ui.elements.get('btnSaveReport').click();
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(ui.getSavedAnnotations()['1']?.clickNorm, undefined);
+  assert.deepEqual(ui.getSavedReport().goals[0].shotLocation, { x: 75, y: 12 });
+  assert.deepEqual(ui.getSavedReport().goals[0].passOrigin, { x: 48, y: -20 });
+});
+
+test('AI-enabled mode keeps AI controls visible while still defaulting video click to Play/Pause', async (t) => {
+  const ui = await runUiSession(t, {
+    aiConfig: { enabled: true, provider: 'google_ai_studio', model: 'gemini-3.8-flash', mode: 'frames', availableModels: [] },
+  });
+
+  assert.notEqual(ui.elements.get('btnAnalyzeAll').style.display, 'none');
+  assert.notEqual(ui.elements.get('btnAnalyzeOne').style.display, 'none');
+  assert.notEqual(ui.elements.get('aiDetails').style.display, 'none');
+  assert.notEqual(ui.elements.get('lockPinLabel').style.display, 'none');
+  assert.equal(ui.elements.get('progressPill').textContent, '0/1 mapped · 0/1 verified · 0/1 AI');
+
+  const vid = ui.elements.get('vid');
+  assert.equal(vid.paused, true);
+  ui.elements.get('vidOverlay').dispatchEvent({ type: 'click', clientX: 200, clientY: 120 });
+  assert.equal(vid.paused, false);
+  ui.elements.get('btnSaveAnn').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ui.getSavedAnnotations()['1']?.clickNorm, undefined);
 });

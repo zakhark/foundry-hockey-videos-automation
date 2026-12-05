@@ -2147,12 +2147,12 @@ npm run yt-auth</pre>
 
     <div class="split-wide-right">
       <div class="editorial-col">
-        <h3>Goal Validator &amp; Review workflow</h3>
+        <h3>Goal Validator &amp; Review workflow (Board-First)</h3>
         <ol class="clean">
-          <li><strong>Find release frame:</strong> Scrub with <kbd class="kbd">Space</kbd>, <kbd class="kbd">,</kbd>/<kbd class="kbd">.</kbd> (±1 frame), <kbd class="kbd">&larr;</kbd>/<kbd class="kbd">&rarr;</kbd>, and press <kbd class="kbd">M</kbd> on shot release.</li>
-          <li><strong>Place coordinates:</strong> Calibrate 4 rink landmarks once per arena (<code translate="no">downloads/rink-calibrations.json</code>) to project video clicks automatically, or click/drag pins directly on the SVG rink.</li>
+          <li><strong>Watch &amp; place coordinates on the rink board:</strong> Click the video (or press <kbd class="kbd">Space</kbd>) to play/pause and <kbd class="kbd">,</kbd>/<kbd class="kbd">.</kbd> to step frames, then click directly on the SVG rink board to plot the shot (<kbd class="kbd">Shift</kbd>+Click or right-click to plot pass origin; drag to adjust).</li>
+          <li><strong>Optional video markers &amp; 4-pt calibration:</strong> Open the collapsed <em>Optional: video click markers &amp; 4-pt ice calibration</em> drawer under the player if you want <kbd class="kbd">M</kbd> frame marks or 4-landmark net calibration (<code translate="no">downloads/rink-calibrations.json</code>).</li>
           <li><strong>Fix arena own-goal errors:</strong> Switch <strong>Scoring team</strong> above Scorer to flip Home/Away — updates roster lists, pill colors, defending net end, AI context, and export JSON cleanly.</li>
-          <li><strong>Verify &amp; export v1:</strong> Assign <strong>Scorer / A1 / A2</strong> (optional AI analysis keeps locked pins intact), toggle <strong>Verified</strong> (<kbd class="kbd">V</kbd>), save JSON + HTML report, then click <strong>Export v1 JSON</strong> for <code translate="no">analytics-v1.schema.json</code> validation.</li>
+          <li><strong>Verify &amp; export v1:</strong> Assign <strong>Scorer / A1 / A2</strong> (if AI keys are configured, optional AI analysis keeps locked pins intact), toggle <strong>Verified</strong> (<kbd class="kbd">V</kbd>), save JSON + HTML report, then click <strong>Export v1 JSON</strong> for <code translate="no">analytics-v1.schema.json</code> validation.</li>
         </ol>
 
         <div data-mode="studio" style="margin-top:16px">

@@ -352,7 +352,8 @@ function buildValidatorHtml(state) {
   .card { background: var(--card); border: 1px solid var(--hairline); border-radius: 12px; padding: 16px; box-shadow: var(--card-shadow); }
   .vid-stage { position: relative; width: 100%; background: #000; border-radius: 8px; overflow: hidden; border: 1px solid var(--hairline); }
   .vid-stage video { width: 100%; display: block; aspect-ratio: 16 / 9; background: #000; }
-  .vid-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; cursor: crosshair; }
+  .vid-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; cursor: pointer; }
+  .vid-stage svg.crosshair { cursor: crosshair; }
   .scrub-wrap { position: relative; height: 24px; background: var(--deep); border: 1px solid var(--hairline); border-radius: 6px; margin-top: 8px; cursor: pointer; overflow: hidden; }
   .scrub-fill { position: absolute; top: 0; bottom: 0; left: 0; background: var(--accent-soft); pointer-events: none; }
   .scrub-mark { position: absolute; top: 2px; bottom: 2px; width: 3px; margin-left: -1.5px; pointer-events: none; border-radius: 2px; }
@@ -434,35 +435,7 @@ function buildValidatorHtml(state) {
     <div class="card">
       <div class="controls" style="margin-top:0; margin-bottom:8px;">
         <span style="font-size:13px; font-weight:500;" id="activeGoalHeader">Goal</span>
-        <div class="btn-seg" id="clickModeToggle">
-          <button type="button" class="active" data-cmode="shooter">Click: Shooter</button>
-          <button type="button" data-cmode="passer">Click: Passer</button>
-          <button type="button" data-cmode="view">View only</button>
-        </div>
-        <button type="button" id="btnJumpGoal">Jump to goal</button>
-        <button type="button" id="btnMarkShot">Mark shot frame (M)</button>
-        <button type="button" id="btnClearClicks">Clear clicks</button>
-      </div>
-      <div class="controls" style="margin-top:0; margin-bottom:8px;">
-        <button type="button" id="btnCalibrateNet">Calibrate net (4 pts)</button>
-        <span class="gbadge" id="calBadge">Uncalibrated</span>
-        <label class="chk"><input type="checkbox" id="chkAutoPin" /> Auto-pin from video click</label>
-        <label class="chk"><input type="checkbox" id="chkIceGrid" /> Show ice grid</label>
-      </div>
-      <div id="calPanel" style="display:none; background:var(--deep); border:1px solid var(--accent-border); border-radius:8px; padding:12px; margin-bottom:8px; font-size:12px;">
-        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between;">
-          <span id="calStepLabel" style="color:var(--accent); font-weight:500">Calibrate</span>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" onclick="setCalLandmark(89,-3,'Left Goal Post (89,-3)')">L Post</button>
-            <button type="button" onclick="setCalLandmark(89,3,'Right Goal Post (89,3)')">R Post</button>
-            <button type="button" onclick="setCalLandmark(25,-22,'Blue-Line L Dot (25,-22)')">Blue L</button>
-            <button type="button" onclick="setCalLandmark(25,22,'Blue-Line R Dot (25,22)')">Blue R</button>
-            <button type="button" id="btnCalUndo">Undo pt</button>
-            <button type="button" id="btnCalReset">Reset net</button>
-            <button type="button" id="btnCalCancel">Cancel</button>
-          </div>
-        </div>
-        <div class="hint" id="calHint">Click the matching ice spot on the video or drag the target landmark on the rink diagram</div>
+        <button type="button" id="btnJumpGoal" style="margin-left:auto">Jump to goal</button>
       </div>
       <div class="vid-stage" id="vidStage">
         <video id="vid" preload="metadata" src="${escAttrHtml(basePath + '/video')}"></video>
@@ -495,7 +468,39 @@ function buildValidatorHtml(state) {
         </select>
         <label class="chk"><input type="checkbox" id="chkLoop" /> Loop (-8s..+3s)</label>
       </div>
-      <div class="hint"><span><kbd>Space</kbd> play</span><span><kbd>,</kbd> <kbd>.</kbd> frame</span><span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> 0.5s</span><span><kbd>M</kbd> mark shot</span><span><kbd>V</kbd> verify</span><span><kbd>[</kbd> <kbd>]</kbd> goal</span></div>
+      <div class="hint"><span><kbd>Space</kbd> or click video to play</span><span><kbd>,</kbd> <kbd>.</kbd> frame</span><span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> 0.5s</span><span><kbd>V</kbd> verify</span><span><kbd>[</kbd> <kbd>]</kbd> goal</span></div>
+      <details id="videoToolsDetails" style="margin-top:10px;">
+        <summary id="videoToolsSummary">Optional: video click markers &amp; 4-pt ice calibration <span class="gbadge" id="calBadge" style="margin-left:8px">Uncalibrated</span></summary>
+        <div class="controls" style="margin-top:10px;">
+          <div class="btn-seg" id="clickModeToggle">
+            <button type="button" class="active" data-cmode="view">Play / Pause</button>
+            <button type="button" data-cmode="shooter">Mark shooter</button>
+            <button type="button" data-cmode="passer">Mark passer</button>
+          </div>
+          <button type="button" id="btnMarkShot">Mark shot frame (M)</button>
+          <button type="button" id="btnClearClicks">Clear clicks</button>
+        </div>
+        <div class="controls" style="margin-top:8px;">
+          <button type="button" id="btnCalibrateNet">Calibrate net (4 pts)</button>
+          <label class="chk"><input type="checkbox" id="chkAutoPin" /> Auto-pin from video click</label>
+          <label class="chk"><input type="checkbox" id="chkIceGrid" /> Show ice grid</label>
+        </div>
+        <div id="calPanel" style="display:none; background:var(--card); border:1px solid var(--accent-border); border-radius:8px; padding:12px; margin-top:8px; font-size:12px;">
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between;">
+            <span id="calStepLabel" style="color:var(--accent); font-weight:500">Calibrate</span>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" onclick="setCalLandmark(89,-3,'Left Goal Post (89,-3)')">L Post</button>
+              <button type="button" onclick="setCalLandmark(89,3,'Right Goal Post (89,3)')">R Post</button>
+              <button type="button" onclick="setCalLandmark(25,-22,'Blue-Line L Dot (25,-22)')">Blue L</button>
+              <button type="button" onclick="setCalLandmark(25,22,'Blue-Line R Dot (25,22)')">Blue R</button>
+              <button type="button" id="btnCalUndo">Undo pt</button>
+              <button type="button" id="btnCalReset">Reset net</button>
+              <button type="button" id="btnCalCancel">Cancel</button>
+            </div>
+          </div>
+          <div class="hint" id="calHint">Click the matching ice spot on the video or drag the target landmark on the rink diagram</div>
+        </div>
+      </details>
     </div>
 
     <div class="card">
@@ -514,7 +519,7 @@ function buildValidatorHtml(state) {
         </div>
       </div>
       <div class="controls" style="margin-top:8px;">
-        <label class="chk"><input type="checkbox" id="chkLockPin" /> Lock pin</label>
+        <label class="chk" id="lockPinLabel"><input type="checkbox" id="chkLockPin" /> Lock pin</label>
         <label class="chk"><input type="checkbox" id="chkVerified" /> Verified (V)</label>
         <button type="button" id="btnVerifyAll">Verify all</button>
         <button type="button" id="btnClearPass" style="margin-left:auto">Clear pass origin</button>
@@ -522,6 +527,7 @@ function buildValidatorHtml(state) {
       <div class="rink-wrap">
         <svg id="rinkSvg"></svg>
       </div>
+      <div class="hint" id="boardHint" style="margin-top:6px;">Click rink to place shot &middot; <kbd>Shift</kbd>+Click (or right-click) to place pass origin &middot; Drag to fine-tune</div>
       <div class="metrics-bar" id="metricsBar"></div>
 
       <div class="form-grid">
@@ -551,7 +557,7 @@ function buildValidatorHtml(state) {
         </div>
         <div class="field" style="display:flex; align-items:flex-end; gap:8px;">
           <button type="button" class="ai-btn" id="btnAnalyzeOne" style="flex:1">Analyze goal with AI</button>
-          <button type="button" id="btnNextGoal">Next goal &rarr;</button>
+          <button type="button" id="btnNextGoal" style="flex:1">Next goal &rarr;</button>
         </div>
         <div class="field full">
           <label for="txtDesc">Play description</label>
@@ -704,11 +710,12 @@ for (const gm of (STATE.goalsMeta || [])) {
 }
 
 let activeIdx = 0;
-let clickMode = 'shooter';
+let clickMode = 'view';
 let rinkView = 'team';
 let pinMode = 'shot';
 let isAnalyzing = false;
 let draggingPin = false;
+let activeDragMode = null;
 
 const DEFAULT_CAL_TARGETS = [
   { x: 89, y: -36.7, label: 'Goal-Line Left Boards (89, -36.7)' },
@@ -810,6 +817,13 @@ function getAiOverride() {
 
 document.getElementById('btnAnalyzeAll').disabled = !STATE.aiConfig?.enabled;
 document.getElementById('btnAnalyzeOne').disabled = !STATE.aiConfig?.enabled;
+if (!STATE.aiConfig?.enabled) {
+  document.getElementById('aiPill').style.display = 'none';
+  document.getElementById('btnAnalyzeAll').style.display = 'none';
+  document.getElementById('btnAnalyzeOne').style.display = 'none';
+  document.getElementById('aiDetails').style.display = 'none';
+  document.getElementById('lockPinLabel').style.display = 'none';
+}
 
 const selShotType = document.getElementById('selShotType');
 SHOT_TYPES.forEach((t) => { const o = document.createElement('option'); o.value = t; o.textContent = t; selShotType.appendChild(o); });
@@ -874,14 +888,15 @@ function clipWindow() {
 
 function updateProgressPill() {
   const total = STATE.goalsMeta.length;
-  let marked = 0, verified = 0, analyzed = 0;
+  let mapped = 0, verified = 0, analyzed = 0;
   for (const gm of STATE.goalsMeta) {
-    const ann = annotations[String(gm.goalNum)];
-    if (ann && Number.isFinite(ann.shotTime)) marked++;
+    if (goalsByNum[gm.goalNum]?.shotLocation) mapped++;
     if (goalsByNum[gm.goalNum]?.verified) verified++;
     if (goalsByNum[gm.goalNum]?.aiMeta?.model) analyzed++;
   }
-  document.getElementById('progressPill').textContent = marked + '/' + total + ' frames · ' + verified + '/' + total + ' verified · ' + analyzed + '/' + total + ' AI';
+  document.getElementById('progressPill').textContent = STATE.aiConfig?.enabled
+    ? (mapped + '/' + total + ' mapped · ' + verified + '/' + total + ' verified · ' + analyzed + '/' + total + ' AI')
+    : (mapped + '/' + total + ' mapped · ' + verified + '/' + total + ' verified');
 }
 
 function renderGoalStrip() {
@@ -891,9 +906,10 @@ function renderGoalStrip() {
     const ann = annotations[String(gm.goalNum)] || {};
     const dotColor = (g?.scoringSide || gm.scoringSide) === 'left' ? '#2563eb' : '#ea580c';
     const badges = [];
-    if (Number.isFinite(ann.shotTime)) badges.push('<span class="gbadge marked">' + (ann.clickNorm ? 'Shot+XY' : 'Frame') + '</span>');
+    if (g.shotLocation && !g.verified) badges.push('<span class="gbadge marked">Pin</span>');
+    else if (Number.isFinite(ann.shotTime)) badges.push('<span class="gbadge marked">' + (ann.clickNorm ? 'Shot+XY' : 'Frame') + '</span>');
     if (g.aiMeta?.model) badges.push('<span class="gbadge done">AI</span>');
-    if (ann.pinLocked) badges.push('<span class="gbadge locked">Lock</span>');
+    if (STATE.aiConfig?.enabled && ann.pinLocked) badges.push('<span class="gbadge locked">Lock</span>');
     if (g.verified) badges.push('<span class="gbadge done">&#10003;</span>');
     return '<button type="button" class="gpill' + (i === activeIdx ? ' active' : '') + '" onclick="selectGoal(' + i + ')">' +
       '<span class="gdot" style="background:' + dotColor + '"></span>' +
@@ -936,6 +952,7 @@ function updateCalUiState(justCalibrated = false) {
   } else {
     panel.style.display = 'none';
   }
+  syncVideoCursor();
 }
 
 window.setCalLandmark = function(x, y, label) {
@@ -995,7 +1012,8 @@ function renderVideoOverlay() {
     const x0 = clamp(ux - cw / 2, 0, 1000 - cw);
     const y0 = clamp(vy - ch / 2, 0, 562.5 - ch);
     parts.push('<rect x="' + x0.toFixed(1) + '" y="' + y0.toFixed(1) + '" width="' + cw + '" height="' + ch.toFixed(1) + '" fill="none" stroke="#facc15" stroke-width="2.5" stroke-dasharray="10 6"/>');
-    parts.push('<text x="' + (x0 + 8).toFixed(1) + '" y="' + (y0 + 20).toFixed(1) + '" fill="#facc15" font-size="14" font-weight="700">AI SHOOTER CROP PREVIEW (' + fmtTime(ann.shotTime ?? goalSeekTime(activeMeta())) + ')</text>');
+    const cropLabel = (STATE.aiConfig?.enabled ? 'AI SHOOTER CROP PREVIEW' : 'SHOOTER MARKER') + ' (' + fmtTime(ann.shotTime ?? goalSeekTime(activeMeta())) + ')';
+    parts.push('<text x="' + (x0 + 8).toFixed(1) + '" y="' + (y0 + 20).toFixed(1) + '" fill="#facc15" font-size="14" font-weight="700">' + cropLabel + '</text>');
     parts.push('<circle cx="' + ux.toFixed(1) + '" cy="' + vy.toFixed(1) + '" r="14" fill="none" stroke="#ef4444" stroke-width="3"/>');
     parts.push('<line x1="' + (ux - 22).toFixed(1) + '" y1="' + vy.toFixed(1) + '" x2="' + (ux + 22).toFixed(1) + '" y2="' + vy.toFixed(1) + '" stroke="#ef4444" stroke-width="2.5"/>');
     parts.push('<line x1="' + ux.toFixed(1) + '" y1="' + (vy - 22).toFixed(1) + '" x2="' + ux.toFixed(1) + '" y2="' + (vy + 22).toFixed(1) + '" stroke="#ef4444" stroke-width="2.5"/>');
@@ -1243,11 +1261,17 @@ scrubWrap.addEventListener('pointerdown', (e) => { scrubbing = true; scrubWrap.s
 scrubWrap.addEventListener('pointermove', (e) => { if (scrubbing) seekFromScrub(e); });
 scrubWrap.addEventListener('pointerup', () => { scrubbing = false; });
 
+function syncVideoCursor() {
+  vidOverlay.classList.toggle('crosshair', Boolean(calState.active || clickMode !== 'view'));
+}
+syncVideoCursor();
+
 document.querySelectorAll('#clickModeToggle button').forEach((b) => {
   b.addEventListener('click', () => {
     document.querySelectorAll('#clickModeToggle button').forEach((x) => x.classList.remove('active'));
     b.classList.add('active');
     clickMode = b.dataset.cmode;
+    syncVideoCursor();
   });
 });
 
@@ -1255,6 +1279,8 @@ chkAutoPin.addEventListener('change', () => { chkAutoPin.dataset.userToggled = '
 chkIceGrid.addEventListener('change', renderVideoOverlay);
 
 document.getElementById('btnCalibrateNet').addEventListener('click', () => {
+  const detailsEl = document.getElementById('videoToolsDetails');
+  if (detailsEl) detailsEl.open = true;
   const end = activeGoal().attackingEnd || 'right';
   calState = {
     active: true,
@@ -1300,6 +1326,10 @@ document.getElementById('btnCalCancel').addEventListener('click', () => {
 });
 
 vidOverlay.addEventListener('click', async (e) => {
+  if (!calState.active && clickMode === 'view') {
+    document.getElementById('btnPlay').click();
+    return;
+  }
   const rect = vidOverlay.getBoundingClientRect();
   const u = Number(clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1).toFixed(4));
   const v = Number(clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0, 1).toFixed(4));
@@ -1465,7 +1495,7 @@ function svgToNormPoint(e) {
   const svgPt = pt.matrixTransform(ctm.inverse());
   return fromDisplay(svgPt.x, svgPt.y, getPlotEnd(activeGoal()));
 }
-function applyRinkPoint(e) {
+function applyRinkPoint(e, modeOverride = null) {
   const norm = svgToNormPoint(e);
   if (!norm) return;
   if (calState.active) {
@@ -1474,8 +1504,9 @@ function applyRinkPoint(e) {
     renderRink();
     return;
   }
+  const mode = modeOverride || pinMode;
   const ag = activeGoal(), ann = activeAnn();
-  if (pinMode === 'shot') {
+  if (mode === 'shot') {
     ag.shotLocation = norm;
     ag.shotZone = inferShotZone(norm);
     selShotZone.value = ag.shotZone;
@@ -1489,17 +1520,20 @@ function applyRinkPoint(e) {
   updateMetricsBar();
   renderRink();
 }
+rinkSvg.addEventListener('contextmenu', (e) => { e.preventDefault(); });
 rinkSvg.addEventListener('pointerdown', (e) => {
   if (!calState.active && e.target?.dataset?.goalIdx !== undefined) {
     selectGoal(Number(e.target.dataset.goalIdx));
     return;
   }
+  activeDragMode = !calState.active && (e.shiftKey || e.button === 2) ? 'pass' : pinMode;
   draggingPin = true;
   rinkSvg.setPointerCapture(e.pointerId);
-  applyRinkPoint(e);
+  applyRinkPoint(e, activeDragMode);
 });
-rinkSvg.addEventListener('pointermove', (e) => { if (draggingPin) applyRinkPoint(e); });
-rinkSvg.addEventListener('pointerup', () => { draggingPin = false; });
+rinkSvg.addEventListener('pointermove', (e) => { if (draggingPin) applyRinkPoint(e, activeDragMode || pinMode); });
+rinkSvg.addEventListener('pointerup', () => { draggingPin = false; activeDragMode = null; });
+rinkSvg.addEventListener('pointercancel', () => { draggingPin = false; activeDragMode = null; });
 
 selScoringTeam.addEventListener('change', (e) => {
   const gm = activeMeta();

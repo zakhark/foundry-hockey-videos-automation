@@ -11,23 +11,25 @@ Automates your post-game workflow from `blackbearsports.tv` to YouTube:
 ## Part 1: One-Time Setup
 
 ### 1. Install dependencies
-Make sure **Node.js 22+**, **`yt-dlp`**, and **`FFmpeg`** are installed.
+Requires **Node.js 22+**, **`yt-dlp`**, and **`FFmpeg`** (with `drawtext`).
 
 **Windows (`winget`):**
 ```powershell
+winget install OpenJS.NodeJS.LTS
 winget install yt-dlp.yt-dlp
 winget install Gyan.FFmpeg
 ```
-*(Restart your terminal after `winget install` so `yt-dlp` and `ffmpeg` are on `PATH`.)*
+*(Or download the Node.js LTS Windows installer from [nodejs.org](https://nodejs.org/). Restart your terminal after installing so `node`, `npm`, `yt-dlp`, and `ffmpeg` are on `PATH`.)*
 
 **macOS (`Homebrew`):**
 ```bash
-brew install yt-dlp ffmpeg-full
+brew install node yt-dlp ffmpeg-full
 ```
-*(Install **`ffmpeg-full`**, not the standard `ffmpeg` formula: Homebrew's default `ffmpeg` is built without `libfreetype` and lacks the `drawtext` filter required for intro titles, AI fallback contact sheets, and analytics frame labels. Because `ffmpeg-full` is keg-only, this tool automatically checks `/opt/homebrew/opt/ffmpeg-full/bin` and `/usr/local/opt/ffmpeg-full/bin` and prefers a build with `drawtext`. To also put it on your shell `PATH`, add `export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"` to `~/.zshrc`, or override explicitly via `FFMPEG_PATH` / `FFPROBE_PATH`.)*
+*(If Homebrew is not installed yet, install it from [brew.sh](https://brew.sh/) first, or download the Node.js LTS macOS installer from [nodejs.org](https://nodejs.org/). Install **`ffmpeg-full`**, not the standard `ffmpeg` formula: Homebrew's default `ffmpeg` is built without `libfreetype` and lacks the `drawtext` filter required for intro titles, AI fallback contact sheets, and analytics frame labels. Because `ffmpeg-full` is keg-only, this tool automatically checks `/opt/homebrew/opt/ffmpeg-full/bin` and `/usr/local/opt/ffmpeg-full/bin` and prefers a build with `drawtext`. To also put it on your shell `PATH`, add `export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"` to `~/.zshrc`, or override explicitly via `FFMPEG_PATH` / `FFPROBE_PATH`.)*
 
-Then in this project folder, install Node packages and Playwright's Chromium browser:
+After opening a fresh terminal in this project folder, verify Node `v22+` and install Node packages + Playwright's Chromium browser:
 ```bash
+node -v
 npm install
 npx playwright install chromium
 ```

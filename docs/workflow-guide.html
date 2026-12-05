@@ -1452,27 +1452,37 @@
         <div data-os-block="win">
           <div class="code-wrap">
             <div class="code-head">
-              <span>Windows PowerShell</span>
-              <button type="button" class="copy-btn" data-copy="winget install yt-dlp.yt-dlp&#10;winget install Gyan.FFmpeg&#10;npm install&#10;npx playwright install chromium">Copy</button>
+              <span>1 · Windows PowerShell — Install Node.js 22+, yt-dlp, FFmpeg</span>
+              <button type="button" class="copy-btn" data-copy="winget install OpenJS.NodeJS.LTS&#10;winget install yt-dlp.yt-dlp&#10;winget install Gyan.FFmpeg">Copy</button>
             </div>
-            <pre translate="no">winget install yt-dlp.yt-dlp
-winget install Gyan.FFmpeg
+            <pre translate="no">winget install OpenJS.NodeJS.LTS
+winget install yt-dlp.yt-dlp
+winget install Gyan.FFmpeg</pre>
+          </div>
+          <p class="small">Prefer a graphical installer for Node.js? Download Node.js LTS from <a href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">nodejs.org</a>. Restart PowerShell after installing so <code translate="no">node</code>, <code translate="no">npm</code>, <code translate="no">yt-dlp</code>, and <code translate="no">ffmpeg</code> are on <code translate="no">PATH</code>.</p>
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>2 · After restarting terminal — Verify Node 22+ &amp; install packages</span>
+              <button type="button" class="copy-btn" data-copy="node -v&#10;npm install&#10;npx playwright install chromium">Copy</button>
+            </div>
+            <pre translate="no">node -v
 npm install
 npx playwright install chromium</pre>
           </div>
-          <p class="small">Restart your terminal after <code translate="no">winget install</code> so new PATH binaries are picked up.</p>
         </div>
 
         <div data-os-block="mac">
           <div class="code-wrap">
             <div class="code-head">
               <span>macOS Terminal (Homebrew)</span>
-              <button type="button" class="copy-btn" data-copy="brew install yt-dlp ffmpeg-full&#10;npm install&#10;npx playwright install chromium">Copy</button>
+              <button type="button" class="copy-btn" data-copy="brew install node yt-dlp ffmpeg-full&#10;node -v&#10;npm install&#10;npx playwright install chromium">Copy</button>
             </div>
-            <pre translate="no">brew install yt-dlp ffmpeg-full
+            <pre translate="no">brew install node yt-dlp ffmpeg-full
+node -v
 npm install
 npx playwright install chromium</pre>
           </div>
+          <p class="small">Need Homebrew? Install it from <a href="https://brew.sh/" target="_blank" rel="noopener noreferrer">brew.sh</a> first, or grab the Node.js LTS macOS installer directly from <a href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">nodejs.org</a>.</p>
           <div class="callout warn">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
             <div>

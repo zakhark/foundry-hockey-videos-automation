@@ -71,8 +71,8 @@ A browser window opens to `blackbearsports.tv`. Sign in normally, then press **E
    ```
    Sign in with your Google account (click **Continue** on the *"Google hasn't verified this app"* screen). Your refresh token is saved to `.auth/youtube-token.json`.
 
-### 4. Set up AI Providers (optional, for scoreboard-less fallback & goal analytics)
-`.auth/ai.json` configures the AI providers used both when a video has no on-screen scoreboard overlay (`src/fallback.mjs`, paired with arena-horn and whistle/cheer audio analysis) and for goal analytics (`src/analytics.mjs`). Note that `--validate` manual mode in goal analytics also works 100% offline without an AI key.
+### 4. Set up AI Providers (optional)
+Both scoreboard-less fallback (`src/fallback.mjs`, using local arena-horn, referee-whistle, and boxscore audio matching) and goal analytics (`--validate` manual mode in `src/analytics.mjs`) work **100% locally without AI API keys**. Configuring `.auth/ai.json` is optional and adds multimodal AI assistance when available.
 
 Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest number runs first; if all models on a higher-priority provider fail or hit quota, it automatically falls through to the next provider):
 
@@ -182,9 +182,9 @@ npm run process -- downloads/110406.mp4
 | `<id>.edited.mp4` | Final edited video with intro title, cross-dissolves, and end blur |
 
 #### Scoreboard-less fallback behavior
-If a video has no on-screen scoreboard overlay, `process` displays a notification banner:
-- **AI configured (`.auth/ai.json`):** Runs AI + audio detection (including `10s` safety padding before Period 1 starts), shows the video link and **raw** period/goal timestamps, and asks you to **[P]roceed**, **[O]verride** (edit `.plan.json` or enter inline overrides), or **[C]ancel** before rendering.
-- **No AI configured:** Asks whether to **skip editing and upload the raw video as-is** (`npm run game` handles this automatically).
+If a video has no on-screen scoreboard overlay (or `--force-fallback` is passed), `process` automatically runs local audio analysis and opens review:
+- **No AI configured (local audio default):** Extracts broadband, horn (`200–900 Hz`), and whistle (`2.2–4.8 kHz`) audio bands to draft period segments from arena horns, mark stop-play whistle cues, and map boxscore goals onto top-3 audio-spike candidates (`audioCues` persisted in `.plan.json`). Opens the browser Cut & Goal Review UI with timeline horn/whistle ticks, jump shortcuts (`H` / `W`), clickable horn & goal candidate chips, and `+ Add goal` (or prompts cleanly in CLI with `--no-ui`).
+- **AI configured (`.auth/ai.json`):** Pairs Vision contact sheets with local horn/whistle audio analysis (including `10s` safety padding before Period 1 starts), and opens Cut & Goal Review with audio cues included before rendering.
 
 #### Common `process` flags
 - `--transition <sec>` — cross-dissolve duration between periods (default: `1.0`, use `0` for hard cuts)

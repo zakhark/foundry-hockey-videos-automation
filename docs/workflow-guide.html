@@ -1799,7 +1799,7 @@ npm run yt-auth</pre>
         <h3>Two detection paths</h3>
         <ul class="clean">
           <li><strong>Path A — Scoreboard OCR (default):</strong> Crops the overlay every 5s via <code translate="no">tesseract.js</code> to locate live game clocks, intermissions, score changes, and the final buzzer. Groups clips by team name so adjacent games are excluded cleanly.</li>
-          <li><strong>Path B — AI Vision fallback:</strong> Runs automatically when no scoreboard is detected (or when <strong>Force AI fallback</strong> is checked), combining contact sheets with referee faceoff / goal-horn audio analysis.</li>
+          <li><strong>Path B — No-scoreboard fallback (audio / optional AI):</strong> Runs automatically when no scoreboard is detected (or when <strong>No-scoreboard fallback (audio / optional AI)</strong> is checked). Works 100% locally with no AI keys by detecting arena horns (<code translate="no">200–900 Hz</code>) for draft period ends, referee whistles (<code translate="no">2.2–4.8 kHz</code>) for stoppages, and top-3 audio candidates per boxscore goal (optionally enhanced with Vision contact sheets when <code translate="no">.auth/ai.json</code> is configured).</li>
         </ul>
         <p class="small" style="margin-top:12px">
           Defaults: <code translate="no">1s</code> crossfade · <code translate="no">1.5s</code> end blur · <code translate="no">60s</code> handshake tail · <code translate="no">5s</code> goal chapter lead.
@@ -1980,6 +1980,7 @@ npm run yt-auth</pre>
         <ul class="clean">
           <li>In Studio, click <strong>Open cut &amp; goal review</strong> (in CLI, review runs automatically on fallback or via <code translate="no">--review</code>).</li>
           <li>Jump to any <strong>Start / End</strong> or goal mark, nudge bounds, add/delete periods, or edit goal descriptions.</li>
+          <li><strong>Local audio fallback cues:</strong> Jump between detected arena horns (<kbd class="kbd">H</kbd> / <kbd class="kbd">Shift+H</kbd>) and whistles (<kbd class="kbd">W</kbd> / <kbd class="kbd">Shift+W</kbd>), click horn chips (<code translate="no">P1–P3</code>) or per-goal audio candidate chips (<code translate="no">#1–#3</code>), or click <strong>+ Add goal</strong> when no boxscore summary is available.</li>
           <li>Clicking <strong>Save</strong> verifies non-overlapping periods within duration, checks every goal sits inside an active segment, recomputes <code translate="no">editedTime</code>, and updates <code translate="no">.plan.json</code> + <code translate="no">.chapters.txt</code>.</li>
         </ul>
       </div>
@@ -2032,7 +2033,7 @@ npm run yt-auth</pre>
         <ol class="shot-legend">
           <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Use the scrub timeline, speed picker (<code translate="no">1x–3x</code>), and <code translate="no">-10s..+10s</code> buttons to locate exact faceoffs.</span></li>
           <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Click <strong>Go</strong> to jump to a period bound or <strong>Set</strong> to capture the current playhead timestamp.</span></li>
-          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Confirm each goal sits inside its period segment (adjust timestamps with <strong>Set</strong> if needed).</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Confirm each goal sits inside its period segment (click per-goal audio candidate chips or <strong>Set</strong> to update timestamps).</span></li>
           <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Click <strong>Save Cuts &amp; Return to Studio</strong> to validate and update <code translate="no">.plan.json</code> + chapters.</span></li>
         </ol>
       </figure>

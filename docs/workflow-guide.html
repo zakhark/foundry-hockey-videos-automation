@@ -1,0 +1,3119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="theme-color" content="#141415" id="themeColorMeta" />
+<title>Foundry Hockey Studio — Workflow &amp; Pipeline Guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
+<style>
+  :root {
+    color-scheme: dark;
+    --font: 'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+    --mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+    --ease-out: cubic-bezier(0.2, 0, 0, 1);
+
+    --deep: #0f0f10;
+    --bg: #141415;
+    --card: #19191b;
+    --raised: #232325;
+    --raised-hover: #2c2c30;
+    --hairline: rgba(237, 237, 237, 0.08);
+    --hairline-strong: rgba(237, 237, 237, 0.16);
+    --card-shadow: none;
+    --btn-inset: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+    --text: #ededed;
+    --text-2: #b4b4bc;
+    --muted: #9a9aa2;
+
+    --accent: #60a5fa;
+    --accent-solid: #2563eb;
+    --accent-solid-hover: #1d4ed8;
+    --accent-soft: rgba(96, 165, 250, 0.12);
+    --accent-border: rgba(96, 165, 250, 0.34);
+
+    --home: #2563eb;
+    --away: #ea580c;
+    --away-solid: #c2410c;
+
+    --on-solid: #ffffff;
+
+    --ok: #4cc38a;
+    --ok-solid: #15803d;
+    --ok-soft: rgba(76, 195, 138, 0.14);
+    --ok-border: rgba(76, 195, 138, 0.36);
+
+    --warn: #e5a93c;
+    --warn-soft: rgba(229, 169, 60, 0.12);
+    --warn-border: rgba(229, 169, 60, 0.36);
+
+    --err: #e5484d;
+    --err-soft: rgba(229, 72, 77, 0.14);
+    --err-border: rgba(229, 72, 77, 0.38);
+
+    --ice-fill: #1b222c;
+    --ice-line: rgba(237, 237, 237, 0.24);
+    --ice-red: rgba(229, 72, 77, 0.58);
+    --ice-blue: rgba(96, 165, 250, 0.58);
+    --ice-crease: rgba(96, 165, 250, 0.22);
+
+    --tl-drop-fill: rgba(229, 72, 77, 0.18);
+    --tl-drop-stroke: rgba(229, 72, 77, 0.48);
+    --tl-raw-fill: rgba(96, 165, 250, 0.20);
+    --tl-raw-stroke: rgba(96, 165, 250, 0.62);
+    --tl-edit-fill: rgba(76, 195, 138, 0.18);
+    --tl-edit-stroke: rgba(76, 195, 138, 0.58);
+    --tl-xf-fill: rgba(229, 169, 60, 0.30);
+    --tl-xf-stroke: rgba(229, 169, 60, 0.65);
+    --tl-link: rgba(96, 165, 250, 0.42);
+    --pin-ring: #ededed;
+    --backdrop: rgba(0, 0, 0, 0.78);
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --deep: #f2f2f4;
+    --bg: #fafafa;
+    --card: #ffffff;
+    --raised: #f4f4f5;
+    --raised-hover: #e7e7ea;
+    --hairline: rgba(23, 23, 23, 0.08);
+    --hairline-strong: rgba(23, 23, 23, 0.16);
+    --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    --btn-inset: none;
+
+    --text: #171717;
+    --text-2: #4a4a50;
+    --muted: #5c5c63;
+
+    --accent: #1d4ed8;
+    --accent-solid: #2563eb;
+    --accent-solid-hover: #1d4ed8;
+    --accent-soft: rgba(37, 99, 235, 0.08);
+    --accent-border: rgba(37, 99, 235, 0.28);
+
+    --home: #1d4ed8;
+    --away: #c2410c;
+    --away-solid: #c2410c;
+
+    --on-solid: #ffffff;
+
+    --ok: #15803d;
+    --ok-solid: #15803d;
+    --ok-soft: rgba(22, 163, 74, 0.10);
+    --ok-border: rgba(22, 163, 74, 0.30);
+
+    --warn: #a16207;
+    --warn-soft: rgba(180, 83, 9, 0.10);
+    --warn-border: rgba(180, 83, 9, 0.32);
+
+    --err: #b91c1c;
+    --err-soft: rgba(220, 38, 38, 0.10);
+    --err-border: rgba(220, 38, 38, 0.32);
+
+    --ice-fill: #edf4fc;
+    --ice-line: rgba(23, 23, 23, 0.26);
+    --ice-red: rgba(220, 38, 38, 0.56);
+    --ice-blue: rgba(37, 99, 235, 0.56);
+    --ice-crease: rgba(37, 99, 235, 0.18);
+
+    --tl-drop-fill: rgba(220, 38, 38, 0.12);
+    --tl-drop-stroke: rgba(220, 38, 38, 0.44);
+    --tl-raw-fill: rgba(37, 99, 235, 0.12);
+    --tl-raw-stroke: rgba(37, 99, 235, 0.50);
+    --tl-edit-fill: rgba(22, 163, 74, 0.12);
+    --tl-edit-stroke: rgba(22, 163, 74, 0.48);
+    --tl-xf-fill: rgba(180, 83, 9, 0.18);
+    --tl-xf-stroke: rgba(180, 83, 9, 0.50);
+    --tl-link: rgba(37, 99, 235, 0.38);
+    --pin-ring: #ffffff;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  html, body { margin: 0; padding: 0; overflow-x: hidden; }
+  body {
+    font-family: var(--font);
+    font-size: 15px;
+    font-weight: 400;
+    line-height: 1.6;
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .skip-link {
+    position: fixed;
+    left: 16px;
+    top: -64px;
+    z-index: 100;
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    background: var(--accent-solid);
+    color: var(--on-solid);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    transition: top 120ms var(--ease-out);
+  }
+  .skip-link:focus-visible {
+    top: 12px;
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+  }
+
+  a {
+    color: var(--text);
+    text-decoration: underline;
+    text-decoration-color: var(--hairline-strong);
+    text-underline-offset: 3px;
+    transition: color 120ms var(--ease-out), text-decoration-color 120ms var(--ease-out);
+  }
+  a:hover {
+    color: var(--accent);
+    text-decoration-color: var(--accent);
+  }
+
+  button, a, input, select {
+    touch-action: manipulation;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  [tabindex="0"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 0.01em;
+    background: var(--raised);
+    color: var(--text);
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--hairline);
+  }
+
+  .mono {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  h1, h2, h3 {
+    margin: 0;
+    font-weight: 600;
+    color: var(--text);
+    text-wrap: balance;
+  }
+  h1 {
+    font-size: clamp(2rem, 3.6vw, 2.75rem);
+    line-height: 1.12;
+    letter-spacing: -0.025em;
+  }
+  h2 {
+    font-size: clamp(1.375rem, 2.2vw, 1.75rem);
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+  }
+  h3 {
+    font-size: 1rem;
+    line-height: 1.35;
+  }
+  p {
+    margin: 0 0 12px;
+    color: var(--text-2);
+    max-width: 65ch;
+    text-wrap: pretty;
+  }
+  p:last-child { margin-bottom: 0; }
+  .small { font-size: 13px; line-height: 1.5; color: var(--muted); }
+  .caption { font-size: 12px; line-height: 1.45; letter-spacing: 0.015em; color: var(--muted); }
+
+  /* Sticky Header */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--card);
+  }
+  .topbar-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 8px 24px;
+    min-height: 58px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .brand:hover { color: var(--text); text-decoration: none; }
+  .brand-mark { color: var(--accent); flex-shrink: 0; }
+
+  .nav-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .nav-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 0 11px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+    text-decoration: none;
+    transition: color 120ms var(--ease-out), background-color 120ms var(--ease-out);
+  }
+  .nav-btn:hover {
+    color: var(--text);
+    background: var(--raised);
+    text-decoration: none;
+  }
+  .nav-btn[aria-current="location"] {
+    color: var(--text);
+    background: var(--raised);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+
+  .nav-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .seg-group {
+    display: inline-flex;
+    align-items: center;
+    background: var(--deep);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    min-width: 44px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.015em;
+    cursor: pointer;
+    transition: color 120ms var(--ease-out), background-color 120ms var(--ease-out), transform 100ms var(--ease-out);
+  }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn:active { transform: scale(0.98); }
+  .seg-btn[aria-pressed="true"] {
+    background: var(--raised);
+    color: var(--text);
+    box-shadow: var(--btn-inset);
+  }
+
+  button.sm {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 32px;
+    min-width: 32px;
+    padding: 0 12px;
+    border-radius: 8px;
+    background: var(--raised);
+    color: var(--text);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--btn-inset);
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.015em;
+    cursor: pointer;
+    transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out), transform 100ms var(--ease-out);
+  }
+  button.sm:hover { background: var(--raised-hover); }
+  button.sm:active { transform: scale(0.98); }
+  button.sm svg { width: 14px; height: 14px; color: var(--text-2); flex-shrink: 0; }
+
+  .wrap {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 24px 84px;
+  }
+
+  /* Open Editorial Hero */
+  .hero {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr;
+    gap: 32px 40px;
+    align-items: end;
+    padding: 48px 0 36px;
+  }
+  @media (max-width: 900px) {
+    .hero { grid-template-columns: 1fr; padding: 32px 0 28px; gap: 24px; }
+  }
+  .hero-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .hero h1 { margin-bottom: 16px; }
+  .hero-lead {
+    font-size: 16px;
+    line-height: 1.6;
+    color: var(--text-2);
+    max-width: 58ch;
+    margin-bottom: 22px;
+  }
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 16px;
+    margin-bottom: 16px;
+  }
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 0 18px;
+    border-radius: 8px;
+    background: var(--accent-solid);
+    color: var(--on-solid);
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    text-decoration: none;
+    border: 1px solid transparent;
+    transition: background-color 120ms var(--ease-out), transform 100ms var(--ease-out);
+  }
+  .btn-primary:hover {
+    background: var(--accent-solid-hover);
+    color: var(--on-solid);
+    text-decoration: none;
+  }
+  .btn-primary:active { transform: scale(0.98); }
+
+  .btn-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 40px;
+    padding: 0 14px;
+    border-radius: 8px;
+    background: var(--raised);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+    border: 1px solid var(--hairline-strong);
+    transition: background-color 120ms var(--ease-out), transform 100ms var(--ease-out);
+  }
+  .btn-ghost:hover {
+    background: var(--raised-hover);
+    color: var(--text);
+    text-decoration: none;
+  }
+  .btn-ghost:active { transform: scale(0.98); }
+
+  .hero-spec {
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .hero-launch {
+    background: var(--card);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 12px;
+    padding: 18px;
+    box-shadow: var(--card-shadow);
+  }
+  .hero-launch-note {
+    margin-top: 10px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-2);
+  }
+
+  /* Connected Pipeline Progress Rail */
+  .rail-wrap {
+    margin: 0 0 48px;
+    padding: 16px 18px;
+    background: var(--card);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+    box-shadow: var(--card-shadow);
+  }
+  .rail-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-bottom: 14px;
+  }
+  .rail-progress-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .rail-bar {
+    width: 112px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--deep);
+    border: 1px solid var(--hairline);
+    overflow: hidden;
+  }
+  .rail-bar-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--ok);
+    transition: width 150ms var(--ease-out);
+  }
+  .rail-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .rail-reset {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--raised);
+    color: var(--text-2);
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+  }
+  .rail-reset:hover { background: var(--raised-hover); color: var(--text); }
+  .rail-reset[hidden] { display: none; }
+
+  .rail-track {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .rail-track::before {
+    content: '';
+    position: absolute;
+    left: 24px;
+    right: 24px;
+    top: 15px;
+    height: 2px;
+    background: var(--hairline-strong);
+    z-index: 0;
+  }
+  @media (max-width: 900px) {
+    .rail-track { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .rail-track::before { display: none; }
+  }
+  @media (max-width: 520px) {
+    .rail-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  .rail-step {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 8px 8px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    text-decoration: none;
+    color: var(--text);
+    transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out);
+  }
+  .rail-step:hover {
+    background: var(--raised);
+    text-decoration: none;
+    color: var(--text);
+  }
+  .rail-step[aria-current="step"] {
+    background: var(--raised);
+    border-color: var(--hairline-strong);
+  }
+  .rail-step-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .rail-node {
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    background: var(--card);
+    color: var(--text-2);
+    border: 1px solid var(--hairline-strong);
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), border-color 120ms var(--ease-out);
+  }
+  .rail-step[aria-current="step"] .rail-node {
+    background: var(--accent-solid);
+    color: var(--on-solid);
+    border-color: var(--accent-solid);
+  }
+  .rail-step.is-done .rail-node,
+  .rail-step[aria-current="step"].is-done .rail-node {
+    background: var(--ok-solid);
+    color: var(--on-solid);
+    border-color: var(--ok-solid);
+  }
+  .rail-time {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+  }
+  .rail-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .rail-sub {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.35;
+  }
+
+  /* Major Sections & Variable Vertical Rhythm */
+  .stage-section {
+    scroll-margin-top: 74px;
+    padding-top: 56px;
+    margin-top: 56px;
+    border-top: 1px solid var(--hairline);
+  }
+  .stage-section.first-stage {
+    margin-top: 0;
+    padding-top: 40px;
+  }
+  @media (max-width: 720px) {
+    .stage-section { padding-top: 40px; margin-top: 40px; }
+  }
+
+  .stage-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+    margin-bottom: 24px;
+  }
+  .stage-title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 12px;
+  }
+  .stage-index {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--raised);
+    border: 1px solid var(--hairline);
+  }
+  .stage-head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .stage-dur {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+  }
+  .stage-done-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 32px;
+    padding: 0 12px;
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--text-2);
+    border: 1px solid var(--hairline-strong);
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 100ms var(--ease-out);
+  }
+  .stage-done-btn:hover { background: var(--raised); color: var(--text); }
+  .stage-done-btn:active { transform: scale(0.98); }
+  .stage-done-btn[aria-pressed="true"] {
+    background: var(--ok-soft);
+    border-color: var(--ok-border);
+    color: var(--ok);
+  }
+
+  /* Varied Proportions (No monotonous 50/50 card wall) */
+  .split-asym {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 28px 36px;
+    align-items: start;
+  }
+  .split-wide-right {
+    display: grid;
+    grid-template-columns: 0.9fr 1.25fr;
+    gap: 28px 36px;
+    align-items: start;
+  }
+  .split-refs {
+    display: grid;
+    grid-template-columns: 0.85fr 1.15fr;
+    gap: 28px 36px;
+    align-items: start;
+  }
+  .split-two {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px 32px;
+    align-items: start;
+  }
+  .hero > *,
+  .split-asym > *,
+  .split-wide-right > *,
+  .split-refs > *,
+  .split-two > *,
+  .rink-wrap > * {
+    min-width: 0;
+  }
+  @media (max-width: 880px) {
+    .split-asym, .split-wide-right, .split-refs, .split-two {
+      grid-template-columns: 1fr;
+      gap: 20px;
+    }
+  }
+
+  /* Surface Box Reserved for Workspaces, Previews */
+  .surface-box {
+    background: var(--card);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+    padding: 20px;
+    box-shadow: var(--card-shadow);
+  }
+  .surface-box h3 { margin-bottom: 10px; }
+
+  .editorial-col h3 { margin-bottom: 10px; }
+
+  ul.clean, ol.clean {
+    margin: 0;
+    padding-left: 20px;
+    color: var(--text-2);
+    max-width: 65ch;
+  }
+  ul.clean li, ol.clean li { margin-bottom: 8px; }
+  ul.clean li:last-child, ol.clean li:last-child { margin-bottom: 0; }
+  ul.clean li strong, ol.clean li strong { color: var(--text); font-weight: 600; }
+
+  /* Code Blocks */
+  .code-wrap {
+    background: var(--deep);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 8px;
+    margin: 10px 0 12px;
+    overflow: hidden;
+  }
+  .code-wrap.flush { margin: 0; }
+  .code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 10px 6px 12px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--raised);
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    min-width: 56px;
+    padding: 0 10px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--card);
+    color: var(--text-2);
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 100ms var(--ease-out);
+  }
+  .copy-btn:hover { color: var(--text); background: var(--raised-hover); }
+  .copy-btn:active { transform: scale(0.98); }
+  .code-wrap pre {
+    margin: 0;
+    padding: 12px 14px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    overflow-x: auto;
+    color: var(--text);
+  }
+
+  /* Callouts (No left-border AI tile) */
+  .callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--hairline);
+    background: var(--raised);
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--text-2);
+    margin-top: 14px;
+  }
+  .callout svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+  .callout strong { color: var(--text); font-weight: 600; }
+  .callout.ok { background: var(--ok-soft); border-color: var(--ok-border); }
+  .callout.ok svg { color: var(--ok); }
+  .callout.warn { background: var(--warn-soft); border-color: var(--warn-border); }
+  .callout.warn svg { color: var(--warn); }
+
+  /* Outputs Strip */
+  .output-strip {
+    margin-top: 16px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--hairline);
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .output-strip-label {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .output-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    font-size: 13px;
+    color: var(--text-2);
+  }
+
+  /* Workspace Diagram Panels */
+  .diagram-box {
+    background: var(--card);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 12px;
+    padding: 18px;
+    margin-top: 24px;
+    box-shadow: var(--card-shadow);
+  }
+  .diagram-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-bottom: 12px;
+  }
+  .diagram-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .diagram-hint {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  /* Interactive Timeline SVG */
+  .timeline-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+  .tl-seg {
+    cursor: pointer;
+    transition: opacity 120ms var(--ease-out);
+  }
+  .tl-seg:hover rect { filter: brightness(1.15); }
+  .tl-seg[aria-pressed="true"] rect.seg-bar {
+    stroke-width: 2;
+    stroke: var(--text);
+  }
+  .tl-seg.is-dim { opacity: 0.42; }
+
+  .tl-inspector {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    background: var(--deep);
+    border: 1px solid var(--hairline);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 20px;
+  }
+  .tl-insp-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .tl-insp-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    border: 1px solid var(--hairline);
+    background: var(--raised);
+    color: var(--text-2);
+  }
+  .status-pill.kept { background: var(--ok-soft); border-color: var(--ok-border); color: var(--ok); }
+  .status-pill.dropped { background: var(--err-soft); border-color: var(--err-border); color: var(--err); }
+  .status-pill.fx { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }
+  .tl-insp-times {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-2);
+  }
+
+  /* Stage 3 Mini Cut Review Preview */
+  .review-mock {
+    background: var(--card);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 12px;
+    padding: 16px;
+    box-shadow: var(--card-shadow);
+  }
+  .review-mock-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .review-row {
+    display: grid;
+    grid-template-columns: 76px 1fr auto;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--deep);
+    border: 1px solid var(--hairline);
+    margin-bottom: 8px;
+    font-size: 13px;
+  }
+  .review-row:last-of-type { margin-bottom: 0; }
+  .review-bounds {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-2);
+  }
+  .review-result {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--raised);
+    border: 1px solid var(--hairline);
+    font-size: 12.5px;
+    color: var(--text-2);
+  }
+  .review-result.is-saved {
+    background: var(--ok-soft);
+    border-color: var(--ok-border);
+    color: var(--text);
+  }
+
+  /* Interactive Rink & Scoring Team Override Demo */
+  .rink-wrap {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 780px) { .rink-wrap { grid-template-columns: 1fr; } }
+  .rink-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+    border-radius: 8px;
+    background: var(--deep);
+    border: 1px solid var(--hairline);
+    padding: 6px;
+  }
+  .goal-pin { cursor: pointer; }
+  .goal-pin circle.pin-halo { opacity: 0; transition: opacity 120ms var(--ease-out); }
+  .goal-pin[aria-pressed="true"] circle.pin-halo { opacity: 1; }
+  .goal-pin:hover circle.pin-ring { stroke-width: 2.2; }
+
+  .pin-detail {
+    background: var(--deep);
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    padding: 14px;
+    font-size: 13px;
+  }
+  .pin-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .team-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .team-dot.home { background: var(--home); }
+  .team-dot.away { background: var(--away); }
+
+  .pin-kv {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px 12px;
+    margin: 12px 0;
+    font-size: 12px;
+  }
+  .pin-kv dt { color: var(--muted); }
+  .pin-kv dd {
+    margin: 0;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+  .pin-demo-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--hairline);
+  }
+  .pin-json {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--card);
+    border: 1px solid var(--hairline);
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--text-2);
+    overflow-x: auto;
+  }
+
+  /* Peak-End Game-Day Summary Banner */
+  .completion-bar {
+    margin-top: 40px;
+    padding: 16px 20px;
+    border-radius: 12px;
+    background: var(--card);
+    border: 1px solid var(--hairline);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+    transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out);
+  }
+  .completion-bar.all-done {
+    background: var(--ok-soft);
+    border-color: var(--ok-border);
+  }
+  .completion-copy {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 14px;
+    color: var(--text);
+  }
+
+  /* Tables & Filter Controls */
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 16px;
+    margin-bottom: 14px;
+  }
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--card);
+    color: var(--text-2);
+    font-family: var(--font);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), border-color 120ms var(--ease-out), transform 100ms var(--ease-out);
+  }
+  .filter-chip:hover { background: var(--raised); color: var(--text); }
+  .filter-chip:active { transform: scale(0.98); }
+  .filter-chip[aria-pressed="true"] {
+    background: var(--text);
+    color: var(--bg);
+    border-color: transparent;
+  }
+
+  .search-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .search-input {
+    min-height: 34px;
+    width: 240px;
+    max-width: 100%;
+    padding: 0 12px;
+    border-radius: 8px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--card);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 13px;
+  }
+  .search-input::placeholder { color: var(--muted); }
+
+  .table-wrap {
+    background: var(--card);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+    overflow-x: auto;
+    box-shadow: var(--card-shadow);
+  }
+  table.tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  table.tbl th, table.tbl td {
+    text-align: left;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--hairline);
+    vertical-align: top;
+  }
+  table.tbl th {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-2);
+    background: var(--raised);
+  }
+  table.tbl tr:last-child td { border-bottom: none; }
+  table.tbl tr[hidden] { display: none; }
+
+  .empty-state {
+    padding: 32px 20px;
+    text-align: center;
+  }
+  .empty-state[hidden] { display: none; }
+  .empty-state h3 { margin-bottom: 6px; }
+  .empty-state p { margin: 0 auto 14px; font-size: 13.5px; color: var(--muted); }
+
+  .kbd {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    background: var(--deep);
+    border: 1px solid var(--hairline-strong);
+    color: var(--text);
+  }
+
+  /* Fix items list */
+  .fix-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .fix-item {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--card);
+    border: 1px solid var(--hairline);
+  }
+  .fix-symptom { font-weight: 600; font-size: 14px; color: var(--text); margin-bottom: 4px; }
+  .fix-body { font-size: 13.5px; color: var(--text-2); margin: 0; }
+
+  /* Toast notification (Consistent position, hover/focus pause handled in JS) */
+  .toast {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 60;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: var(--card);
+    border: 1px solid var(--hairline-strong);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+
+  .guide-footer {
+    margin-top: 64px;
+    padding-top: 24px;
+    border-top: 1px solid var(--hairline);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  /* Annotated Studio Screenshots & Lightbox */
+  .shot-card {
+    margin: 24px 0 0;
+    background: var(--card);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--card-shadow);
+  }
+  .shot-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--raised);
+  }
+  .shot-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .shot-stage {
+    position: relative;
+    background: var(--deep);
+    cursor: zoom-in;
+  }
+  .shot-img {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+  .shot-pin {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 2px solid var(--pin-ring);
+    background: var(--accent-solid);
+    color: var(--on-solid);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    transition: transform 120ms var(--ease-out), background-color 120ms var(--ease-out);
+  }
+  .shot-pin:hover,
+  .shot-pin.is-active {
+    transform: translate(-50%, -50%) scale(1.18);
+    background: var(--ok-solid);
+    z-index: 3;
+  }
+  .shot-legend {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 20px;
+    padding: 14px 16px;
+    margin: 0;
+    list-style: none;
+    border-top: 1px solid var(--hairline);
+    background: var(--card);
+  }
+  @media (max-width: 720px) {
+    .shot-legend { grid-template-columns: 1fr; }
+  }
+  .shot-legend-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-2);
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+  }
+  .shot-legend-item strong { color: var(--text); font-weight: 600; }
+  .shot-legend-item.is-active {
+    background: var(--raised);
+    color: var(--text);
+  }
+  .legend-num {
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    margin-top: 1px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--accent-solid);
+    color: var(--on-solid);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .shot-legend-item.is-active .legend-num {
+    background: var(--ok-solid);
+  }
+
+  dialog.lightbox {
+    width: min(1160px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    padding: 0;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 12px;
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55);
+    overscroll-behavior: contain;
+  }
+  dialog.lightbox::backdrop {
+    background: var(--backdrop);
+  }
+  .lightbox-head {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--card);
+  }
+  .lightbox-body {
+    overflow-y: auto;
+    max-height: calc(100vh - 96px);
+  }
+  .lightbox-body .shot-stage {
+    cursor: default;
+  }
+
+  /* OS & Mode Conditional Visibility */
+  [data-os-block="mac"] { display: none; }
+  body.os-mac [data-os-block="win"] { display: none; }
+  body.os-mac [data-os-block="mac"] { display: block; }
+
+  [data-mode="cli"] { display: none; }
+  body.mode-cli [data-mode="studio"] { display: none; }
+  body.mode-cli [data-mode="cli"] { display: block; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<div class="sr-only" id="liveStatus" role="status" aria-live="polite"></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#main-content">
+      <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2" y="4" width="20" height="16" rx="4" />
+        <line x1="12" y1="4" x2="12" y2="20" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
+      <span translate="no">Foundry Hockey Studio</span>
+    </a>
+
+    <nav class="nav-links" aria-label="Guide sections">
+      <a class="nav-btn" href="#setup" data-nav="setup">Setup</a>
+      <a class="nav-btn" href="#step-download" data-nav="pipeline">Pipeline</a>
+      <a class="nav-btn" href="#files" data-nav="files">Files</a>
+      <a class="nav-btn" href="#shortcuts" data-nav="shortcuts">Shortcuts</a>
+    </nav>
+
+    <div class="nav-right">
+      <div class="seg-group" role="group" aria-label="Workflow mode">
+        <button type="button" class="seg-btn" data-set-mode="studio" aria-pressed="true">Studio UI</button>
+        <button type="button" class="seg-btn" data-set-mode="cli" aria-pressed="false">CLI</button>
+      </div>
+      <div class="seg-group" role="group" aria-label="Operating system">
+        <button type="button" class="seg-btn" data-os="win" aria-pressed="true">Windows</button>
+        <button type="button" class="seg-btn" data-os="mac" aria-pressed="false">macOS</button>
+      </div>
+      <button type="button" class="sm" id="btnTheme" aria-label="Toggle Light or Dark theme"></button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap" id="main-content">
+  <!-- Open Editorial Hero -->
+  <section class="hero" aria-labelledby="heroHeading">
+    <div>
+      <div class="hero-kicker">Post-game pipeline · Foundry Hockey League</div>
+      <h1 id="heroHeading">BlackBear TV to YouTube &amp; Shot Heatmap</h1>
+      <p class="hero-lead">
+        Turn a 90-minute raw stream into a chaptered YouTube game film and verified <code translate="no">analytics-v1</code> league export. Toggle between Studio UI and CLI above — your choice applies across every stage.
+      </p>
+      <div class="hero-actions">
+        <a class="btn-primary" href="#setup">Start Stage 0</a>
+        <a class="btn-ghost" href="#files">Browse generated files</a>
+      </div>
+      <div class="hero-spec">Windows &amp; macOS · Node 22+ · Goal Analytics works offline (pass manual Game # when league feed is offline)</div>
+    </div>
+
+    <div class="hero-launch">
+      <div class="code-wrap flush">
+        <div class="code-head">
+          <span>Launch Studio web console</span>
+          <button type="button" class="copy-btn" data-copy="npm start">Copy</button>
+        </div>
+        <pre translate="no">npm start</pre>
+      </div>
+      <p class="hero-launch-note">
+        Opens <code translate="no">http://127.0.0.1:3470/</code> locally. Or run <span class="mono">CLI</span> commands shown inside each stage.
+      </p>
+    </div>
+  </section>
+
+  <!-- Connected Pipeline Progress Rail -->
+  <nav class="rail-wrap" aria-label="Game-day pipeline stages">
+    <div class="rail-meta">
+      <div class="rail-progress-text">
+        <span class="mono" id="railProgressLabel">0 of 6 stages complete</span>
+        <div class="rail-bar" aria-hidden="true"><div class="rail-bar-fill" id="railBarFill"></div></div>
+      </div>
+      <div class="rail-actions">
+        <span class="caption">Typical game night: ~10–15 min hands-on</span>
+        <button type="button" class="rail-reset" id="btnResetChecklist" hidden>Reset</button>
+      </div>
+    </div>
+
+    <div class="rail-track" id="railTrack">
+      <a class="rail-step" href="#setup" data-rail="setup" aria-current="step">
+        <div class="rail-step-top">
+          <span class="rail-node" data-node="0">0</span>
+          <span class="rail-time">Once</span>
+        </div>
+        <div class="rail-title">Setup &amp; Auth</div>
+        <div class="rail-sub">FFmpeg, BlackBear, YT</div>
+      </a>
+      <a class="rail-step" href="#step-download" data-rail="download">
+        <div class="rail-step-top">
+          <span class="rail-node" data-node="1">1</span>
+          <span class="rail-time">~2–4m</span>
+        </div>
+        <div class="rail-title">Download</div>
+        <div class="rail-sub">MP4 + TimeToScore meta</div>
+      </a>
+      <a class="rail-step" href="#step-analyze" data-rail="analyze">
+        <div class="rail-step-top">
+          <span class="rail-node" data-node="2">2</span>
+          <span class="rail-time">~45s</span>
+        </div>
+        <div class="rail-title">Analyze &amp; Cut</div>
+        <div class="rail-sub">OCR / AI periods &amp; goals</div>
+      </a>
+      <a class="rail-step" href="#step-validate-cuts" data-rail="validate">
+        <div class="rail-step-top">
+          <span class="rail-node" data-node="3">3</span>
+          <span class="rail-time">~1m</span>
+        </div>
+        <div class="rail-title">Validate Cuts</div>
+        <div class="rail-sub">Check bounds before render</div>
+      </a>
+      <a class="rail-step" href="#step-render-upload" data-rail="upload">
+        <div class="rail-step-top">
+          <span class="rail-node" data-node="4">4</span>
+          <span class="rail-time">~2–5m</span>
+        </div>
+        <div class="rail-title">Render &amp; Upload</div>
+        <div class="rail-sub">1440p + YouTube chapters</div>
+      </a>
+      <a class="rail-step" href="#step-analytics" data-rail="analytics">
+        <div class="rail-step-top">
+          <span class="rail-node" data-node="5">5</span>
+          <span class="rail-time">~3–5m</span>
+        </div>
+        <div class="rail-title">Goal Analytics</div>
+        <div class="rail-sub">Shot pins &amp; v1 JSON</div>
+      </a>
+    </div>
+  </nav>
+
+  <!-- Stage 0: Setup -->
+  <section class="stage-section first-stage" id="setup" data-stage-section="setup">
+    <div class="stage-head">
+      <div class="stage-title-group">
+        <span class="stage-index">00</span>
+        <h2>One-Time Setup &amp; Dependencies</h2>
+      </div>
+      <div class="stage-head-right">
+        <span class="stage-dur">One-time · ~5 min</span>
+        <button type="button" class="stage-done-btn" data-done-stage="0" aria-pressed="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+          <span>Mark done</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="split-asym">
+      <div class="editorial-col">
+        <h3>1. System tools &amp; packages</h3>
+        <p>Install <strong>Node.js 22+</strong>, <code translate="no">yt-dlp</code>, <code translate="no">FFmpeg</code> with <code translate="no">drawtext</code> support, and Playwright Chromium.</p>
+
+        <div data-os-block="win">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>1 · Windows PowerShell — Install Node.js 22+, yt-dlp, FFmpeg</span>
+              <button type="button" class="copy-btn" data-copy="winget install OpenJS.NodeJS.LTS&#10;winget install yt-dlp.yt-dlp&#10;winget install Gyan.FFmpeg">Copy</button>
+            </div>
+            <pre translate="no">winget install OpenJS.NodeJS.LTS
+winget install yt-dlp.yt-dlp
+winget install Gyan.FFmpeg</pre>
+          </div>
+          <p class="small">Prefer a graphical installer for Node.js? Download Node.js LTS from <a href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">nodejs.org</a>. Restart PowerShell after installing so <code translate="no">node</code>, <code translate="no">npm</code>, <code translate="no">yt-dlp</code>, and <code translate="no">ffmpeg</code> are on <code translate="no">PATH</code>.</p>
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>2 · After restarting terminal — Verify Node 22+ &amp; install packages</span>
+              <button type="button" class="copy-btn" data-copy="node -v&#10;npm install&#10;npx playwright install chromium">Copy</button>
+            </div>
+            <pre translate="no">node -v
+npm install
+npx playwright install chromium</pre>
+          </div>
+        </div>
+
+        <div data-os-block="mac">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>macOS Terminal (Homebrew)</span>
+              <button type="button" class="copy-btn" data-copy="brew install node yt-dlp ffmpeg-full&#10;node -v&#10;npm install&#10;npx playwright install chromium">Copy</button>
+            </div>
+            <pre translate="no">brew install node yt-dlp ffmpeg-full
+node -v
+npm install
+npx playwright install chromium</pre>
+          </div>
+          <p class="small">Need Homebrew? Install it from <a href="https://brew.sh/" target="_blank" rel="noopener noreferrer">brew.sh</a> first, or grab the Node.js LTS macOS installer directly from <a href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">nodejs.org</a>.</p>
+          <div class="callout warn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <div>
+              <strong>Install <code>ffmpeg-full</code>, not <code>ffmpeg</code>:</strong> Homebrew's standard <code>ffmpeg</code> omits <code>libfreetype</code> (<code>drawtext</code>), breaking intro titles and frame timestamps. Studio checks keg-only <code>/opt/homebrew/opt/ffmpeg-full/bin</code> and <code>/usr/local/opt/ffmpeg-full/bin</code> automatically.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="surface-box">
+        <h3>2. Credentials &amp; team config</h3>
+        <div data-mode="studio">
+          <ul class="clean">
+            <li>Open the <strong>Setup</strong> tab in Studio (<code translate="no">npm start</code>) to verify binary health and FFmpeg <code translate="no">drawtext</code> support.</li>
+            <li>Select your default <strong>Team</strong> (saved as <code translate="no">TEAM_NAME</code> in <code translate="no">.env</code>).</li>
+            <li>Click <strong>Open BlackBear login</strong> once to sign in and store cookies in <code translate="no">.auth/browser-profile/</code>.</li>
+            <li>Save your Google OAuth Desktop JSON to <code translate="no">.auth/youtube-client.json</code> and click <strong>Authorize YouTube</strong>.</li>
+            <li><em>Optional:</em> Configure Gemini, OpenRouter, or Z.ai keys in <code translate="no">.auth/ai.json</code> for AI fallback and goal tagging.</li>
+          </ul>
+        </div>
+        <div data-mode="cli">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>Interactive setup &amp; verification</span>
+              <button type="button" class="copy-btn" data-copy="npm run setup&#10;npm run setup -- --check&#10;npm run login&#10;npm run yt-auth">Copy</button>
+            </div>
+            <pre translate="no">npm run setup
+npm run setup -- --check
+npm run login
+npm run yt-auth</pre>
+          </div>
+          <p class="small">In PowerShell, quote <code translate="no">'--'</code> if arguments fail to pass: <code translate="no">npm run setup '--' --check</code>.</p>
+        </div>
+      </div>
+    </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Setup &amp; settings view (<code translate="no">#/setup</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Setup and settings">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-setup.png" width="1280" height="1215" loading="lazy" alt="Foundry Hockey Studio Setup and settings screen showing team selection, BlackBear TV and YouTube OAuth logins, optional AI keys, and installed dependency status" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:8.8%;top:17.1%" aria-label="Callout 1: Select team and save .env config">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:86.9%;top:15.1%" aria-label="Callout 2: Open BlackBear login">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:56.7%;top:24.9%" aria-label="Callout 3: Install YouTube OAuth JSON and authorize">3</button>
+          <button type="button" class="shot-pin" data-callout="4" style="left:5.2%;top:78.2%" aria-label="Callout 4: Verify installed dependencies including drawtext">4</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Pick your default <strong>Team</strong> and click <strong>Save .env config</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Click <strong>Open BlackBear login</strong> once to sign in and cache cookies.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Paste your Google OAuth JSON path, click <strong>Install JSON</strong>, then <strong>Authorize YouTube</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Confirm Node.js 22+, <code translate="no">yt-dlp</code>, Chromium, and <code translate="no">ffmpeg (drawtext supported)</code> show green.</span></li>
+        </ol>
+      </figure>
+    </div>
+  </section>
+
+  <!-- Stage 1: Download -->
+  <section class="stage-section" id="step-download" data-stage-section="download">
+    <div class="stage-head">
+      <div class="stage-title-group">
+        <span class="stage-index">01</span>
+        <h2>Download Game Stream &amp; Metadata</h2>
+      </div>
+      <div class="stage-head-right">
+        <span class="stage-dur">~2–4 min</span>
+        <button type="button" class="stage-done-btn" data-done-stage="1" aria-pressed="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+          <span>Mark done</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="split-asym">
+      <div class="editorial-col">
+        <h3>What happens under the hood</h3>
+        <ol class="clean">
+          <li>Launches Playwright Chromium with your <code translate="no">.auth/browser-profile/</code> session and opens <code translate="no">blackbearsports.tv/watch/&lt;id&gt;</code>.</li>
+          <li>Skips pre-roll ads, picks the master HLS (<code translate="no">.m3u8</code>) playlist via URL/format scoring + auth cookies, and downloads the best stream via <code translate="no">yt-dlp</code> (with <code translate="no">ffmpeg</code> fallback).</li>
+          <li>Extracts teams, date, rink, TimeToScore ID, and official scoring summary from the gamecenter feed.</li>
+        </ol>
+      </div>
+
+      <div>
+        <div class="surface-box">
+          <div data-mode="studio">
+            <h3>Run in Studio UI</h3>
+            <ul class="clean">
+              <li>Pick a game under <strong>Ready on league site</strong> (from <code translate="no">games.json</code>) or paste any BlackBear URL / ID into <strong>Add a game</strong>.</li>
+              <li>Click <strong>Start download</strong>. Toggle <code translate="no">Show browser (--headed)</code> if the session needs a fresh login prompt.</li>
+            </ul>
+          </div>
+          <div data-mode="cli">
+            <h3>Run in CLI</h3>
+            <div class="code-wrap flush">
+              <div class="code-head">
+                <span>Download broadcast + metadata</span>
+                <button type="button" class="copy-btn" data-copy="npm run download -- https://blackbearsports.tv/watch/110406">Copy</button>
+              </div>
+              <pre translate="no">npm run download -- https://blackbearsports.tv/watch/110406</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="output-strip">
+          <span class="output-strip-label">Created artifacts</span>
+          <div class="output-files">
+            <span><code translate="no">downloads/&lt;id&gt;.mp4</code> Raw broadcast</span>
+            <span><code translate="no">downloads/&lt;id&gt;.meta.json</code> Matchup &amp; TimeToScore goals</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Games dashboard &amp; download (<code translate="no">#/</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Games dashboard and download">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-download.png" width="1280" height="860" loading="lazy" alt="Foundry Hockey Studio dashboard showing Add a game URL input, Your local games pipeline table, and Ready on league site cards" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:85.2%;top:17.8%" aria-label="Callout 1: Paste BlackBear URL and click Download game">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:23.2%;top:70.5%" aria-label="Callout 2: Or click Download on a game from Ready on league site">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:90.5%;top:38.2%" aria-label="Callout 3: Open the next step directly from Your local games">3</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Paste any BlackBear watch URL or numeric ID and click <strong>Download game</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Or pick any recent season game under <strong>Ready on league site</strong> and click <strong>Download</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Click the next-step button on any row in <strong>Your local games</strong> to resume where you left off.</span></li>
+        </ol>
+      </figure>
+    </div>
+  </section>
+
+  <!-- Stage 2: Analyze & Cut -->
+  <section class="stage-section" id="step-analyze" data-stage-section="analyze">
+    <div class="stage-head">
+      <div class="stage-title-group">
+        <span class="stage-index">02</span>
+        <h2>Analyze &amp; Cut Detection</h2>
+      </div>
+      <div class="stage-head-right">
+        <span class="stage-dur">~45 sec</span>
+        <button type="button" class="stage-done-btn" data-done-stage="2" aria-pressed="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+          <span>Mark done</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="split-asym">
+      <div class="editorial-col">
+        <h3>Two detection paths</h3>
+        <ul class="clean">
+          <li><strong>Path A — Scoreboard OCR (default):</strong> Crops the overlay every 5s via <code translate="no">tesseract.js</code> to locate live game clocks, intermissions, score changes, and the final buzzer. Groups clips by team name so adjacent games are excluded cleanly.</li>
+          <li><strong>Path B — AI Vision fallback:</strong> Runs automatically when no scoreboard is detected (or when <strong>Force AI fallback</strong> is checked), combining contact sheets with referee faceoff / goal-horn audio analysis.</li>
+        </ul>
+        <p class="small" style="margin-top:12px">
+          Defaults: <code translate="no">1s</code> crossfade · <code translate="no">1.5s</code> end blur · <code translate="no">60s</code> handshake tail · <code translate="no">5s</code> goal chapter lead.
+        </p>
+      </div>
+
+      <div>
+        <div class="surface-box">
+          <div data-mode="studio">
+            <h3>Run in Studio → Process &amp; cut</h3>
+            <ul class="clean">
+              <li>Adjust crossfade, end blur, handshake trim, or chapter lead if desired, then click <strong>Analyze video</strong>.</li>
+              <li>Inspect detected period bounds directly in the Studio timeline bar before spending time rendering.</li>
+            </ul>
+          </div>
+          <div data-mode="cli">
+            <h3>Run analyze-only preview in CLI</h3>
+            <div class="code-wrap flush">
+              <div class="code-head">
+                <span>Generate cut plan without rendering</span>
+                <button type="button" class="copy-btn" data-copy="npm run process -- downloads/110406.mp4 --analyze-only">Copy</button>
+              </div>
+              <pre translate="no">npm run process -- downloads/110406.mp4 --analyze-only</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="output-strip">
+          <span class="output-strip-label">Created artifacts</span>
+          <div class="output-files">
+            <span><code translate="no">downloads/&lt;id&gt;.plan.json</code> Period segments &amp; goal map</span>
+            <span><code translate="no">downloads/&lt;id&gt;.chapters.txt</code> YouTube chapters</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Interactive Widget #1: Raw -> Edited Timeline Inspector -->
+    <div class="diagram-box" aria-labelledby="timelineTitle">
+      <div class="diagram-head">
+        <span class="diagram-title" id="timelineTitle">Interactive Timeline Transform: ~90m Raw Broadcast → ~60m Edited Film</span>
+        <span class="diagram-hint">Click or Tab + Enter any segment below to inspect how FFmpeg transforms it</span>
+      </div>
+
+      <svg class="timeline-svg" viewBox="0 0 920 132" role="group" aria-label="Interactive broadcast timeline transformation diagram">
+        <text x="8" y="21" fill="var(--muted)" font-size="11" font-family="IBM Plex Mono, monospace">RAW MP4</text>
+
+        <g class="tl-seg" data-tl="warmup" tabindex="0" role="button" aria-pressed="false" aria-label="Warmup segment, dropped">
+          <rect class="seg-bar" x="80" y="6" width="90" height="24" rx="4" fill="var(--tl-drop-fill)" stroke="var(--tl-drop-stroke)" />
+          <text x="125" y="22" text-anchor="middle" fill="var(--text)" font-size="10.5" font-family="IBM Plex Mono, monospace">Warmup</text>
+        </g>
+
+        <g class="tl-seg" data-tl="p1" tabindex="0" role="button" aria-pressed="true" aria-label="Period 1 segment, kept and titled">
+          <rect class="seg-bar" x="174" y="6" width="180" height="24" rx="4" fill="var(--tl-raw-fill)" stroke="var(--tl-raw-stroke)" />
+          <text x="264" y="22" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="500" font-family="IBM Plex Sans, sans-serif">Period 1</text>
+        </g>
+
+        <g class="tl-seg" data-tl="int1" tabindex="0" role="button" aria-pressed="false" aria-label="First intermission segment, dropped and crossfaded">
+          <rect class="seg-bar" x="358" y="6" width="54" height="24" rx="4" fill="var(--tl-drop-fill)" stroke="var(--tl-drop-stroke)" />
+          <text x="385" y="22" text-anchor="middle" fill="var(--text)" font-size="10.5" font-family="IBM Plex Mono, monospace">Int 1</text>
+        </g>
+
+        <g class="tl-seg" data-tl="p2" tabindex="0" role="button" aria-pressed="false" aria-label="Period 2 segment, kept">
+          <rect class="seg-bar" x="416" y="6" width="180" height="24" rx="4" fill="var(--tl-raw-fill)" stroke="var(--tl-raw-stroke)" />
+          <text x="506" y="22" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="500" font-family="IBM Plex Sans, sans-serif">Period 2</text>
+        </g>
+
+        <g class="tl-seg" data-tl="int2" tabindex="0" role="button" aria-pressed="false" aria-label="Second intermission segment, dropped and crossfaded">
+          <rect class="seg-bar" x="600" y="6" width="54" height="24" rx="4" fill="var(--tl-drop-fill)" stroke="var(--tl-drop-stroke)" />
+          <text x="627" y="22" text-anchor="middle" fill="var(--text)" font-size="10.5" font-family="IBM Plex Mono, monospace">Int 2</text>
+        </g>
+
+        <g class="tl-seg" data-tl="p3" tabindex="0" role="button" aria-pressed="false" aria-label="Period 3 plus handshake tail, kept with end blur">
+          <rect class="seg-bar" x="658" y="6" width="175" height="24" rx="4" fill="var(--tl-raw-fill)" stroke="var(--tl-raw-stroke)" />
+          <text x="745" y="22" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="500" font-family="IBM Plex Sans, sans-serif">Period 3 +60s</text>
+        </g>
+
+        <g class="tl-seg" data-tl="nextgame" tabindex="0" role="button" aria-pressed="false" aria-label="Following game warmup, dropped">
+          <rect class="seg-bar" x="837" y="6" width="75" height="24" rx="4" fill="var(--tl-drop-fill)" stroke="var(--tl-drop-stroke)" />
+          <text x="874" y="22" text-anchor="middle" fill="var(--text)" font-size="10.5" font-family="IBM Plex Mono, monospace">Next Game</text>
+        </g>
+
+        <path d="M 264 34 L 175 68 M 506 34 L 383 68 M 745 34 L 588 68" stroke="var(--tl-link)" stroke-width="1.3" stroke-dasharray="4 3" fill="none" />
+
+        <text x="8" y="88" fill="var(--muted)" font-size="11" font-family="IBM Plex Mono, monospace">EDITED</text>
+
+        <g class="tl-seg" data-tl="p1" tabindex="-1">
+          <rect class="seg-bar" x="80" y="70" width="190" height="28" rx="4" fill="var(--tl-edit-fill)" stroke="var(--tl-edit-stroke)" />
+          <text x="175" y="88" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="500" font-family="IBM Plex Sans, sans-serif">P1 · 0–8s Date &amp; Teams Title</text>
+        </g>
+
+        <g class="tl-seg" data-tl="int1" tabindex="-1">
+          <rect class="seg-bar" x="270" y="70" width="18" height="28" fill="var(--tl-xf-fill)" stroke="var(--tl-xf-stroke)" stroke-width="0.8" />
+          <text x="279" y="88" text-anchor="middle" fill="var(--text)" font-size="9.5" font-family="IBM Plex Mono, monospace">xf</text>
+        </g>
+
+        <g class="tl-seg" data-tl="p2" tabindex="-1">
+          <rect class="seg-bar" x="288" y="70" width="190" height="28" rx="4" fill="var(--tl-edit-fill)" stroke="var(--tl-edit-stroke)" />
+          <text x="383" y="88" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="500" font-family="IBM Plex Sans, sans-serif">Period 2</text>
+        </g>
+
+        <g class="tl-seg" data-tl="int2" tabindex="-1">
+          <rect class="seg-bar" x="478" y="70" width="18" height="28" fill="var(--tl-xf-fill)" stroke="var(--tl-xf-stroke)" stroke-width="0.8" />
+          <text x="487" y="88" text-anchor="middle" fill="var(--text)" font-size="9.5" font-family="IBM Plex Mono, monospace">xf</text>
+        </g>
+
+        <g class="tl-seg" data-tl="p3" tabindex="-1">
+          <rect class="seg-bar" x="496" y="70" width="185" height="28" rx="4" fill="var(--tl-edit-fill)" stroke="var(--tl-edit-stroke)" />
+          <text x="588" y="88" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="500" font-family="IBM Plex Sans, sans-serif">Period 3 + Handshake</text>
+        </g>
+
+        <g class="tl-seg" data-tl="p3" tabindex="-1">
+          <rect class="seg-bar" x="681" y="70" width="46" height="28" rx="4" fill="var(--tl-xf-fill)" stroke="var(--tl-xf-stroke)" />
+          <text x="704" y="88" text-anchor="middle" fill="var(--text)" font-size="10.5" font-family="IBM Plex Mono, monospace">Blur</text>
+        </g>
+
+        <circle cx="152" cy="116" r="4.5" fill="var(--home)" />
+        <circle cx="344" cy="116" r="4.5" fill="var(--away)" />
+        <circle cx="556" cy="116" r="4.5" fill="var(--home)" />
+        <text x="166" y="120" fill="var(--muted)" font-size="10.5" font-family="IBM Plex Mono, monospace">Goal chapters remapped onto edited timeline (-5s chapter lead)</text>
+      </svg>
+
+      <div class="tl-inspector" id="tlInspector" aria-live="polite">
+        <div class="tl-insp-main">
+          <div class="tl-insp-title">
+            <span id="tlName">Period 1</span>
+            <span class="status-pill kept" id="tlBadge">Kept + 8s Intro Title</span>
+          </div>
+          <div class="small" id="tlDesc">Input-level demuxer seek extracts clean P1 footage and burns in an 8-second date, league, and matchup card at 0:00.</div>
+        </div>
+        <div class="tl-insp-times" id="tlTimes">Raw 08:14 – 27:42 → Edited 00:00 – 19:28</div>
+      </div>
+    </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Process &amp; cut workspace (<code translate="no">#/game/&lt;id&gt;/process</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Process and cut workspace">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-process.png" width="1280" height="860" loading="lazy" alt="Foundry Hockey Studio Process and cut view showing crossfade and blur settings, timeline strip, period table, Open cut and goal review link, and 1440p render control" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:38.2%;top:55.1%" aria-label="Callout 1: Adjust parameters and click Analyze video">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:8.8%;top:63.4%" aria-label="Callout 2: Inspect period cuts and goal markers on timeline strip">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:54.5%;top:35.6%" aria-label="Callout 3: Open interactive Cut and goal review before rendering">3</button>
+          <button type="button" class="shot-pin" data-callout="4" style="left:84.7%;top:50.3%" aria-label="Callout 4: Choose resolution and render edited video">4</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Set crossfade, blur, handshake tail, and chapter lead, then click <strong>Analyze video</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Verify detected <code translate="no">P1–P3</code> intervals and goal markers in the timeline strip and table.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Open <strong>Cut &amp; goal review</strong> to scrub boundaries in the browser before encoding.</span></li>
+          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Pick <strong>Upscale 1440p</strong> (recommended on 720p streams) and click <strong>Render edited video</strong>.</span></li>
+        </ol>
+      </figure>
+    </div>
+  </section>
+
+  <!-- Stage 3: Validate Cuts & Goals -->
+  <section class="stage-section" id="step-validate-cuts" data-stage-section="validate">
+    <div class="stage-head">
+      <div class="stage-title-group">
+        <span class="stage-index">03</span>
+        <h2>Validate Period Cuts &amp; Goal Timestamps</h2>
+      </div>
+      <div class="stage-head-right">
+        <span class="stage-dur">~1 min</span>
+        <button type="button" class="stage-done-btn" data-done-stage="3" aria-pressed="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+          <span>Mark done</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="split-wide-right">
+      <div class="editorial-col">
+        <h3>Catch boundary errors before rendering</h3>
+        <p>Full FFmpeg encoding takes 2–5 minutes, while scrubbing period starts/ends in the browser takes under a minute. Checking cuts upfront eliminates expensive re-renders.</p>
+        <ul class="clean">
+          <li>In Studio, click <strong>Open cut &amp; goal review</strong> (in CLI, review runs automatically on fallback or via <code translate="no">--review</code>).</li>
+          <li>Jump to any <strong>Start / End</strong> or goal mark, nudge bounds, add/delete periods, or edit goal descriptions.</li>
+          <li>Clicking <strong>Save</strong> verifies non-overlapping periods within duration, checks every goal sits inside an active segment, recomputes <code translate="no">editedTime</code>, and updates <code translate="no">.plan.json</code> + <code translate="no">.chapters.txt</code>.</li>
+        </ul>
+      </div>
+
+      <!-- Interactive Widget #2: Cut Review Mini-Preview -->
+      <div class="review-mock">
+        <div class="review-mock-head">
+          <span style="font-weight:600;font-size:14px">Cut &amp; Goal Review Preview</span>
+          <button type="button" class="sm" id="btnSimSaveCut">Simulate Save &amp; Remap</button>
+        </div>
+        <div class="review-row">
+          <span class="mono" style="font-weight:600">Period 1</span>
+          <span class="review-bounds">08:14 → 27:42 <span class="caption">(19:28)</span></span>
+          <span class="status-pill kept">Valid</span>
+        </div>
+        <div class="review-row">
+          <span class="mono" style="font-weight:600">Period 2</span>
+          <span class="review-bounds">36:10 → 55:19 <span class="caption">(19:09)</span></span>
+          <span class="status-pill kept">Valid</span>
+        </div>
+        <div class="review-row">
+          <span class="mono" style="font-weight:600">Period 3</span>
+          <span class="review-bounds">63:05 → 84:12 <span class="caption">(21:07 incl. +60s tail)</span></span>
+          <span class="status-pill kept">Valid</span>
+        </div>
+        <div class="review-row">
+          <span class="mono" style="font-weight:600">Goal 1</span>
+          <span class="review-bounds">Raw 14:22 → Edited 06:03 <span class="caption">(-5s lead)</span></span>
+          <span class="status-pill fx">Inside P1</span>
+        </div>
+        <div class="review-result" id="cutReviewStatus" aria-live="polite">
+          Click <strong>Simulate Save &amp; Remap</strong> to preview what Studio writes when bounds are saved.
+        </div>
+      </div>
+    </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Cut &amp; goal review scrubber (<code translate="no">/game/&lt;id&gt;/review-cuts</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Cut and goal review scrubber">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-cut-review.png" width="1280" height="860" loading="lazy" alt="Cut and goal review screen showing video preview with timeline scrub bar, nudge buttons, raw period bounds with Go and Set buttons, and goal timestamps" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:25%;top:72.4%" aria-label="Callout 1: Scrub and nudge video with +/- controls">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:61.5%;top:29.3%" aria-label="Callout 2: Jump to or update period start and end timestamps">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:61.5%;top:51.5%" aria-label="Callout 3: Verify goal timestamps against puck drop">3</button>
+          <button type="button" class="shot-pin" data-callout="4" style="left:82.4%;top:69.7%" aria-label="Callout 4: Save cuts and return to Studio">4</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Use the scrub timeline, speed picker (<code translate="no">1x–3x</code>), and <code translate="no">-10s..+10s</code> buttons to locate exact faceoffs.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Click <strong>Go</strong> to jump to a period bound or <strong>Set</strong> to capture the current playhead timestamp.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Confirm each goal sits inside its period segment (adjust timestamps with <strong>Set</strong> if needed).</span></li>
+          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Click <strong>Save Cuts &amp; Return to Studio</strong> to validate and update <code translate="no">.plan.json</code> + chapters.</span></li>
+        </ol>
+      </figure>
+    </div>
+  </section>
+
+  <!-- Stage 4: Render & Upload -->
+  <section class="stage-section" id="step-render-upload" data-stage-section="upload">
+    <div class="stage-head">
+      <div class="stage-title-group">
+        <span class="stage-index">04</span>
+        <h2>Render Edited Video &amp; Upload to YouTube</h2>
+      </div>
+      <div class="stage-head-right">
+        <span class="stage-dur">~2–5 min</span>
+        <button type="button" class="stage-done-btn" data-done-stage="4" aria-pressed="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+          <span>Mark done</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="split-two">
+      <div class="surface-box">
+        <h3>4A · Render edited MP4 (FFmpeg)</h3>
+        <div data-mode="studio">
+          <ul class="clean">
+            <li>Pick <strong>Render resolution</strong>: <code translate="no">Original</code> for maximum speed, or <code translate="no">1440p</code> (recommended on 720p broadcasts so YouTube allocates crisp VP9/AV1 bitrate).</li>
+            <li>Auto-selects hardware H.264 encoders (<code translate="no">h264_nvenc</code>, <code translate="no">h264_qsv</code>, <code translate="no">h264_amf</code> on Windows; <code translate="no">h264_videotoolbox</code> on macOS) with <code translate="no">libx264</code> fallback.</li>
+            <li>Persists resolution and render options straight into <code translate="no">&lt;id&gt;.plan.json</code>.</li>
+          </ul>
+        </div>
+        <div data-mode="cli">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>Render from saved plan at 1440p</span>
+              <button type="button" class="copy-btn" data-copy="npm run process -- --plan downloads/110406.plan.json --upscale 1440p">Copy</button>
+            </div>
+            <pre translate="no">npm run process -- --plan downloads/110406.plan.json --upscale 1440p</pre>
+          </div>
+          <p class="small">Swap <code translate="no">--upscale 1440p</code> for original resolution by omitting the flag.</p>
+        </div>
+        <div class="callout ok">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <div><strong>Output:</strong> <code translate="no">downloads/&lt;id&gt;.edited.mp4</code> with 8s title card, crossfades, and smooth end blur.</div>
+        </div>
+      </div>
+
+      <div class="surface-box">
+        <h3>4B · Upload to YouTube with chapters</h3>
+        <div data-mode="studio">
+          <ul class="clean">
+            <li>Preview the rendered video with clickable chapter chips to confirm each goal timestamp before uploading.</li>
+            <li>Customize <strong>Title</strong>, <strong>Privacy</strong> (<code translate="no">unlisted</code>, <code translate="no">public</code>, <code translate="no">private</code>), optional <strong>Description note</strong>, and <strong>Chapters</strong> text.</li>
+            <li>Unsaved edits stay in memory while switching Studio tabs; <strong>Save chapters</strong> writes <code translate="no">&lt;id&gt;.chapters.txt</code>, and clicking <strong>Upload to YouTube</strong> saves Title, Privacy, and Description note into <code translate="no">&lt;id&gt;.meta.json</code> (<code translate="no">uploadSettings</code>).</li>
+          </ul>
+        </div>
+        <div data-mode="cli">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>Upload edited MP4 as unlisted</span>
+              <button type="button" class="copy-btn" data-copy="npm run upload -- downloads/110406.edited.mp4 --privacy unlisted">Copy</button>
+            </div>
+            <pre translate="no">npm run upload -- downloads/110406.edited.mp4 --privacy unlisted</pre>
+          </div>
+          <p class="small">Pass <code translate="no">--privacy public</code> or <code translate="no">--privacy private</code> as needed.</p>
+        </div>
+        <div class="callout ok">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <div><strong>Writeback:</strong> Saves <code translate="no">youtubeVideoId</code> &amp; <code translate="no">youtubeUrl</code> into <code translate="no">.meta.json</code> so analytics reports link to the exact YouTube second.</div>
+        </div>
+      </div>
+    </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Edited preview &amp; YouTube upload (<code translate="no">#/game/&lt;id&gt;/upload</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Edited preview and YouTube upload">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-upload.png" width="1280" height="860" loading="lazy" alt="Studio Upload screen showing edited video player with clickable chapter timestamp chips on the left and YouTube title, privacy, note, chapters text, and Upload to YouTube button on the right" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:8.8%;top:72.5%" aria-label="Callout 1: Click chapter chips to spot-check edited timestamps">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:57.7%;top:34%" aria-label="Callout 2: Set YouTube title and privacy visibility">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:86.5%;top:79.2%" aria-label="Callout 3: Save chapters or Upload to YouTube">3</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Click any chapter chip under the player to jump straight to that period or goal in the rendered MP4.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Edit <strong>YouTube title</strong>, <strong>Privacy</strong> (<code translate="no">unlisted</code> recommended for review), and optional note.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Click <strong>Save chapters</strong> to write <code translate="no">.chapters.txt</code>, or <strong>Upload to YouTube</strong> to save Title, Privacy, and Note into <code translate="no">.meta.json</code> and upload.</span></li>
+        </ol>
+      </figure>
+    </div>
+  </section>
+
+  <!-- Stage 5: Goal Analytics -->
+  <section class="stage-section" id="step-analytics" data-stage-section="analytics">
+    <div class="stage-head">
+      <div class="stage-title-group">
+        <span class="stage-index">05</span>
+        <h2>Goal Analytics, Shot Map &amp; Export v1</h2>
+      </div>
+      <div class="stage-head-right">
+        <span class="stage-dur">~3–5 min</span>
+        <button type="button" class="stage-done-btn" data-done-stage="5" aria-pressed="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+          <span>Mark done</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="split-wide-right">
+      <div class="editorial-col">
+        <h3>Goal Validator &amp; Review workflow</h3>
+        <ol class="clean">
+          <li><strong>Find release frame:</strong> Scrub with <kbd class="kbd">Space</kbd>, <kbd class="kbd">,</kbd>/<kbd class="kbd">.</kbd> (±1 frame), <kbd class="kbd">&larr;</kbd>/<kbd class="kbd">&rarr;</kbd>, and press <kbd class="kbd">M</kbd> on shot release.</li>
+          <li><strong>Place coordinates:</strong> Calibrate 4 rink landmarks once per arena (<code translate="no">downloads/rink-calibrations.json</code>) to project video clicks automatically, or click/drag pins directly on the SVG rink.</li>
+          <li><strong>Fix arena own-goal errors:</strong> Switch <strong>Scoring team</strong> above Scorer to flip Home/Away — updates roster lists, pill colors, defending net end, AI context, and export JSON cleanly.</li>
+          <li><strong>Verify &amp; export v1:</strong> Assign <strong>Scorer / A1 / A2</strong> (optional AI analysis keeps locked pins intact), toggle <strong>Verified</strong> (<kbd class="kbd">V</kbd>), save JSON + HTML report, then click <strong>Export v1 JSON</strong> for <code translate="no">analytics-v1.schema.json</code> validation.</li>
+        </ol>
+
+        <div data-mode="studio" style="margin-top:16px">
+          <div class="callout ok">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+            <div><strong>Offline workflow:</strong> Manual validation and shot mapping work offline with zero AI keys. For offline <code translate="no">analytics-v1</code> export when <code translate="no">games.json</code> is unreachable, enter the league <strong>Game #</strong> field manually (or pass <code translate="no">--game-num &lt;n&gt;</code> in CLI).</div>
+          </div>
+        </div>
+
+        <div data-mode="cli" style="margin-top:16px">
+          <div class="code-wrap flush">
+            <div class="code-head">
+              <span>Launch Validator or run v1 export from CLI</span>
+              <button type="button" class="copy-btn" data-copy="npm run analytics -- 110406 --validate&#10;npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls --verified --game-num 88">Copy</button>
+            </div>
+            <pre translate="no">npm run analytics -- 110406 --validate
+npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls --verified --game-num 88</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Interactive Widget #3: Rink + Scoring Team Override Demo -->
+      <div class="diagram-box" style="margin-top:0" aria-labelledby="rinkTitle">
+        <div class="diagram-head">
+          <span class="diagram-title" id="rinkTitle">Interactive Rink Map &amp; Own-Goal Team Override Demo</span>
+          <span class="diagram-hint">x: -100..100 ft · y: -42.5..42.5 ft</span>
+        </div>
+
+        <div class="rink-wrap">
+          <svg class="rink-svg" viewBox="-106 -48 212 96" role="group" aria-label="Interactive hockey rink diagram">
+            <rect x="-100" y="-42.5" width="200" height="85" rx="14" fill="var(--ice-fill)" stroke="var(--ice-line)" stroke-width="1.2" />
+            <line x1="-89" y1="-41" x2="-89" y2="41" stroke="var(--ice-red)" stroke-width="0.9" />
+            <line x1="89" y1="-41" x2="89" y2="41" stroke="var(--ice-red)" stroke-width="0.9" />
+            <line x1="-25" y1="-42.5" x2="-25" y2="42.5" stroke="var(--ice-blue)" stroke-width="1.3" />
+            <line x1="25" y1="-42.5" x2="25" y2="42.5" stroke="var(--ice-blue)" stroke-width="1.3" />
+            <line x1="0" y1="-42.5" x2="0" y2="42.5" stroke="var(--ice-red)" stroke-width="1.4" />
+            <circle cx="0" cy="0" r="15" fill="none" stroke="var(--ice-blue)" stroke-width="0.9" />
+            <circle cx="-69" cy="-22" r="15" fill="none" stroke="var(--ice-red)" stroke-width="0.8" />
+            <circle cx="-69" cy="22" r="15" fill="none" stroke="var(--ice-red)" stroke-width="0.8" />
+            <circle cx="69" cy="-22" r="15" fill="none" stroke="var(--ice-red)" stroke-width="0.8" />
+            <circle cx="69" cy="22" r="15" fill="none" stroke="var(--ice-red)" stroke-width="0.8" />
+            <path d="M -89 -6 A 6 6 0 0 1 -89 6 Z" fill="var(--ice-crease)" stroke="var(--ice-red)" stroke-width="0.8" />
+            <path d="M 89 -6 A 6 6 0 0 0 89 6 Z" fill="var(--ice-crease)" stroke="var(--ice-red)" stroke-width="0.8" />
+
+            <!-- Pass vectors -->
+            <line id="passLine-g1" x1="64" y1="24" x2="77" y2="4" stroke="var(--home)" stroke-width="1.1" stroke-dasharray="2.5 2" opacity="0.85" />
+            <circle id="passDot-g1" cx="64" cy="24" r="2.2" fill="none" stroke="var(--home)" stroke-width="1.1" />
+            <line id="passLine-g2" x1="-58" y1="-16" x2="-74" y2="-5" stroke="var(--away)" stroke-width="1.1" stroke-dasharray="2.5 2" opacity="0.85" />
+            <circle id="passDot-g2" cx="-58" cy="-16" r="2.2" fill="none" stroke="var(--away)" stroke-width="1.1" />
+
+            <!-- Goal Pins -->
+            <g class="goal-pin" data-pin="g1" tabindex="0" role="button" aria-pressed="true" aria-label="Goal 1, Whalers Home wrist shot">
+              <circle class="pin-halo" cx="77" cy="4" r="7.5" fill="none" stroke="var(--accent)" stroke-width="1.3" />
+              <circle class="pin-ring" id="pinCircle-g1" cx="77" cy="4" r="5.2" fill="var(--home)" stroke="var(--pin-ring)" stroke-width="1.3" />
+              <text x="77" y="5.6" text-anchor="middle" fill="var(--on-solid)" font-size="4.8" font-weight="600" font-family="IBM Plex Mono, monospace">1</text>
+            </g>
+            <g class="goal-pin" data-pin="g2" tabindex="0" role="button" aria-pressed="false" aria-label="Goal 2, Sk8Balls Away snap shot">
+              <circle class="pin-halo" cx="-74" cy="-5" r="7.5" fill="none" stroke="var(--accent)" stroke-width="1.3" />
+              <circle class="pin-ring" id="pinCircle-g2" cx="-74" cy="-5" r="5.2" fill="var(--away-solid)" stroke="var(--pin-ring)" stroke-width="1.3" />
+              <text x="-74" y="-3.4" text-anchor="middle" fill="var(--on-solid)" font-size="4.8" font-weight="600" font-family="IBM Plex Mono, monospace">2</text>
+            </g>
+            <g class="goal-pin" data-pin="g3" tabindex="0" role="button" aria-pressed="false" aria-label="Goal 3, Whalers Home one-timer">
+              <circle class="pin-halo" cx="56" cy="-19" r="7.5" fill="none" stroke="var(--accent)" stroke-width="1.3" />
+              <circle class="pin-ring" id="pinCircle-g3" cx="56" cy="-19" r="5.2" fill="var(--home)" stroke="var(--pin-ring)" stroke-width="1.3" />
+              <text x="56" y="-17.4" text-anchor="middle" fill="var(--on-solid)" font-size="4.8" font-weight="600" font-family="IBM Plex Mono, monospace">3</text>
+            </g>
+          </svg>
+
+          <div class="pin-detail" id="pinDetailBox">
+            <div class="pin-header">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px;font-weight:600" id="pinTitle">
+                  <span class="team-dot home" id="pinTeamDot"></span>
+                  <span id="pinTitleText">G1 · Home (Whalers)</span>
+                </div>
+                <div class="small" id="pinSub">Wrist shot · Low slot · Verified</div>
+              </div>
+            </div>
+
+            <dl class="pin-kv">
+              <dt>Shot (x, y)</dt><dd id="pinShot">(77.0, 4.0)</dd>
+              <dt>Pass origin</dt><dd id="pinPass">(64.0, 24.0)</dd>
+              <dt>Metrics</dt><dd id="pinMetrics">12.6 ft · 18.4° · xG 0.223</dd>
+              <dt>Target net</dt><dd id="pinNet">East net (+89, 0)</dd>
+            </dl>
+
+            <div class="pin-demo-bar">
+              <button type="button" class="sm" id="btnFlipTeam" aria-pressed="false">Flip Scoring Team (Demo Own-Goal Fix)</button>
+              <pre class="pin-json" id="pinJsonPreview" translate="no">{
+  "goalIndex": 1,
+  "scoringTeam": "Whalers",
+  "side": "home",
+  "overridden": false
+}</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div data-mode="studio">
+      <figure class="shot-card" data-shot-card>
+        <div class="shot-bar">
+          <span class="shot-title">Studio UI · Goal Validator &amp; Review (<code translate="no">/game/&lt;id&gt;/analytics/</code>)</span>
+          <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Goal Validator and Review">Zoom</button>
+        </div>
+        <div class="shot-stage">
+          <img class="shot-img" src="screenshots/studio-analytics.png" width="1280" height="1107" loading="lazy" alt="Goal Validator and Review screen showing goal pills, calibrated video player, Mark shot frame button, interactive rink with shot and pass pins, Scoring team dropdown, Scorer and Assist selectors, and Export v1 JSON button" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:4.5%;top:29%" aria-label="Callout 1: Mark shot frame and calibrate net">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:60%;top:41%" aria-label="Callout 2: Place or inspect shot and pass pins on the SVG rink">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:59.5%;top:58.5%" aria-label="Callout 3: Flip Scoring team if the arena misattributed an own goal">3</button>
+          <button type="button" class="shot-pin" data-callout="4" style="left:13%;top:15%" aria-label="Callout 4: Save report or Export v1 JSON">4</button>
+        </div>
+        <ol class="shot-legend">
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Scrub to puck release, press <kbd class="kbd">M</kbd> (<strong>Mark shot frame</strong>), and click the shooter on calibrated ice.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Place or fine-tune shot &amp; pass pins directly on the SVG rink and toggle <strong>Verified</strong> (<kbd class="kbd">V</kbd>).</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Use <strong>Scoring team</strong> to correct own-goal / arena scoring attribution before assigning Scorer &amp; Assists.</span></li>
+          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Click <strong>Save &amp; generate report</strong> for the HTML heatmap and <strong>Export v1 JSON</strong> for league submission.</span></li>
+        </ol>
+      </figure>
+    </div>
+
+    <!-- Peak-End Completion Bar -->
+    <div class="completion-bar" id="completionBar">
+      <div class="completion-copy">
+        <span class="status-pill mono" id="completionPill">0 / 6</span>
+        <span id="completionMsg">Check off each stage as you run through game night to track where you left off.</span>
+      </div>
+      <button type="button" class="sm" id="btnClearDoneFooter" hidden>Reset progress</button>
+    </div>
+  </section>
+
+  <!-- Reference: Files & Artifacts -->
+  <section class="stage-section" id="files" data-stage-section="files">
+    <div class="stage-head">
+      <div class="stage-title-group">
+        <span class="stage-index">REF</span>
+        <h2>Generated Files &amp; Directory Map</h2>
+      </div>
+      <span class="caption mono" id="filesCount">Showing 11 of 11 files</span>
+    </div>
+
+    <div class="filter-bar">
+      <div class="chip-row" role="group" aria-label="Filter artifacts by stage">
+        <button type="button" class="filter-chip" data-file-cat="all" aria-pressed="true">All</button>
+        <button type="button" class="filter-chip" data-file-cat="auth" aria-pressed="false">Auth</button>
+        <button type="button" class="filter-chip" data-file-cat="download" aria-pressed="false">Download</button>
+        <button type="button" class="filter-chip" data-file-cat="process" aria-pressed="false">Process</button>
+        <button type="button" class="filter-chip" data-file-cat="upload" aria-pressed="false">Upload</button>
+        <button type="button" class="filter-chip" data-file-cat="analytics" aria-pressed="false">Analytics</button>
+      </div>
+      <div class="search-group">
+        <label class="small" for="fileFilterInput">Search</label>
+        <input id="fileFilterInput" class="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Filter files, e.g. plan.json…" />
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="tbl" id="filesTable">
+        <thead>
+          <tr><th>File</th><th>Created in</th><th>Contains &amp; Purpose</th></tr>
+        </thead>
+        <tbody id="filesTbody">
+          <tr data-cats="auth"><td><code translate="no">.auth/browser-profile/</code></td><td>Stage 0 (Login)</td><td>Persistent Chromium cookies for <code translate="no">blackbearsports.tv</code> (gitignored; never commit).</td></tr>
+          <tr data-cats="auth upload"><td><code translate="no">.auth/youtube-client.json</code> &amp; <code translate="no">youtube-token.json</code></td><td>Stage 0 (YT Auth)</td><td>Google OAuth Desktop client JSON + local refresh token used for uploads.</td></tr>
+          <tr data-cats="auth analytics process"><td><code translate="no">.auth/ai.json</code></td><td>Stage 0 (Optional)</td><td>Priority-ordered AI provider keys &amp; model lists (Gemini, OpenRouter, Z.ai).</td></tr>
+          <tr data-cats="download"><td><code translate="no">downloads/&lt;id&gt;.mp4</code></td><td>Stage 1 (Download)</td><td>Full raw broadcast stream captured from BlackBear TV.</td></tr>
+          <tr data-cats="download upload"><td><code translate="no">downloads/&lt;id&gt;.meta.json</code></td><td>Stage 1, 4B</td><td>Teams, date, TimeToScore scoring summary, YouTube URL, saved <code translate="no">uploadSettings</code>.</td></tr>
+          <tr data-cats="process upload"><td><code translate="no">downloads/&lt;id&gt;.plan.json</code></td><td>Stage 2, 3, 4A</td><td>Period cut intervals, raw/edited goal timestamps, transition/blur/1440p render choices.</td></tr>
+          <tr data-cats="process upload"><td><code translate="no">downloads/&lt;id&gt;.chapters.txt</code></td><td>Stage 2, 3, 4B</td><td>YouTube description timestamps (<code translate="no">MM:SS Goal - Team (score) - Scorer</code>).</td></tr>
+          <tr data-cats="process upload"><td><code translate="no">downloads/&lt;id&gt;.edited.mp4</code></td><td>Stage 4A (Render)</td><td>Cut, titled, crossfaded, and end-blurred MP4 uploaded to YouTube.</td></tr>
+          <tr data-cats="analytics"><td><code translate="no">downloads/&lt;id&gt;.annotations.json</code></td><td>Stage 5 (Analytics)</td><td>Manual release frames, locked rink coordinates, pass origins, and scoring-team overrides.</td></tr>
+          <tr data-cats="analytics"><td><code translate="no">downloads/&lt;id&gt;.analytics.json</code> &amp; <code translate="no">.html</code></td><td>Stage 5 (Analytics)</td><td>Complete game analytics dataset + standalone interactive rink heatmap report.</td></tr>
+          <tr data-cats="analytics"><td><code translate="no">downloads/&lt;num&gt;-&lt;slug&gt;.json</code></td><td>Stage 5 (Export v1)</td><td>Schema-validated <code translate="no">analytics-v1</code> JSON ready for <code translate="no">seasons/&lt;season&gt;/analytics/</code>.</td></tr>
+        </tbody>
+      </table>
+
+      <div class="empty-state" id="filesEmpty" hidden>
+        <h3>No matching files</h3>
+        <p id="filesEmptyMsg">No artifacts match your current filter.</p>
+        <button type="button" class="sm" id="btnClearFileFilters">Clear filters</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Reference: Shortcuts & Quick Fixes -->
+  <section class="stage-section" id="shortcuts" data-stage-section="shortcuts">
+    <div class="stage-head">
+      <div class="stage-title-group">
+        <span class="stage-index">HELP</span>
+        <h2>Goal Validator Shortcuts &amp; Common Fixes</h2>
+      </div>
+    </div>
+
+    <div class="split-refs">
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead>
+            <tr><th>Key</th><th>Validator action</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd class="kbd">Space</kbd></td><td>Play / pause clip</td></tr>
+            <tr><td><kbd class="kbd">,</kbd> / <kbd class="kbd">.</kbd></td><td>Step 1 frame backward / forward (±0.04s)</td></tr>
+            <tr><td><kbd class="kbd">&larr;</kbd> / <kbd class="kbd">&rarr;</kbd></td><td>Jump ±0.5s (hold <kbd class="kbd">Shift</kbd> for ±0.1s)</td></tr>
+            <tr><td><kbd class="kbd">M</kbd></td><td>Mark current frame as shot release</td></tr>
+            <tr><td><kbd class="kbd">V</kbd></td><td>Toggle Verified on active goal</td></tr>
+            <tr><td><kbd class="kbd">[</kbd> / <kbd class="kbd">]</kbd></td><td>Previous / next goal</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="fix-list">
+        <div class="fix-item">
+          <div class="fix-symptom">Download finds no HLS stream</div>
+          <p class="fix-body">BlackBear session cookies expired. Re-run <strong>Open BlackBear login</strong> in Studio Setup (or <code translate="no">npm run login</code>) and retry download.</p>
+        </div>
+        <div class="fix-item">
+          <div class="fix-symptom">Own goal or wrong team credited</div>
+          <p class="fix-body">Open <strong>Goal Validator &amp; Review</strong> and flip the <strong>Scoring team</strong> dropdown — rosters, net end, and <code translate="no">analytics-v1</code> export update together.</p>
+        </div>
+        <div class="fix-item">
+          <div class="fix-symptom">macOS render fails on intro title filter</div>
+          <p class="fix-body">Standard Homebrew <code translate="no">ffmpeg</code> lacks <code translate="no">libfreetype</code>. Run <code translate="no">brew install ffmpeg-full</code> and confirm <code translate="no">drawtext supported</code> via setup check.</p>
+        </div>
+        <div class="fix-item">
+          <div class="fix-symptom"><code translate="no">Error 403: access_denied</code> during YouTube auth</div>
+          <p class="fix-body">Your Google account isn't listed as a Test User for the OAuth app. Add your Gmail under <strong>Google Auth Platform → Audience → Test users</strong> and retry authorization.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="guide-footer">
+    <span>Foundry Hockey Studio Workflow Guide · Static HTML + local screenshots · Open from a local checkout via <code translate="no">file://</code></span>
+    <a href="#main-content">Back to top</a>
+  </footer>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite" aria-hidden="true">
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+  <span id="toastText">Copied</span>
+</div>
+
+<dialog class="lightbox" id="shotLightbox" aria-labelledby="lightboxTitle">
+  <div class="lightbox-head">
+    <span class="shot-title" id="lightboxTitle">Studio screenshot</span>
+    <button type="button" class="sm" id="btnCloseLightbox">Close</button>
+  </div>
+  <div class="lightbox-body" id="lightboxBody"></div>
+</dialog>
+
+<script>
+const THEME_KEY = 'foundry-studio-theme';
+const OS_KEY = 'foundry-guide-os';
+const MODE_KEY = 'foundry-guide-mode';
+const CHECKLIST_KEY = 'foundry-guide-done-v1';
+
+const SUN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>';
+const MOON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+
+const liveStatus = document.getElementById('liveStatus');
+function announce(msg) {
+  if (!liveStatus) return;
+  liveStatus.textContent = '';
+  setTimeout(() => { liveStatus.textContent = msg; }, 20);
+}
+
+// Toast with WCAG 2.2.1 pause on hover/focus
+const toastEl = document.getElementById('toast');
+const toastText = document.getElementById('toastText');
+let toastTimer = null;
+let toastRemaining = 0;
+let toastStartedAt = 0;
+
+function hideToast() {
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  if (toastEl) {
+    toastEl.classList.remove('show');
+    toastEl.setAttribute('aria-hidden', 'true');
+  }
+}
+
+function scheduleToastHide(ms) {
+  clearTimeout(toastTimer);
+  toastRemaining = ms;
+  toastStartedAt = Date.now();
+  toastTimer = setTimeout(hideToast, ms);
+}
+
+function showToast(msg) {
+  if (!toastEl || !toastText) return;
+  toastText.textContent = msg;
+  toastEl.classList.add('show');
+  toastEl.setAttribute('aria-hidden', 'false');
+  scheduleToastHide(2200);
+}
+
+if (toastEl) {
+  toastEl.addEventListener('mouseenter', () => {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+      toastRemaining = Math.max(400, toastRemaining - (Date.now() - toastStartedAt));
+    }
+  });
+  toastEl.addEventListener('mouseleave', () => {
+    if (toastEl.classList.contains('show')) scheduleToastHide(toastRemaining || 1200);
+  });
+}
+
+// URL state sync (safe on file://)
+function getParam(key) {
+  try {
+    return new URLSearchParams(window.location.search).get(key);
+  } catch {
+    return null;
+  }
+}
+
+function syncUrlState(mode, os) {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('mode', mode);
+    url.searchParams.set('os', os);
+    history.replaceState(null, '', url.toString());
+  } catch {
+    // Expected on some file:// origins
+  }
+}
+
+// Theme toggle + <meta name="theme-color">
+function applyTheme(t) {
+  const theme = t === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', theme);
+  const meta = document.getElementById('themeColorMeta');
+  if (meta) meta.setAttribute('content', theme === 'light' ? '#fafafa' : '#141415');
+  const btn = document.getElementById('btnTheme');
+  if (btn) btn.innerHTML = theme === 'light' ? (MOON_SVG + '<span>Dark</span>') : (SUN_SVG + '<span>Light</span>');
+}
+
+function getInitialTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {}
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+applyTheme(getInitialTheme());
+document.getElementById('btnTheme')?.addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+  const next = cur === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+  try { localStorage.setItem(THEME_KEY, next); } catch {}
+  announce('Switched to ' + next + ' theme');
+});
+
+// Global OS & Workflow Mode state
+let curMode = 'studio';
+let curOs = 'win';
+
+function applyMode(mode, persist) {
+  curMode = mode === 'cli' ? 'cli' : 'studio';
+  document.body.classList.toggle('mode-cli', curMode === 'cli');
+  document.querySelectorAll('[data-set-mode]').forEach((b) => {
+    b.setAttribute('aria-pressed', b.dataset.setMode === curMode ? 'true' : 'false');
+  });
+  if (persist) {
+    try { localStorage.setItem(MODE_KEY, curMode); } catch {}
+    syncUrlState(curMode, curOs);
+    announce('Switched guide to ' + (curMode === 'cli' ? 'CLI commands' : 'Studio UI instructions'));
+  }
+}
+
+function applyOs(osName, persist) {
+  curOs = osName === 'mac' ? 'mac' : 'win';
+  document.body.classList.toggle('os-mac', curOs === 'mac');
+  document.querySelectorAll('[data-os]').forEach((b) => {
+    b.setAttribute('aria-pressed', b.dataset.os === curOs ? 'true' : 'false');
+  });
+  if (persist) {
+    try { localStorage.setItem(OS_KEY, curOs); } catch {}
+    syncUrlState(curMode, curOs);
+    announce('Switched setup instructions to ' + (curOs === 'mac' ? 'macOS' : 'Windows'));
+  }
+}
+
+(function initGlobalToggles() {
+  const paramMode = getParam('mode');
+  const paramOs = getParam('os');
+
+  let startMode = 'studio';
+  if (paramMode === 'cli' || paramMode === 'studio') startMode = paramMode;
+  else {
+    try {
+      const savedMode = localStorage.getItem(MODE_KEY);
+      if (savedMode === 'cli' || savedMode === 'studio') startMode = savedMode;
+    } catch {}
+  }
+
+  let startOs = 'win';
+  if (paramOs === 'mac' || paramOs === 'win') startOs = paramOs;
+  else {
+    try {
+      const savedOs = localStorage.getItem(OS_KEY);
+      if (savedOs === 'mac' || savedOs === 'win') startOs = savedOs;
+      else if (navigator.platform && /mac/i.test(navigator.platform)) startOs = 'mac';
+    } catch {}
+  }
+
+  applyMode(startMode, false);
+  applyOs(startOs, false);
+
+  document.querySelectorAll('[data-set-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => applyMode(btn.dataset.setMode, true));
+  });
+  document.querySelectorAll('[data-os]').forEach((btn) => {
+    btn.addEventListener('click', () => applyOs(btn.dataset.os, true));
+  });
+})();
+
+// Copy buttons with file:// fallback and visible text-selection fallback
+function copyViaTextarea(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  ta.style.top = '0';
+  document.body.appendChild(ta);
+  ta.focus({ preventScroll: true });
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch {}
+  document.body.removeChild(ta);
+  return ok;
+}
+
+document.querySelectorAll('.copy-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const text = btn.getAttribute('data-copy') || '';
+    const prev = btn.textContent;
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) copied = copyViaTextarea(text);
+
+    if (copied) {
+      btn.textContent = 'Copied';
+      showToast('Copied command to clipboard');
+      setTimeout(() => { btn.textContent = prev; }, 1400);
+      return;
+    }
+
+    const pre = btn.closest('.code-wrap')?.querySelector('pre');
+    if (pre && window.getSelection && document.createRange) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }
+    btn.textContent = 'Selected';
+    showToast('Command selected — press Ctrl+C');
+    setTimeout(() => { btn.textContent = prev; }, 1800);
+  });
+});
+
+// Connected Pipeline Progress Rail & Checklist
+const TOTAL_STAGES = 6;
+let doneStages = new Set();
+
+function loadDoneStages() {
+  try {
+    const raw = localStorage.getItem(CHECKLIST_KEY);
+    if (!raw) return;
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr)) {
+      doneStages = new Set(arr.filter((n) => Number.isInteger(n) && n >= 0 && n < TOTAL_STAGES));
+    }
+  } catch {}
+}
+
+function saveDoneStages() {
+  try {
+    localStorage.setItem(CHECKLIST_KEY, JSON.stringify([...doneStages].sort()));
+  } catch {}
+}
+
+function renderChecklist() {
+  const count = doneStages.size;
+  const pct = Math.round((count / TOTAL_STAGES) * 100);
+
+  const label = document.getElementById('railProgressLabel');
+  if (label) label.textContent = `${count} of ${TOTAL_STAGES} stages complete`;
+  const fill = document.getElementById('railBarFill');
+  if (fill) fill.style.width = `${pct}%`;
+
+  const btnReset = document.getElementById('btnResetChecklist');
+  const btnClearFooter = document.getElementById('btnClearDoneFooter');
+  if (btnReset) btnReset.hidden = count === 0;
+  if (btnClearFooter) btnClearFooter.hidden = count === 0;
+
+  document.querySelectorAll('[data-node]').forEach((nodeEl) => {
+    const idx = Number(nodeEl.getAttribute('data-node'));
+    const parentStep = nodeEl.closest('.rail-step');
+    const isDone = doneStages.has(idx);
+    if (parentStep) parentStep.classList.toggle('is-done', isDone);
+    nodeEl.textContent = isDone ? '✓' : String(idx);
+  });
+
+  document.querySelectorAll('[data-done-stage]').forEach((btn) => {
+    const idx = Number(btn.getAttribute('data-done-stage'));
+    const isDone = doneStages.has(idx);
+    btn.setAttribute('aria-pressed', isDone ? 'true' : 'false');
+    const txt = btn.querySelector('span');
+    if (txt) txt.textContent = isDone ? 'Completed' : 'Mark done';
+  });
+
+  const bar = document.getElementById('completionBar');
+  const pill = document.getElementById('completionPill');
+  const msg = document.getElementById('completionMsg');
+  if (pill) pill.textContent = `${count} / ${TOTAL_STAGES}`;
+  if (bar && msg) {
+    const allDone = count === TOTAL_STAGES;
+    bar.classList.toggle('all-done', allDone);
+    if (pill) pill.classList.toggle('kept', allDone);
+    msg.textContent = allDone
+      ? 'All 6 stages complete — ready for league analytics upload.'
+      : 'Check off each stage as you run through game night to track where you left off.';
+  }
+}
+
+loadDoneStages();
+renderChecklist();
+
+document.querySelectorAll('[data-done-stage]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const idx = Number(btn.getAttribute('data-done-stage'));
+    if (doneStages.has(idx)) {
+      doneStages.delete(idx);
+      announce(`Stage ${idx} marked incomplete`);
+    } else {
+      doneStages.add(idx);
+      announce(`Stage ${idx} marked complete`);
+    }
+    saveDoneStages();
+    renderChecklist();
+  });
+});
+
+function clearAllDone() {
+  doneStages.clear();
+  saveDoneStages();
+  renderChecklist();
+  announce('Pipeline checklist reset');
+}
+document.getElementById('btnResetChecklist')?.addEventListener('click', clearAllDone);
+document.getElementById('btnClearDoneFooter')?.addEventListener('click', clearAllDone);
+
+// Scroll-spy for topbar nav + pipeline rail
+const railByKey = new Map();
+document.querySelectorAll('[data-rail]').forEach((el) => {
+  railByKey.set(el.getAttribute('data-rail'), el);
+});
+const navByKey = new Map();
+document.querySelectorAll('[data-nav]').forEach((el) => {
+  navByKey.set(el.getAttribute('data-nav'), el);
+});
+
+if ('IntersectionObserver' in window) {
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const key = entry.target.getAttribute('data-stage-section');
+      if (!key) continue;
+
+      if (railByKey.has(key)) {
+        railByKey.forEach((el, k) => {
+          if (k === key) el.setAttribute('aria-current', 'step');
+          else el.removeAttribute('aria-current');
+        });
+      }
+
+      const navKey = ['download', 'analyze', 'validate', 'upload', 'analytics'].includes(key) ? 'pipeline' : key;
+      if (navByKey.has(navKey)) {
+        navByKey.forEach((el, k) => {
+          if (k === navKey) el.setAttribute('aria-current', 'location');
+          else el.removeAttribute('aria-current');
+        });
+      }
+    }
+  }, { rootMargin: '-28% 0px -60% 0px', threshold: 0 });
+
+  document.querySelectorAll('[data-stage-section]').forEach((sec) => observer.observe(sec));
+}
+
+// Interactive Widget #1: Timeline Inspector
+const TIMELINE_DATA = {
+  warmup: {
+    name: 'Pre-game Warmup',
+    badge: 'Dropped',
+    kind: 'dropped',
+    desc: 'Skated warmups and Zamboni flood before Period 1 clock starts are excluded from the output plan.',
+    times: 'Raw 00:00 – 08:14 → Omitted from edited MP4',
+  },
+  p1: {
+    name: 'Period 1',
+    badge: 'Kept + 8s Intro Title',
+    kind: 'kept',
+    desc: 'Input-level demuxer seek extracts clean P1 footage and burns in an 8-second date, league, and matchup card at 0:00.',
+    times: 'Raw 08:14 – 27:42 → Edited 00:00 – 19:28',
+  },
+  int1: {
+    name: '1st Intermission → Crossfade',
+    badge: '1s Crossfade',
+    kind: 'fx',
+    desc: 'Dead ice time is dropped and replaced with a smooth 1-second video/audio crossfade into Period 2.',
+    times: 'Raw 27:42 – 36:10 → Edited 1s blend @ 19:28',
+  },
+  p2: {
+    name: 'Period 2',
+    badge: 'Kept',
+    kind: 'kept',
+    desc: 'Extracted via fast seek and concatenated cleanly; goal timestamps inside P2 shift automatically to match edited runtime.',
+    times: 'Raw 36:10 – 55:19 → Edited 19:27 – 38:36',
+  },
+  int2: {
+    name: '2nd Intermission → Crossfade',
+    badge: '1s Crossfade',
+    kind: 'fx',
+    desc: 'Intermission clock gap removed; seamless 1-second crossfade joins Period 2 to Period 3.',
+    times: 'Raw 55:19 – 63:05 → Edited 1s blend @ 38:36',
+  },
+  p3: {
+    name: 'Period 3 + Handshake & End Blur',
+    badge: 'Kept + 1.5s Blur',
+    kind: 'kept',
+    desc: 'Includes 60 seconds after the final buzzer for the handshake line, closing with a 1.5-second smooth blur and audio fade.',
+    times: 'Raw 63:05 – 84:12 → Edited 38:35 – 59:42',
+  },
+  nextgame: {
+    name: 'Following Game',
+    badge: 'Dropped',
+    kind: 'dropped',
+    desc: 'Team-name scoreboard cropping detects the matchup change and trims off any subsequent game on the rink feed.',
+    times: 'Raw 84:12 – 91:30 → Omitted from edited MP4',
+  },
+};
+
+function selectTimeline(key) {
+  const item = TIMELINE_DATA[key];
+  if (!item) return;
+
+  document.querySelectorAll('[data-tl]').forEach((seg) => {
+    const match = seg.getAttribute('data-tl') === key;
+    seg.classList.toggle('is-dim', !match);
+    if (seg.getAttribute('role') === 'button') {
+      seg.setAttribute('aria-pressed', match ? 'true' : 'false');
+    }
+  });
+
+  document.getElementById('tlName').textContent = item.name;
+  const badge = document.getElementById('tlBadge');
+  badge.textContent = item.badge;
+  badge.className = 'status-pill ' + item.kind;
+  document.getElementById('tlDesc').textContent = item.desc;
+  document.getElementById('tlTimes').textContent = item.times;
+}
+
+document.querySelectorAll('.tl-seg[data-tl]').forEach((seg) => {
+  seg.addEventListener('click', () => selectTimeline(seg.getAttribute('data-tl')));
+  if (seg.getAttribute('role') === 'button') {
+    seg.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectTimeline(seg.getAttribute('data-tl'));
+      }
+    });
+  }
+});
+
+// Interactive Widget #2: Cut Review Save Simulator
+let cutSaveSim = false;
+document.getElementById('btnSimSaveCut')?.addEventListener('click', () => {
+  cutSaveSim = !cutSaveSim;
+  const box = document.getElementById('cutReviewStatus');
+  if (!box) return;
+  box.classList.toggle('is-saved', cutSaveSim);
+  if (cutSaveSim) {
+    box.innerHTML = '<strong>Validated &amp; Saved:</strong> 3 segments verified within duration; Goal 1 remapped to <code>06:03</code>; wrote <code>downloads/110406.plan.json</code> and regenerated <code>downloads/110406.chapters.txt</code>.';
+    announce('Simulated cut validation saved');
+  } else {
+    box.innerHTML = 'Click <strong>Simulate Save &amp; Remap</strong> to preview what Studio writes when bounds are saved.';
+  }
+});
+
+// Interactive Widget #3: Rink Pins + Own-Goal Team Override Demo
+// Mirrors computeShotMetrics() in src/analytics-ui.mjs using normalized attacking-end coordinates
+function computeDemoShotMetrics(shotLoc, shotType) {
+  const dx = 89 - Math.abs(Number(shotLoc.x));
+  const dy = Number(shotLoc.y);
+  const distanceFt = Number(Math.hypot(dx, dy).toFixed(1));
+  const angleDeg = Number(((Math.atan2(Math.abs(dy), Math.max(0.5, dx)) * 180) / Math.PI).toFixed(1));
+  let xg = 1 / (1 + Math.exp(0.11 * distanceFt + 0.025 * angleDeg - 0.6));
+  const t = String(shotType || '').toLowerCase();
+  if (t === 'empty-net') xg = 0.98;
+  else if (t === 'rebound' || t === 'breakaway') xg *= 1.4;
+  else if (t === 'tip-in' || t === 'wraparound') xg *= 1.2;
+  else if (t === 'slap') xg *= 0.9;
+  xg = Number(Math.max(0.01, Math.min(0.99, xg)).toFixed(3));
+  return `${distanceFt} ft · ${angleDeg}° · xG ${xg}`;
+}
+
+const SAMPLE_PINS = {
+  g1: {
+    goalIndex: 1,
+    side: 'home',
+    homeTeam: 'Whalers',
+    awayTeam: 'Sk8Balls',
+    type: 'Wrist shot · Low slot · Verified',
+    shotType: 'wrist',
+    shotLoc: { x: 77.0, y: 4.0 },
+    shot: '(77.0, 4.0)',
+    pass: '(64.0, 24.0)',
+    overridden: false,
+  },
+  g2: {
+    goalIndex: 2,
+    side: 'away',
+    homeTeam: 'Whalers',
+    awayTeam: 'Sk8Balls',
+    type: 'Snap shot · Left circle · Arena misattributed own goal',
+    shotType: 'snap',
+    shotLoc: { x: -74.0, y: -5.0 },
+    shot: '(-74.0, -5.0)',
+    pass: '(-58.0, -16.0)',
+    overridden: false,
+  },
+  g3: {
+    goalIndex: 3,
+    side: 'home',
+    homeTeam: 'Whalers',
+    awayTeam: 'Sk8Balls',
+    type: 'One-timer · Right circle · Verified',
+    shotType: 'one-timer',
+    shotLoc: { x: 56.0, y: -19.0 },
+    shot: '(56.0, -19.0)',
+    pass: 'Unassisted',
+    overridden: false,
+  },
+};
+
+let activePinKey = 'g1';
+
+function renderActivePin() {
+  const p = SAMPLE_PINS[activePinKey];
+  if (!p) return;
+
+  const isHome = p.side === 'home';
+  const teamName = isHome ? p.homeTeam : p.awayTeam;
+  const sideLabel = isHome ? 'Home' : 'Away';
+
+  const dot = document.getElementById('pinTeamDot');
+  if (dot) dot.className = 'team-dot ' + (isHome ? 'home' : 'away');
+
+  document.getElementById('pinTitleText').textContent = `G${p.goalIndex} · ${sideLabel} (${teamName})`;
+  document.getElementById('pinSub').textContent = p.type + (p.overridden ? ' · Overridden' : '');
+  document.getElementById('pinShot').textContent = p.shot;
+  document.getElementById('pinPass').textContent = p.pass;
+  document.getElementById('pinMetrics').textContent = computeDemoShotMetrics(p.shotLoc, p.shotType);
+  document.getElementById('pinNet').textContent = isHome ? 'East net (+89, 0)' : 'West net (-89, 0)';
+
+  const flipBtn = document.getElementById('btnFlipTeam');
+  if (flipBtn) flipBtn.setAttribute('aria-pressed', p.overridden ? 'true' : 'false');
+
+  const jsonPreview = document.getElementById('pinJsonPreview');
+  if (jsonPreview) {
+    jsonPreview.textContent = JSON.stringify({
+      goalIndex: p.goalIndex,
+      scoringTeam: teamName,
+      side: p.side,
+      overridden: p.overridden,
+    }, null, 2);
+  }
+
+  // Update SVG pin & pass vector color live
+  for (const key of ['g1', 'g2', 'g3']) {
+    const item = SAMPLE_PINS[key];
+    const strokeVar = item.side === 'home' ? 'var(--home)' : 'var(--away)';
+    const fillVar = item.side === 'home' ? 'var(--home)' : 'var(--away-solid)';
+    const c = document.getElementById('pinCircle-' + key);
+    if (c) c.setAttribute('fill', fillVar);
+    const pl = document.getElementById('passLine-' + key);
+    if (pl) pl.setAttribute('stroke', strokeVar);
+    const pd = document.getElementById('passDot-' + key);
+    if (pd) pd.setAttribute('stroke', strokeVar);
+
+    const gEl = document.querySelector(`.goal-pin[data-pin="${key}"]`);
+    if (gEl) gEl.setAttribute('aria-pressed', key === activePinKey ? 'true' : 'false');
+  }
+}
+
+document.querySelectorAll('.goal-pin[data-pin]').forEach((pin) => {
+  const pick = () => {
+    activePinKey = pin.getAttribute('data-pin') || 'g1';
+    renderActivePin();
+  };
+  pin.addEventListener('click', pick);
+  pin.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      pick();
+    }
+  });
+});
+
+document.getElementById('btnFlipTeam')?.addEventListener('click', () => {
+  const p = SAMPLE_PINS[activePinKey];
+  if (!p) return;
+  p.side = p.side === 'home' ? 'away' : 'home';
+  p.overridden = !p.overridden;
+  renderActivePin();
+  const teamName = p.side === 'home' ? p.homeTeam : p.awayTeam;
+  announce(`Goal ${p.goalIndex} scoring team switched to ${teamName}`);
+});
+
+renderActivePin();
+
+// Generated Files Filter + Empty State
+let activeFileCat = 'all';
+const fileInput = document.getElementById('fileFilterInput');
+const fileRows = Array.from(document.querySelectorAll('#filesTbody tr'));
+
+function applyFileFilter() {
+  const q = (fileInput ? fileInput.value : '').trim().toLowerCase();
+  let visible = 0;
+
+  for (const row of fileRows) {
+    const cats = (row.getAttribute('data-cats') || '').split(/\s+/);
+    const matchesCat = activeFileCat === 'all' || cats.includes(activeFileCat);
+    const matchesQuery = !q || row.textContent.toLowerCase().includes(q);
+    const show = matchesCat && matchesQuery;
+    row.hidden = !show;
+    if (show) visible++;
+  }
+
+  const countEl = document.getElementById('filesCount');
+  if (countEl) countEl.textContent = `Showing ${visible} of ${fileRows.length} files`;
+
+  const tableEl = document.getElementById('filesTable');
+  const emptyEl = document.getElementById('filesEmpty');
+  const emptyMsg = document.getElementById('filesEmptyMsg');
+  if (tableEl) tableEl.hidden = visible === 0;
+  if (emptyEl) emptyEl.hidden = visible > 0;
+  if (emptyMsg && visible === 0) {
+    emptyMsg.textContent = q
+      ? `No generated files match "${fileInput.value.trim()}" in the selected stage.`
+      : 'No generated files match the selected stage filter.';
+  }
+}
+
+document.querySelectorAll('[data-file-cat]').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    activeFileCat = chip.getAttribute('data-file-cat') || 'all';
+    document.querySelectorAll('[data-file-cat]').forEach((c) => {
+      c.setAttribute('aria-pressed', c === chip ? 'true' : 'false');
+    });
+    applyFileFilter();
+  });
+});
+
+fileInput?.addEventListener('input', applyFileFilter);
+
+document.getElementById('btnClearFileFilters')?.addEventListener('click', () => {
+  activeFileCat = 'all';
+  if (fileInput) fileInput.value = '';
+  document.querySelectorAll('[data-file-cat]').forEach((c) => {
+    c.setAttribute('aria-pressed', c.getAttribute('data-file-cat') === 'all' ? 'true' : 'false');
+  });
+  applyFileFilter();
+  fileInput?.focus();
+});
+
+// Annotated Screenshot Pin <-> Legend Highlight & Lightbox
+function bindCalloutSync(container) {
+  if (!container) return;
+  const pins = container.querySelectorAll('.shot-pin[data-callout]');
+  const items = container.querySelectorAll('.shot-legend-item[data-callout]');
+  const setActive = (id) => {
+    pins.forEach((p) => p.classList.toggle('is-active', Boolean(id) && p.dataset.callout === id));
+    items.forEach((li) => li.classList.toggle('is-active', Boolean(id) && li.dataset.callout === id));
+  };
+  pins.forEach((pin) => {
+    pin.addEventListener('mouseenter', () => setActive(pin.dataset.callout));
+    pin.addEventListener('mouseleave', () => setActive(''));
+    pin.addEventListener('focus', () => setActive(pin.dataset.callout));
+    pin.addEventListener('blur', () => setActive(''));
+    pin.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setActive(pin.dataset.callout);
+    });
+  });
+  items.forEach((item) => {
+    item.addEventListener('mouseenter', () => setActive(item.dataset.callout));
+    item.addEventListener('mouseleave', () => setActive(''));
+  });
+}
+
+const lightbox = document.getElementById('shotLightbox');
+const lightboxTitle = document.getElementById('lightboxTitle');
+const lightboxBody = document.getElementById('lightboxBody');
+const btnCloseLightbox = document.getElementById('btnCloseLightbox');
+let lastLightboxTrigger = null;
+
+function openShotLightbox(card, triggerEl) {
+  if (!lightbox || !lightboxBody || typeof lightbox.showModal !== 'function') return;
+  lastLightboxTrigger = triggerEl || document.activeElement;
+  const titleEl = card.querySelector('.shot-title');
+  if (lightboxTitle) lightboxTitle.textContent = titleEl ? titleEl.textContent : 'Studio screenshot';
+
+  lightboxBody.innerHTML = '';
+  const stageClone = card.querySelector('.shot-stage')?.cloneNode(true);
+  const legendClone = card.querySelector('.shot-legend')?.cloneNode(true);
+  if (stageClone) {
+    const img = stageClone.querySelector('img');
+    if (img) img.removeAttribute('loading');
+    lightboxBody.appendChild(stageClone);
+  }
+  if (legendClone) lightboxBody.appendChild(legendClone);
+  bindCalloutSync(lightboxBody);
+
+  lightbox.showModal();
+  btnCloseLightbox?.focus();
+}
+
+btnCloseLightbox?.addEventListener('click', () => lightbox?.close());
+lightbox?.addEventListener('click', (e) => {
+  if (e.target === lightbox) lightbox.close();
+});
+lightbox?.addEventListener('close', () => {
+  if (lastLightboxTrigger && typeof lastLightboxTrigger.focus === 'function') {
+    lastLightboxTrigger.focus();
+  }
+});
+
+document.querySelectorAll('[data-shot-card]').forEach((card) => {
+  bindCalloutSync(card);
+  const zoomBtn = card.querySelector('.shot-zoom-btn');
+  const stage = card.querySelector('.shot-stage');
+  zoomBtn?.addEventListener('click', () => openShotLightbox(card, zoomBtn));
+  stage?.addEventListener('click', (e) => {
+    if (e.target.closest('.shot-pin')) return;
+    openShotLightbox(card, zoomBtn || stage);
+  });
+});
+</script>
+</body>
+</html>

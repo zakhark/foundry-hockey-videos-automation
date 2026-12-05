@@ -1139,12 +1139,12 @@ function renderGameStepBody(detail, step) {
     const aiProviders = (appState.setup?.aiConfig?.providers || []).filter((p) => p.enabled && p.hasKey);
     return '<div class="card">' +
       '<h3>Goal analytics and shot map</h3>' +
-      '<div class="sub" style="margin-bottom:16px">Tag shooter release spots, pass origins, assists, and rink calibration manually or AI-assisted</div>' +
+      '<div class="sub" style="margin-bottom:16px">Click the rink board to plot shots &amp; pass origins, assign assists, and export analytics (AI assist optional)</div>' +
       '<div class="grid-4" style="margin-bottom:20px">' +
         '<div class="stat-box"><div class="stat-k">Plan goals</div><div class="stat-v">' + g.counts.planGoals + '</div></div>' +
         '<div class="stat-box"><div class="stat-k">Annotated frames</div><div class="stat-v">' + g.counts.annotatedGoals + ' / ' + g.counts.planGoals + '</div></div>' +
         '<div class="stat-box"><div class="stat-k">Saved goals</div><div class="stat-v">' + g.counts.analyzedGoals + ' (' + g.counts.verifiedGoals + ' verified)</div></div>' +
-        '<div class="stat-box"><div class="stat-k">AI mode</div><div class="stat-v" style="font-size:15px">' + (aiProviders.length > 0 ? esc(aiProviders.map((p) => p.provider).join(', ')) : 'Manual (offline)') + '</div></div>' +
+        '<div class="stat-box"><div class="stat-k">AI mode</div><div class="stat-v" style="font-size:15px">' + (aiProviders.length > 0 ? esc(aiProviders.map((p) => p.provider).join(', ')) : 'Board-first (offline)') + '</div></div>' +
       '</div>' +
       (!canOpenValidator ? '<div class="notice warn">Download the video and run Analyze in Step 2 before opening Goal Validator</div>' : '') +
       '<div class="row-flex" style="gap:12px">' +

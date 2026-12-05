@@ -222,13 +222,13 @@ npm run upload -- downloads/110406.edited.mp4
 ### Step 4: Goal Analytics & Shot Heatmap (optional)
 Generates player point/assist breakdowns, xG, shot zones, pass origins, and a self-contained interactive HTML rink heatmap report from a processed game (`downloads/<id>.mp4` + `downloads/<id>.plan.json`).
 
-**Option A — Hybrid Local Validator & Review UI (recommended):**
+**Option A — Board-First Validator & Review UI (recommended; default when no AI keys exist):**
 ```bash
 npm run analytics -- 110413 --validate --youtube https://www.youtube.com/watch?v=...
 ```
-- **Works 100% offline/manual or AI-assisted:** Step frame-by-frame through each goal (`Space`, `,` / `.`, `Left` / `Right`), mark the shot release frame (`M`), click the shooter/passer on the video to generate crosshair-centered zoomed crops, pick **Scorer / A1 / A2** from official rosters, drag/click pins on the rink (enable **Lock Pin** so AI keeps your coordinates), and save directly — with auto-extracted FFmpeg thumbnails even if no AI provider is configured.
-- **4-Point Rink Homography Calibration:** Click **Calibrate Net (4 pts)** to map 4 ice landmarks per net (persisted per arena in `downloads/rink-calibrations.json`), verify alignment with the live cyan **Show Ice Grid** overlay, and toggle **Auto-Pin from Video Click** so video clicks project straight onto rink coordinates.
-- **In-UI AI Switcher:** Run single goals or all remaining goals with selectable provider/model, input mode (`frames` / `video` / `auto`), and OpenRouter reasoning effort (`low` / `medium` / `high`).
+- **Board-first & 100% offline capable:** Scrub each goal (`Space` or click video to Play/Pause, `,` / `.` for ±1 frame, `Left` / `Right` for ±0.5s), **click the SVG rink board** to plot the shot spot and **`Shift+Click` (or right-click)** to plot the pass origin (or drag pins to refine), pick **Scorer / A1 / A2** from official rosters, and save directly with auto-extracted FFmpeg thumbnails and zero AI credentials required. (Running `npm run analytics -- <id>` without `--validate` also opens this UI automatically if no AI keys are configured.)
+- **Optional Video Markers & 4-Point Calibration:** Expand *Optional: video click markers & 4-pt ice calibration* below the video when you want crosshair video markers, **Calibrate net (4 pts)** (persisted per arena in `downloads/rink-calibrations.json` with **Show ice grid**), and **Auto-pin from video click**.
+- **Optional AI Assist:** When AI providers are configured, header/form controls appear so you can analyze single goals or all remaining goals (toggle **Lock pin** to keep your manual rink coordinates intact) using your chosen provider/model, input mode (`frames` / `video` / `auto`), and reasoning effort.
 - **Verification & Website Export:** Confirm goals with **Verified (`V`)** or **Verify All** (manual pins and Scorer/A1/A2 edits auto-verify; AI suggestions stay unverified until confirmed), pick the submitting **Team** or **League (official)** (`TEAM_NAME` or `--team`), optionally enter a **Game #** override (leave blank to auto-lookup from `<SITE_URL>games.json`), and click **Export v1 JSON** to validate against `analytics-v1.schema.json` and save/download `<num>-<slug>.json`.
 
 **Option B — Review or edit an existing report:**

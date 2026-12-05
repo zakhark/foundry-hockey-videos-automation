@@ -3470,7 +3470,11 @@ async function main() {
     );
   }
 
-  if (args.validate || args.review) {
+  const openBoardUiWithoutAi = !args.validate && !args.review && !args.v1Only && !args.provider && readConfiguredProviders().length === 0;
+  if (args.validate || args.review || openBoardUiWithoutAi) {
+    if (openBoardUiWithoutAi) {
+      console.log('No AI credentials configured -> opening board-first Goal Analytics UI...');
+    }
     const session = await createAnalyticsSession({
       videoPath,
       planPath: args.planPath,

@@ -6,7 +6,7 @@ Automates your post-game workflow from `blackbearsports.tv` to YouTube:
 3. **Upload to YouTube** (sets title, chapters in description, and `unlisted` privacy by default)
 4. **Analyze goals & shot heatmap (optional)** (extracts TimeToScore boxscore + official rosters, lets you validate shot frames/pins locally or analyze with multimodal AI, and generates a self-contained HTML shot-heatmap & xG report with YouTube clip deep-links)
 
-> **Visual Walkthrough:** Open [`docs/workflow-guide.html`](docs/workflow-guide.html) locally in your browser for an interactive step-by-step guide with annotated Studio UI screenshots, Windows/macOS install commands, and an interactive timeline & rink demo.
+> **Visual Walkthrough:** Open the [interactive workflow guide preview](https://htmlpreview.github.io/?https://github.com/zakhark/foundry-hockey-videos-automation/blob/main/docs/workflow-guide.html) online, click **Guide** inside Studio (`npm start`), or open [`docs/workflow-guide.html`](docs/workflow-guide.html) locally for a step-by-step walkthrough with annotated screenshots, Windows/macOS install commands, and interactive timeline & rink demos.
 
 ---
 

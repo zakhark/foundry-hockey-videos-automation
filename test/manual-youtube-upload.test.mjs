@@ -433,3 +433,33 @@ test('Studio Upload UI defaults to manual when OAuth is absent, defaults to API 
   domWithAuth.sandbox.setUploadMode(withAuth.id, 'manual');
   await waitForCondition(() => Boolean(domWithAuth.sandbox.document.getElementById('ytManualUrl')));
 });
+
+test('Studio serves workflow guide HTML and screenshots under /guide/ with top-bar Guide link', async (t) => {
+  const { studio } = await createStudioHarness(t);
+
+  const rootRes = await fetch(studio.url);
+  assert.equal(rootRes.status, 200);
+  const rootHtml = await rootRes.text();
+  assert.match(rootHtml, /<a href="\/guide\/"[^>]*id="navGuide"[^>]*>Guide<\/a>/);
+
+  const redirRes = await fetch(`${studio.url}guide`, { redirect: 'manual' });
+  assert.equal(redirRes.status, 302);
+  assert.equal(redirRes.headers.get('location'), '/guide/');
+
+  const guideRes = await fetch(`${studio.url}guide/`);
+  assert.equal(guideRes.status, 200);
+  assert.match(guideRes.headers.get('content-type') || '', /^text\/html/i);
+  const guideHtml = await guideRes.text();
+  assert.match(guideHtml, /BlackBear TV to YouTube/);
+
+  const shotRes = await fetch(`${studio.url}guide/screenshots/studio-upload.png`);
+  assert.equal(shotRes.status, 200);
+  assert.equal(shotRes.headers.get('content-type'), 'image/png');
+  const bytes = new Uint8Array(await shotRes.arrayBuffer());
+  assert.ok(bytes.length > 100);
+  assert.equal(bytes[0], 0x89);
+  assert.equal(bytes[1], 0x50);
+
+  const badRes = await fetch(`${studio.url}guide/screenshots/..%2Fworkflow-guide.html`);
+  assert.equal(badRes.status, 400);
+});

@@ -521,6 +521,7 @@ export function buildStudioHtml(initialState = {}) {
       <nav class="nav-links" aria-label="Primary">
         <a href="#/" class="nav-btn" id="navGames">Games</a>
         <a href="#/setup" class="nav-btn" id="navSetup">Setup</a>
+        <a href="/guide/" target="_blank" rel="noopener" class="nav-btn" id="navGuide">Guide</a>
       </nav>
     </div>
     <div class="nav-right">

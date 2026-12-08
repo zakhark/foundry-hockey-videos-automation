@@ -48,6 +48,14 @@ const ROOT_DIR = path.resolve(SRC_DIR, '..');
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 const GAME_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const V1_FILENAME_RE = /^\d+-[a-z0-9-]+\.json$/i;
+const GUIDE_ASSET_RE = /^[A-Za-z0-9._-]+\.(?:png|jpe?g|webp|svg)$/i;
+const GUIDE_MIME_TYPES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+};
 const PRIVACY_VALUES = new Set(['public', 'private', 'unlisted']);
 
 function printHelp() {
@@ -230,6 +238,14 @@ export async function startStudioServer({
 
   const sseClients = new Set();
   const analyticsHandlers = new Map();
+
+  const resolveGuideFile = (...parts) => {
+    const customPath = path.join(rootDir, 'docs', ...parts);
+    if (fs.existsSync(customPath)) return customPath;
+    const bundledPath = path.join(ROOT_DIR, 'docs', ...parts);
+    if (fs.existsSync(bundledPath)) return bundledPath;
+    return null;
+  };
 
   const gamePaths = (id) => ({
     rawPath: path.join(downloadsDir, `${id}.mp4`),
@@ -508,6 +524,48 @@ export async function startStudioServer({
         return;
       }
       sendText(res, 200, fs.readFileSync(p.analyticsHtmlPath, 'utf8'), 'text/html; charset=utf-8');
+      return;
+    }
+
+    // Interactive workflow guide & screenshots
+    if (req.method === 'GET' && pathname === '/guide') {
+      res.writeHead(302, { Location: '/guide/' });
+      res.end();
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/guide/') {
+      const guidePath = resolveGuideFile('workflow-guide.html');
+      if (!guidePath) {
+        sendText(res, 404, 'Workflow guide not found.');
+        return;
+      }
+      sendText(res, 200, fs.readFileSync(guidePath, 'utf8'), 'text/html; charset=utf-8');
+      return;
+    }
+    const guideAssetMatch = pathname.match(/^\/guide\/screenshots\/([^/]+)$/);
+    if (req.method === 'GET' && guideAssetMatch) {
+      let filename;
+      try {
+        filename = decodeURIComponent(guideAssetMatch[1]);
+      } catch {
+        sendText(res, 400, 'Invalid asset name');
+        return;
+      }
+      if (!GUIDE_ASSET_RE.test(filename) || filename.includes('..')) {
+        sendText(res, 400, 'Invalid asset name');
+        return;
+      }
+      const assetPath = resolveGuideFile('screenshots', filename);
+      if (!assetPath) {
+        sendText(res, 404, 'Screenshot not found');
+        return;
+      }
+      const ext = path.extname(filename).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': GUIDE_MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': 'public, max-age=3600',
+      });
+      res.end(fs.readFileSync(assetPath));
       return;
     }
 

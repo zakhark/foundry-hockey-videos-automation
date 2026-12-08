@@ -423,12 +423,12 @@ function printStatusChecklist(status) {
   );
   console.log(
     `  ${status.youtubeClient.ok ? '[OK]' : '[OPTIONAL]'} YouTube OAuth client (.auth/youtube-client.json)${
-      status.youtubeClient.ok ? '' : ' — see README Part 1 Step 3'
+      status.youtubeClient.ok ? '' : ' — optional; only for API upload (manual browser upload works without setup)'
     }`
   );
   console.log(
     `  ${status.youtubeToken.ok ? '[OK]' : '[OPTIONAL]'} YouTube OAuth token (.auth/youtube-token.json)${
-      status.youtubeToken.ok ? '' : ' — run: npm run yt-auth'
+      status.youtubeToken.ok ? '' : ' — run: npm run yt-auth (optional)'
     }`
   );
   console.log('');
@@ -567,14 +567,14 @@ async function runWizard() {
       });
     }
 
-    // 4. YouTube Uploader OAuth
-    console.log('\n4) YouTube Uploader OAuth (.auth/youtube-client.json + .auth/youtube-token.json):');
+    // 4. YouTube Uploader OAuth (optional)
+    console.log('\n4) YouTube Uploader OAuth (optional — manual browser upload works without Google Cloud setup):');
     const ytClientPath = path.join(ROOT_DIR, '.auth', 'youtube-client.json');
     let hasClient = initialStatus.youtubeClient.ok;
 
     if (!hasClient) {
       const clientSrcRaw = await rl.question(
-        '   Paste path to downloaded Google Desktop OAuth JSON (or Enter to skip): '
+        '   Paste path to Google Desktop OAuth JSON (or Enter to skip and use manual browser upload): '
       );
       const resolvedSrc = resolveUserPath(clientSrcRaw);
       if (resolvedSrc) {

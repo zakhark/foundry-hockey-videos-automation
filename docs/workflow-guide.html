@@ -1657,7 +1657,7 @@ npx playwright install chromium</pre>
             <li>Open the <strong>Setup</strong> tab in Studio (<code translate="no">npm start</code>) to verify binary health and FFmpeg <code translate="no">drawtext</code> support.</li>
             <li>Select your default <strong>Team</strong> (saved as <code translate="no">TEAM_NAME</code> in <code translate="no">.env</code>).</li>
             <li>Click <strong>Open BlackBear login</strong> once to sign in and store cookies in <code translate="no">.auth/browser-profile/</code>.</li>
-            <li>Save your Google OAuth Desktop JSON to <code translate="no">.auth/youtube-client.json</code> and click <strong>Authorize YouTube</strong>.</li>
+            <li><em>Optional (for API upload only):</em> Save your Google OAuth Desktop JSON to <code translate="no">.auth/youtube-client.json</code> and click <strong>Authorize YouTube</strong> — or skip OAuth completely and use <strong>Upload in browser</strong> in Stage 4B.</li>
             <li><em>Optional:</em> Configure Gemini, OpenRouter, or Z.ai keys in <code translate="no">.auth/ai.json</code> for AI fallback and goal tagging.</li>
           </ul>
         </div>
@@ -1693,7 +1693,7 @@ npm run yt-auth</pre>
         <ol class="shot-legend">
           <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Pick your default <strong>Team</strong> and click <strong>Save .env config</strong>.</span></li>
           <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Click <strong>Open BlackBear login</strong> once to sign in and cache cookies.</span></li>
-          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Paste your Google OAuth JSON path, click <strong>Install JSON</strong>, then <strong>Authorize YouTube</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span><em>Optional (API upload only):</em> Paste your Google OAuth JSON path, click <strong>Install JSON</strong>, then <strong>Authorize YouTube</strong> (manual browser upload needs no setup).</span></li>
           <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Confirm Node.js 22+, <code translate="no">yt-dlp</code>, Chromium, and <code translate="no">ffmpeg (drawtext supported)</code> show green.</span></li>
         </ol>
       </figure>
@@ -2088,18 +2088,20 @@ npm run yt-auth</pre>
           <ul class="clean">
             <li>Preview the rendered video with clickable chapter chips to confirm each goal timestamp before uploading.</li>
             <li>Customize <strong>Title</strong>, <strong>Privacy</strong> (<code translate="no">unlisted</code>, <code translate="no">public</code>, <code translate="no">private</code>), optional <strong>Description note</strong>, and <strong>Chapters</strong> text.</li>
-            <li>Unsaved edits stay in memory while switching Studio tabs; <strong>Save chapters</strong> writes <code translate="no">&lt;id&gt;.chapters.txt</code>, and clicking <strong>Upload to YouTube</strong> saves Title, Privacy, and Description note into <code translate="no">&lt;id&gt;.meta.json</code> (<code translate="no">uploadSettings</code>).</li>
+            <li><strong>Upload in browser (no OAuth required):</strong> Switch to <strong>Upload in browser</strong> (default when OAuth is absent), click <strong>Open YouTube Upload</strong> in a new tab, reveal/copy the video file path, click <strong>Copy title</strong> and <strong>Copy description</strong>, and paste your published/unlisted link into <strong>Save URL</strong>.</li>
+            <li><strong>API upload (OAuth configured):</strong> Unsaved edits stay in memory while switching Studio tabs; <strong>Save chapters</strong> saves your draft, and <strong>Upload to YouTube</strong> uploads directly and stores Title, Privacy, Note, and URL in <code translate="no">&lt;id&gt;.meta.json</code>.</li>
           </ul>
         </div>
         <div data-mode="cli">
           <div class="code-wrap">
             <div class="code-head">
-              <span>Upload edited MP4 as unlisted</span>
-              <button type="button" class="copy-btn" data-copy="npm run upload -- downloads/110406.edited.mp4 --privacy unlisted">Copy</button>
+              <span>Manual browser upload (no OAuth) or API upload</span>
+              <button type="button" class="copy-btn" data-copy="npm run upload -- downloads/110406.edited.mp4 --manual&#10;npm run upload -- downloads/110406.edited.mp4 --privacy unlisted">Copy</button>
             </div>
-            <pre translate="no">npm run upload -- downloads/110406.edited.mp4 --privacy unlisted</pre>
+            <pre translate="no">npm run upload -- downloads/110406.edited.mp4 --manual
+npm run upload -- downloads/110406.edited.mp4 --privacy unlisted</pre>
           </div>
-          <p class="small">Pass <code translate="no">--privacy public</code> or <code translate="no">--privacy private</code> as needed.</p>
+          <p class="small">Pass <code translate="no">--manual</code> to upload in your browser and save the YouTube URL without OAuth, or <code translate="no">--privacy public|private</code> for API uploads.</p>
         </div>
         <div class="callout ok">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>

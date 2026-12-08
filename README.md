@@ -51,7 +51,10 @@ npm run login
 ```
 A browser window opens to `blackbearsports.tv`. Sign in normally, then press **Enter** in the terminal (or close the browser). Your session is saved in `.auth/browser-profile/`.
 
-### 3. Set up YouTube Uploader (once)
+### 3. Set up YouTube Uploader (optional — only for direct API uploads)
+> **No Google Cloud setup required if uploading manually:** You can skip this step completely and use the built-in **Upload in browser** flow in Studio (`npm start`) or CLI (`npm run upload -- <video> --manual`), which lets you open `youtube.com/upload`, copy the prepared title & description, and save the resulting YouTube URL into `<id>.meta.json`.
+
+If you prefer automatic one-click API uploads via `npm run upload`:
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create/select a project.
 2. Enable **YouTube Data API v3** (**APIs & Services → Library**).
 3. Configure **Google Auth Platform** (click **Get started** if prompted):
@@ -204,18 +207,31 @@ If a video has no on-screen scoreboard overlay (or `--force-fallback` is passed)
 ---
 
 ### Step 3: Upload to YouTube
-```bash
-npm run upload -- downloads/110406.edited.mp4
-```
-- Automatically sets the **Title** from `<id>.plan.json` (`<date> <teams>`), pastes `<id>.chapters.txt` into the **Description**, sets Category to **Sports**, and uploads as **`unlisted`** so you can review before publishing.
-- Saves the resulting `youtubeUrl` / `youtubeVideoId` back into `downloads/<id>.meta.json` so Step 4 (`npm run analytics`) auto-populates YouTube clip links.
-- Before uploading, displays the video link and YouTube timestamps and lets you **[U]pload**, **[O]verride timestamps**, or **[C]ancel**.
-- Optional flags:
-  - `--privacy public|private|unlisted`
-  - `--title "Custom Title"`
-  - `--description "Extra notes above chapters"`
-  - `--chapters path/to/chapters.txt`
-  - `--yes`, `-y` — skip the interactive YouTube timestamp confirmation prompt
+You can upload via your browser with zero Google Cloud setup, or automatically via the YouTube API if OAuth is configured:
+
+- **Option A — Manual browser upload (no OAuth setup needed):**
+  - **Studio UI (`npm start` → Step 3 Upload):** Pick the **Upload in browser** tab (auto-selected when OAuth isn't configured). Click **Open YouTube Upload** (opens `youtube.com/upload` in a new tab), click **Show in folder** or **Copy file path** to grab `<id>.edited.mp4`, copy the prepared **Title** and combined **Description** (note + chapters), and paste your `youtu.be/...` or `youtube.com/watch?v=...` link into **Save URL** to persist `youtubeVideoId` / `youtubeUrl` into `downloads/<id>.meta.json`.
+  - **CLI:**
+    ```bash
+    npm run upload -- downloads/110406.edited.mp4 --manual
+    ```
+    Opens the review UI in **Upload in browser** mode (or prints title & description in `--no-ui` terminal mode and prompts for the resulting YouTube URL). Running `npm run upload -- <video>` without OAuth configured also defaults to manual browser mode in an interactive terminal.
+
+- **Option B — Direct API upload (OAuth configured):**
+  ```bash
+  npm run upload -- downloads/110406.edited.mp4
+  ```
+  - Automatically sets the **Title** from `<id>.plan.json` (`<date> <teams>`), pastes `<id>.chapters.txt` into the **Description**, sets Category to **Sports**, and uploads as **`unlisted`** so you can review before publishing.
+  - Saves the resulting `youtubeUrl` / `youtubeVideoId` back into `downloads/<id>.meta.json` so Step 4 (`npm run analytics`) auto-populates YouTube clip links.
+  - Before uploading, lets you confirm/edit chapters in the browser review UI (or `[U]pload` / `[O]verride timestamps` / `[C]ancel` with `--no-ui`).
+  - Optional flags:
+    - `--manual` — use manual browser upload mode and save the YouTube URL afterwards
+    - `--privacy public|private|unlisted`
+    - `--title "Custom Title"`
+    - `--description "Extra notes above chapters"`
+    - `--chapters path/to/chapters.txt`
+    - `--no-ui` — use terminal prompts instead of the browser review UI
+    - `--yes`, `-y` — skip the interactive confirmation prompt
 
 ---
 

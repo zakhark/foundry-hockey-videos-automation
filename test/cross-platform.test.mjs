@@ -14,6 +14,7 @@ import {
   tryResolveBinary,
 } from '../src/ffmpeg.mjs';
 import { renderEditedVideo } from '../src/process.mjs';
+import { buildRevealCommand } from '../src/review-ui.mjs';
 import { collectSetupStatus, resolveUserPath } from '../src/setup.mjs';
 
 test('getInstallHint returns platform-appropriate install commands', () => {
@@ -239,6 +240,22 @@ test('resolveUserPath expands leading tilde paths and strips quotes', () => {
   assert.equal(resolveUserPath('~//Downloads/client.json'), path.resolve(home, 'Downloads', 'client.json'));
   assert.equal(resolveUserPath('   '), '');
   assert.equal(resolveUserPath('foo/bar.json'), path.resolve('foo/bar.json'));
+});
+
+test('buildRevealCommand formats platform-specific folder reveal commands', () => {
+  const win = buildRevealCommand('C:\\videos\\110421.edited.mp4', 'win32');
+  assert.equal(win.cmd, 'explorer.exe');
+  assert.equal(win.args[0], '/select,');
+  assert.ok(win.args[1].endsWith('110421.edited.mp4'));
+
+  const mac = buildRevealCommand('/Users/alex/videos/110421.edited.mp4', 'darwin');
+  assert.equal(mac.cmd, 'open');
+  assert.equal(mac.args[0], '-R');
+  assert.ok(mac.args[1].endsWith('110421.edited.mp4'));
+
+  const lin = buildRevealCommand('/home/alex/videos/110421.edited.mp4', 'linux');
+  assert.equal(lin.cmd, 'xdg-open');
+  assert.ok(lin.args[0].endsWith('videos'));
 });
 
 test('titled render smoke test verifies drawtext support and renders intro title overlay', async () => {

@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import readline from 'node:readline/promises';
+import { fileURLToPath } from 'node:url';
 import { google } from 'googleapis';
+import { extractYoutubeVideoId, normalizeYoutubeUrl } from './analytics.mjs';
 import { openBrowser, openReviewUI } from './review-ui.mjs';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
@@ -12,10 +14,12 @@ const TOKEN_PATH = path.join(AUTH_DIR, 'youtube-token.json');
 const REDIRECT_PORT = 42813;
 const REDIRECT_URI = `http://localhost:${REDIRECT_PORT}/oauth2callback`;
 const SCOPES = ['https://www.googleapis.com/auth/youtube.upload'];
+const YOUTUBE_UPLOAD_PAGE_URL = 'https://www.youtube.com/upload';
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const args = {
     auth: false,
+    manual: false,
     video: null,
     title: null,
     description: null,
@@ -28,6 +32,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--auth') args.auth = true;
+    else if (a === '--manual') args.manual = true;
     else if (a === '--yes' || a === '-y') args.yes = true;
     else if (a === '--no-ui') args.useUi = false;
     else if (a === '--title' && argv[i + 1]) args.title = argv[++i];
@@ -37,6 +42,54 @@ function parseArgs(argv) {
     else if (!a.startsWith('-') && !args.video) args.video = a;
   }
   return args;
+}
+
+export function hasYoutubeOAuth(clientPath = CLIENT_SECRET_PATH, tokenPath = TOKEN_PATH) {
+  try {
+    if (!fs.existsSync(clientPath) || !fs.existsSync(tokenPath)) return false;
+    const clientRaw = JSON.parse(fs.readFileSync(clientPath, 'utf8'));
+    const creds = clientRaw?.installed || clientRaw?.web;
+    if (!creds?.client_id || !creds?.client_secret) return false;
+    const tokenRaw = JSON.parse(fs.readFileSync(tokenPath, 'utf8'));
+    return Boolean(tokenRaw && typeof tokenRaw === 'object' && Object.keys(tokenRaw).length > 0);
+  } catch {
+    return false;
+  }
+}
+
+export function buildFullDescription(extraDescription, chaptersText) {
+  const parts = [];
+  const extra = String(extraDescription || '').trim();
+  const chapters = String(chaptersText || '').trim();
+  if (extra) parts.push(extra);
+  if (chapters) parts.push(chapters);
+  return parts.join('\n\n');
+}
+
+export function saveYoutubeMetadata(metaPath, { youtubeUrl, uploadSettings } = {}) {
+  let existingMeta = {};
+  if (fs.existsSync(metaPath)) {
+    try {
+      existingMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) || {};
+    } catch {
+      existingMeta = {};
+    }
+  }
+  const mergedMeta = { ...existingMeta };
+  if (uploadSettings && typeof uploadSettings === 'object') {
+    mergedMeta.uploadSettings = uploadSettings;
+  }
+  if (youtubeUrl) {
+    const videoId = extractYoutubeVideoId(youtubeUrl);
+    const normalizedUrl = videoId
+      ? `https://www.youtube.com/watch?v=${videoId}`
+      : normalizeYoutubeUrl(youtubeUrl);
+    if (videoId) mergedMeta.youtubeVideoId = videoId;
+    if (normalizedUrl) mergedMeta.youtubeUrl = normalizedUrl;
+  }
+  fs.mkdirSync(path.dirname(metaPath), { recursive: true });
+  fs.writeFileSync(metaPath, JSON.stringify(mergedMeta, null, 2) + '\n', 'utf8');
+  return mergedMeta;
 }
 
 function loadOAuthClient() {
@@ -145,7 +198,13 @@ function resolveMetadata(videoPath, args) {
   };
 }
 
-async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentMeta) {
+async function confirmAndOverrideChapters(
+  absVideo,
+  chaptersPath,
+  args,
+  currentMeta,
+  { oauthReady = true, uploadMode = 'api', existingYoutubeUrl = '' } = {}
+) {
   if (args.useUi) {
     const chapters = fs.existsSync(chaptersPath)
       ? fs
@@ -167,28 +226,33 @@ async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentM
       privacy: args.privacy,
       extraDescription: args.description || '',
       chapters,
+      oauthReady,
+      uploadMode,
+      manualYoutubeUrl: existingYoutubeUrl,
     });
 
-    if (res.action !== 'confirm') {
+    if (!['confirm', 'manual_save', 'manual_skip'].includes(res.action)) {
       throw new Error('Upload cancelled by user.');
     }
 
     const updatedTitle = (res.title || currentMeta.title).trim();
     const updatedPrivacy = res.privacy || args.privacy;
+    const updatedExtraDesc = typeof res.extraDescription === 'string' ? res.extraDescription.trim() : '';
     const chapterLines = (res.chapters || [])
       .map((c) => `${String(c.time || '00:00').trim()} ${String(c.label || '').trim()}`.trim())
       .filter(Boolean);
+    const chaptersText = chapterLines.length > 0 ? chapterLines.join('\n') + '\n' : '';
     if (chapterLines.length > 0 || fs.existsSync(chaptersPath)) {
-      fs.writeFileSync(chaptersPath, chapterLines.length > 0 ? chapterLines.join('\n') + '\n' : '', 'utf8');
+      fs.writeFileSync(chaptersPath, chaptersText, 'utf8');
     }
-    const descParts = [];
-    if (res.extraDescription && res.extraDescription.trim()) descParts.push(res.extraDescription.trim());
-    if (chapterLines.length > 0) descParts.push(chapterLines.join('\n'));
 
     return {
+      action: res.action,
       title: updatedTitle,
       privacy: updatedPrivacy,
-      description: descParts.join('\n\n'),
+      extraDescription: updatedExtraDesc,
+      description: buildFullDescription(updatedExtraDesc, chaptersText),
+      manualYoutubeUrl: res.manualYoutubeUrl || '',
     };
   }
 
@@ -232,18 +296,20 @@ async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentM
         }
         fs.writeFileSync(chaptersPath, lines.join('\n') + '\n', 'utf8');
       }
-      const descParts = [];
-      if (args.description) descParts.push(args.description);
-      if (fs.existsSync(chaptersPath)) descParts.push(fs.readFileSync(chaptersPath, 'utf8').trim());
+      const chaptersText = fs.existsSync(chaptersPath) ? fs.readFileSync(chaptersPath, 'utf8').trim() : '';
       return {
+        action: 'confirm',
         title: currentMeta.title,
         privacy: args.privacy,
-        description: descParts.join('\n\n'),
+        extraDescription: args.description || '',
+        description: buildFullDescription(args.description, chaptersText),
       };
     }
     return {
+      action: 'confirm',
       title: currentMeta.title,
       privacy: args.privacy,
+      extraDescription: args.description || '',
       description: currentMeta.description,
     };
   } finally {
@@ -251,21 +317,132 @@ async function confirmAndOverrideChapters(absVideo, chaptersPath, args, currentM
   }
 }
 
+async function runManualCliUpload({ absVideo, metaPath, title, privacy, extraDescription, description }) {
+  console.log('\n=== Manual Browser Upload ===');
+  console.log(`Video file: ${absVideo}`);
+  console.log(`Upload URL: ${YOUTUBE_UPLOAD_PAGE_URL}`);
+  console.log(`Privacy:    ${privacy}`);
+  console.log(`\nTitle:\n${title}`);
+  if (description) {
+    console.log(`\nDescription:\n${description}`);
+  }
+  console.log('');
+
+  let enteredUrl = '';
+  if (process.stdin.isTTY) {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const openAns = (await rl.question('Open https://www.youtube.com/upload in your browser now? (y/N): '))
+        .trim()
+        .toLowerCase();
+      if (openAns === 'y' || openAns === 'yes') {
+        openBrowser(YOUTUBE_UPLOAD_PAGE_URL);
+      }
+
+      while (true) {
+        const raw = (await rl.question('Paste uploaded YouTube URL (or press Enter to skip saving URL): ')).trim();
+        if (!raw) break;
+        const vidId = extractYoutubeVideoId(raw);
+        if (vidId) {
+          enteredUrl = `https://www.youtube.com/watch?v=${vidId}`;
+          break;
+        }
+        console.log('Invalid YouTube URL or 11-character video ID. Try e.g. https://youtu.be/... or https://www.youtube.com/watch?v=...');
+      }
+    } finally {
+      rl.close();
+    }
+  }
+
+  saveYoutubeMetadata(metaPath, {
+    youtubeUrl: enteredUrl || undefined,
+    uploadSettings: { title, privacy, extraDescription: extraDescription || '' },
+  });
+
+  if (enteredUrl) {
+    console.log(`Saved YouTube URL (${enteredUrl}) -> ${metaPath}`);
+  } else {
+    console.log(`Saved upload metadata -> ${metaPath} (skipped YouTube URL)`);
+  }
+}
+
 async function uploadVideo(args) {
-  const auth = getAuthenticatedClient();
-  const youtube = google.youtube({ version: 'v3', auth });
   let { absVideo, baseStem, title, chaptersPath, description } = resolveMetadata(args.video, args);
+  const metaPath = `${baseStem}.meta.json`;
 
   if (!fs.existsSync(absVideo)) {
     throw new Error(`Video file not found: ${absVideo}`);
   }
 
-  if (!args.yes && process.stdin.isTTY) {
+  const oauthReady = hasYoutubeOAuth();
+  const useManual = Boolean(args.manual || (!oauthReady && !args.yes && process.stdin.isTTY));
+
+  if (!oauthReady && !useManual) {
+    throw new Error(
+      'YouTube OAuth is not configured. Run manual browser upload instead:\n' +
+        `  npm run upload -- "${args.video}" --manual\n` +
+        'or launch Studio UI (npm start), or configure OAuth with: npm run yt-auth'
+    );
+  }
+
+  let existingMeta = {};
+  if (fs.existsSync(metaPath)) {
+    try {
+      existingMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) || {};
+    } catch {}
+  }
+
+  if (args.useUi && ((!args.yes && process.stdin.isTTY) || args.manual)) {
+    const confirmed = await confirmAndOverrideChapters(
+      absVideo,
+      chaptersPath,
+      args,
+      { title, description },
+      {
+        oauthReady,
+        uploadMode: useManual ? 'manual' : 'api',
+        existingYoutubeUrl: existingMeta.youtubeUrl || '',
+      }
+    );
+    title = confirmed.title;
+    args.privacy = confirmed.privacy;
+    description = confirmed.description;
+
+    if (confirmed.action === 'manual_save' || confirmed.action === 'manual_skip') {
+      saveYoutubeMetadata(metaPath, {
+        youtubeUrl: confirmed.action === 'manual_save' ? confirmed.manualYoutubeUrl : undefined,
+        uploadSettings: {
+          title,
+          privacy: args.privacy,
+          extraDescription: confirmed.extraDescription || '',
+        },
+      });
+      if (confirmed.action === 'manual_save') {
+        console.log(`Saved YouTube URL -> ${metaPath}`);
+      } else {
+        console.log(`Finished manual upload; saved upload settings -> ${metaPath}`);
+      }
+      return;
+    }
+  } else if (useManual) {
+    await runManualCliUpload({
+      absVideo,
+      metaPath,
+      title,
+      privacy: args.privacy,
+      extraDescription: args.description || '',
+      description,
+    });
+    return;
+  } else if (!args.yes && process.stdin.isTTY) {
     const confirmed = await confirmAndOverrideChapters(absVideo, chaptersPath, args, { title, description });
     title = confirmed.title;
     args.privacy = confirmed.privacy;
     description = confirmed.description;
   }
+
+  const auth = getAuthenticatedClient();
+  const youtube = google.youtube({ version: 'v3', auth });
 
   const fileSize = fs.statSync(absVideo).size;
   console.log(`Uploading: ${absVideo} (${(fileSize / 1024 / 1024).toFixed(1)} MB)`);
@@ -308,15 +485,15 @@ async function uploadVideo(args) {
 
   console.log(`\n\nDone! Video URL: https://youtu.be/${res.data.id}`);
 
-  const metaPath = `${baseStem}.meta.json`;
   try {
-    const existingMeta = fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, 'utf8')) : {};
-    const mergedMeta = {
-      ...existingMeta,
-      youtubeVideoId: res.data.id,
+    saveYoutubeMetadata(metaPath, {
       youtubeUrl: `https://www.youtube.com/watch?v=${res.data.id}`,
-    };
-    fs.writeFileSync(metaPath, JSON.stringify(mergedMeta, null, 2), 'utf8');
+      uploadSettings: {
+        title,
+        privacy: args.privacy,
+        extraDescription: args.description || '',
+      },
+    });
     console.log(`Saved YouTube URL -> ${metaPath}`);
   } catch (err) {
     console.warn(`Warning: could not save YouTube URL to ${metaPath}: ${err.message}`);
@@ -331,14 +508,17 @@ async function main() {
   }
   if (!args.video) {
     console.error(
-      'Usage:\n  npm run yt-auth\n  npm run upload -- <video.edited.mp4> [--title "..."] [--privacy unlisted|private|public] [--chapters file.txt]'
+      'Usage:\n  npm run yt-auth\n  npm run upload -- <video.edited.mp4> [--manual] [--no-ui] [--title "..."] [--privacy unlisted|private|public] [--chapters file.txt]'
     );
     process.exit(1);
   }
   await uploadVideo(args);
 }
 
-main().catch((err) => {
-  console.error(err.message || err);
-  process.exit(1);
-});
+const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isCliEntry) {
+  main().catch((err) => {
+    console.error(err.message || err);
+    process.exit(1);
+  });
+}

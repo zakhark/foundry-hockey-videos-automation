@@ -8,6 +8,7 @@ import {
   DEFAULT_SITE_URL,
   createAnalyticsSession,
   exportAnalyticsV1,
+  extractYoutubeVideoId,
   fetchSiteGames,
   getSiteUrl,
   loadEnvFiles,
@@ -18,6 +19,7 @@ import { createAnalyticsUiHandler } from './analytics-ui.mjs';
 import {
   buildReviewHtml,
   openBrowser,
+  revealFileInFolder,
   streamVideoWithRanges,
   validateProcessGoals,
   validateProcessSegments,
@@ -187,6 +189,23 @@ function getFileSig(filePath) {
   }
 }
 
+function buildUpdatedUploadSettings(existingSettings = {}, body = {}) {
+  const prev = existingSettings && typeof existingSettings === 'object' ? existingSettings : {};
+  const rawPriv =
+    body.privacy !== undefined
+      ? String(body.privacy || '').toLowerCase()
+      : String(prev.privacy || '').toLowerCase();
+  const privacy = PRIVACY_VALUES.has(rawPriv) ? rawPriv : 'unlisted';
+  return {
+    title: typeof body.title === 'string' ? body.title.trim() : (typeof prev.title === 'string' ? prev.title : ''),
+    privacy,
+    extraDescription:
+      typeof body.extraDescription === 'string'
+        ? body.extraDescription.trim()
+        : (typeof prev.extraDescription === 'string' ? prev.extraDescription : ''),
+  };
+}
+
 export async function startStudioServer({
   port = 3470,
   explicitPort = false,
@@ -196,6 +215,7 @@ export async function startStudioServer({
   siteUrl = null,
   openInBrowser = true,
   fetchImpl = fetch,
+  revealFileImpl = revealFileInFolder,
   jobManager = new JobManager(),
 } = {}) {
   if (rootDir === ROOT_DIR) {
@@ -577,6 +597,8 @@ export async function startStudioServer({
       const plan = readJsonSafe(p.planPath, null);
       const chaptersText = fs.existsSync(p.chaptersPath) ? fs.readFileSync(p.chaptersPath, 'utf8') : '';
       const chapters = parseChaptersText(chaptersText);
+      const uploadVideoKind = fs.existsSync(p.editedPath) ? 'edited' : fs.existsSync(p.rawPath) ? 'raw' : '';
+      const uploadVideoPath = uploadVideoKind === 'edited' ? p.editedPath : uploadVideoKind === 'raw' ? p.rawPath : '';
       sendJson(res, 200, {
         summary,
         meta,
@@ -585,6 +607,8 @@ export async function startStudioServer({
         chapters,
         suggestedTitle: buildSuggestedTitle(summary, meta, plan),
         uploadSettings: meta?.uploadSettings || null,
+        uploadVideoPath,
+        uploadVideoKind,
       });
       return;
     }
@@ -869,7 +893,7 @@ export async function startStudioServer({
         return;
       }
 
-      // Save .chapters.txt
+      // Save .chapters.txt (and optional upload draft settings)
       const chaptersMatch = pathname.match(/^\/api\/games\/([^/]+)\/chapters$/);
       if (chaptersMatch) {
         let id;
@@ -895,7 +919,131 @@ export async function startStudioServer({
         const p = gamePaths(id);
         fs.mkdirSync(downloadsDir, { recursive: true });
         fs.writeFileSync(p.chaptersPath, rawText.trim() ? rawText.trimEnd() + '\n' : '', 'utf8');
-        sendJson(res, 200, { ok: true, chapters });
+
+        let uploadSettings = null;
+        if (body.title !== undefined || body.privacy !== undefined || body.extraDescription !== undefined) {
+          const existingMeta = readJsonSafe(p.metaPath, {}) || {};
+          uploadSettings = buildUpdatedUploadSettings(existingMeta.uploadSettings, body);
+          fs.writeFileSync(
+            p.metaPath,
+            JSON.stringify({ ...existingMeta, uploadSettings }, null, 2) + '\n',
+            'utf8'
+          );
+        }
+
+        sendJson(res, 200, { ok: true, chapters, ...(uploadSettings ? { uploadSettings } : {}) });
+        return;
+      }
+
+      // Save or clear manual YouTube URL (without running OAuth API upload)
+      const ytUrlMatch = pathname.match(/^\/api\/games\/([^/]+)\/youtube-url$/);
+      if (ytUrlMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(ytUrlMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (!isValidGameId(id)) {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+
+        const p = gamePaths(id);
+        let savedChaptersText = fs.existsSync(p.chaptersPath) ? fs.readFileSync(p.chaptersPath, 'utf8') : '';
+        let savedChapters = parseChaptersText(savedChaptersText);
+        let writeChapters = false;
+
+        if (body.chaptersText !== undefined) {
+          const rawText = String(body.chaptersText || '');
+          const chapters = parseChaptersText(rawText);
+          if (chapters.length > 0) {
+            const errMsg = validateUploadChapters(chapters);
+            if (errMsg) {
+              sendJson(res, 400, { error: errMsg });
+              return;
+            }
+          }
+          savedChaptersText = rawText.trim() ? rawText.trimEnd() + '\n' : '';
+          savedChapters = chapters;
+          writeChapters = true;
+        }
+
+        const isClear = body.clear === true;
+        let youtubeVideoId = '';
+        let youtubeUrl = '';
+        if (!isClear) {
+          youtubeVideoId = extractYoutubeVideoId(body.youtubeUrl);
+          if (!youtubeVideoId) {
+            sendJson(res, 400, {
+              error: 'Enter a valid YouTube video URL (e.g. https://youtu.be/... or https://www.youtube.com/watch?v=...) or 11-character video ID.',
+            });
+            return;
+          }
+          youtubeUrl = `https://www.youtube.com/watch?v=${youtubeVideoId}`;
+        }
+
+        fs.mkdirSync(downloadsDir, { recursive: true });
+        if (writeChapters) {
+          fs.writeFileSync(p.chaptersPath, savedChaptersText, 'utf8');
+        }
+
+        const existingMeta = readJsonSafe(p.metaPath, {}) || {};
+        const nextMeta = { ...existingMeta };
+        let uploadSettings = existingMeta.uploadSettings || null;
+        if (body.title !== undefined || body.privacy !== undefined || body.extraDescription !== undefined) {
+          uploadSettings = buildUpdatedUploadSettings(existingMeta.uploadSettings, body);
+          nextMeta.uploadSettings = uploadSettings;
+        }
+        if (isClear) {
+          delete nextMeta.youtubeVideoId;
+          delete nextMeta.youtubeUrl;
+        } else {
+          nextMeta.youtubeVideoId = youtubeVideoId;
+          nextMeta.youtubeUrl = youtubeUrl;
+        }
+        fs.writeFileSync(p.metaPath, JSON.stringify(nextMeta, null, 2) + '\n', 'utf8');
+
+        invalidateAnalyticsHandler(id);
+        broadcastSse('state', buildAppState());
+        sendJson(res, 200, {
+          ok: true,
+          youtubeVideoId,
+          youtubeUrl,
+          uploadSettings,
+          chaptersText: savedChaptersText,
+          chapters: savedChapters,
+        });
+        return;
+      }
+
+      // Reveal rendered/raw video in native file explorer
+      const revealMatch = pathname.match(/^\/api\/games\/([^/]+)\/reveal-video$/);
+      if (revealMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(revealMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (!isValidGameId(id)) {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        const p = gamePaths(id);
+        const videoPath = fs.existsSync(p.editedPath) ? p.editedPath : p.rawPath;
+        if (!fs.existsSync(videoPath)) {
+          sendJson(res, 404, { error: 'No video file found on disk.' });
+          return;
+        }
+        try {
+          revealFileImpl(videoPath);
+          sendJson(res, 200, { ok: true, path: videoPath });
+        } catch (err) {
+          sendJson(res, 500, { error: err.message || 'Could not reveal video file.' });
+        }
         return;
       }
 

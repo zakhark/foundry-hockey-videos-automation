@@ -494,6 +494,15 @@ export function buildStudioHtml(initialState = {}) {
   .chap-ts { font-family: var(--mono); color: var(--accent); font-variant-numeric: tabular-nums; }
 
   .status-inline { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+  .seg-tabs { display: inline-flex; gap: 4px; padding: 3px; border-radius: 8px; background: var(--deep); border: 1px solid var(--hairline-strong); }
+  .seg-tab { height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12px; box-shadow: none; }
+  .seg-tab:hover:not(:disabled) { color: var(--text); background: var(--raised); }
+  .seg-tab.active { background: var(--raised); border-color: var(--hairline-strong); color: var(--text); }
+  .manual-box { background: var(--deep); border: 1px solid var(--hairline-strong); border-radius: 10px; padding: 14px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .manual-step { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--hairline); }
+  .manual-step:last-child { padding-bottom: 0; border-bottom: none; }
+  .manual-step-head { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--text); }
+  .manual-step-num { width: 20px; height: 20px; border-radius: 5px; display: inline-grid; place-items: center; font-family: var(--mono); font-size: 11px; background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent); flex-shrink: 0; }
   .done-overlay { position: fixed; inset: 0; background: var(--overlay-bg); display: none; place-items: center; text-align: center; z-index: 80; padding: 24px; }
 </style>
 </head>
@@ -552,6 +561,8 @@ const ICONS = {
   sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>',
   external: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>',
 };
 
 function getPreferredTheme() {
@@ -626,12 +637,14 @@ function snapshotCurrentStepForm() {
     const privEl = document.getElementById('ytPrivacy');
     const descEl = document.getElementById('ytExtraDesc');
     const chapEl = document.getElementById('ytChaptersText');
-    if (!titleEl && !privEl && !descEl && !chapEl) return;
+    const manualEl = document.getElementById('ytManualUrl');
+    if (!titleEl && !privEl && !descEl && !chapEl && !manualEl) return;
     const up = getGameForm(activeGameId).upload;
     if (titleEl) up.title = titleEl.value;
     if (privEl) up.privacy = privEl.value;
     if (descEl) up.extraDescription = descEl.value;
     if (chapEl) up.chaptersText = chapEl.value;
+    if (manualEl) up.manualUrl = manualEl.value;
   }
 }
 
@@ -1092,16 +1105,74 @@ function renderGameStepBody(detail, step) {
       '<button type="button" class="chap-chip" onclick="seekPreviewPlayer(\\'' + esc(c.time) + '\\')"><span class="chap-ts">' + esc(c.time) + '</span><span>' + esc(c.label) + '</span></button>'
     ).join('');
     const formUp = getGameForm(id).upload;
+    const uploadMode = formUp.mode || (ytAuthOk ? 'api' : 'manual');
     const savedUp = detail.uploadSettings || {};
     const titleVal = formUp.title ?? (savedUp.title || detail.suggestedTitle || '');
     const privacyVal = formUp.privacy ?? savedUp.privacy ?? 'unlisted';
     const extraDescVal = formUp.extraDescription ?? savedUp.extraDescription ?? '';
     const chaptersVal = formUp.chaptersText ?? detail.chaptersText ?? '';
+    const manualUrlVal = formUp.manualUrl ?? g.youtubeUrl ?? '';
+    const relVideoFile = vidKind === 'edited' ? ('downloads/' + id + '.edited.mp4') : vidKind === 'raw' ? ('downloads/' + id + '.mp4') : '';
     const privacyOpts = [
       { value: 'unlisted', label: 'unlisted (recommended for review)' },
       { value: 'public', label: 'public' },
       { value: 'private', label: 'private' },
     ].map((o) => '<option value="' + o.value + '"' + (o.value === privacyVal ? ' selected' : '') + '>' + o.label + '</option>').join('');
+
+    const modeSwitcherHtml =
+      '<div class="row-flex" style="justify-content:space-between;margin-bottom:14px">' +
+        '<h3 style="margin:0">Upload to YouTube</h3>' +
+        '<div class="seg-tabs">' +
+          '<button type="button" class="seg-tab' + (uploadMode === 'manual' ? ' active' : '') + '" onclick="setUploadMode(\\'' + esc(id) + '\\', \\'manual\\')">Upload in browser</button>' +
+          '<button type="button" class="seg-tab' + (uploadMode === 'api' ? ' active' : '') + '" onclick="setUploadMode(\\'' + esc(id) + '\\', \\'api\\')">API upload</button>' +
+        '</div>' +
+      '</div>';
+
+    const savedUrlBannerHtml = g.youtubeUrl
+      ? '<div class="notice ok" style="display:flex;justify-content:space-between;align-items:center;gap:12px">' +
+          '<span>YouTube URL saved: <a href="' + esc(g.youtubeUrl) + '" target="_blank" rel="noopener">' + esc(g.youtubeUrl) + '</a></span>' +
+          '<button type="button" class="sm" onclick="clearManualYoutubeUrl(\\'' + esc(id) + '\\')">Clear</button>' +
+        '</div>'
+      : '';
+
+    const manualBoxHtml =
+      '<div class="manual-box">' +
+        '<div class="manual-step">' +
+          '<div class="manual-step-head"><span class="manual-step-num">1</span><span>Open YouTube &amp; select your video file</span></div>' +
+          '<div class="sub">' + (relVideoFile ? ('File: <code>' + esc(relVideoFile) + '</code>') : 'Render or download the game video first.') + '</div>' +
+          '<div class="row-flex" style="gap:8px">' +
+            '<a class="btn primary sm" href="https://www.youtube.com/upload" target="_blank" rel="noopener"><span>Open YouTube Upload</span>' + ICONS.external + '</a>' +
+            '<button type="button" class="sm" onclick="revealUploadVideo(\\'' + esc(id) + '\\')" ' + (!vidKind ? 'disabled' : '') + '>' + ICONS.folder + '<span>Show in folder</span></button>' +
+            '<button type="button" class="sm" onclick="copyUploadVideoPath(\\'' + esc(id) + '\\', this)" ' + (!vidKind ? 'disabled' : '') + '>' + ICONS.copy + '<span>Copy file path</span></button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="manual-step">' +
+          '<div class="manual-step-head"><span class="manual-step-num">2</span><span>Copy title &amp; full description</span></div>' +
+          '<div class="sub">Description combines Description note above + Chapters text. Set visibility to <code>' + esc(privacyVal) + '</code> in YouTube Studio.</div>' +
+          '<div class="row-flex" style="gap:8px">' +
+            '<button type="button" class="sm" onclick="copyUploadTitle(this)">' + ICONS.copy + '<span>Copy title</span></button>' +
+            '<button type="button" class="sm" onclick="copyUploadDescription(this)">' + ICONS.copy + '<span>Copy description</span></button>' +
+            '<button type="button" class="sm" onclick="saveChaptersOnly(\\'' + esc(id) + '\\')">Save draft</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="manual-step">' +
+          '<div class="manual-step-head"><span class="manual-step-num">3</span><span>Save your YouTube URL</span></div>' +
+          '<div class="sub">YouTube Studio shows the <code>youtu.be/...</code> video link as soon as uploading starts. Paste it here so Goal Analytics links straight to each goal.</div>' +
+          '<div class="row-flex" style="gap:8px">' +
+            '<input id="ytManualUrl" type="text" value="' + esc(manualUrlVal) + '" placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=..." style="flex:1;min-width:220px" />' +
+            '<button type="button" class="primary sm" onclick="saveManualYoutubeUrl(\\'' + esc(id) + '\\')">Save URL</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    const apiControlsHtml =
+      (!ytAuthOk
+        ? '<div class="notice warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span>YouTube OAuth not authorized — <a href="#/setup">configure in Setup</a> or upload in browser without setup.</span><button type="button" class="sm" onclick="setUploadMode(\\'' + esc(id) + '\\', \\'manual\\')">Use browser upload</button></div>'
+        : '') +
+      '<div class="row-flex" style="justify-content:space-between">' +
+        '<button type="button" onclick="saveChaptersOnly(\\'' + esc(id) + '\\')">Save chapters</button>' +
+        '<button type="button" class="primary" onclick="runUploadStep(\\'' + esc(id) + '\\')" ' + (!vidKind || !ytAuthOk || busy ? 'disabled' : '') + '>' + (g.youtubeUrl ? 'Upload new copy' : 'Upload to YouTube') + '</button>' +
+      '</div>';
 
     return '<div class="grid-2">' +
       '<div class="card">' +
@@ -1112,21 +1183,13 @@ function renderGameStepBody(detail, step) {
           : '<div class="notice warn">No video file found on disk — complete Step 1 or Step 2 first</div>') +
       '</div>' +
       '<div class="card">' +
-        '<h3>Upload to YouTube</h3>' +
-        (g.youtubeUrl
-          ? '<div class="notice ok">Uploaded: <a href="' + esc(g.youtubeUrl) + '" target="_blank" rel="noopener">' + esc(g.youtubeUrl) + '</a></div>'
-          : '') +
-        (!ytAuthOk
-          ? '<div class="notice warn">YouTube OAuth not authorized — <a href="#/setup">configure in Setup</a></div>'
-          : '') +
+        modeSwitcherHtml +
+        savedUrlBannerHtml +
         '<div class="field"><label for="ytTitle">YouTube title</label><input id="ytTitle" type="text" value="' + esc(titleVal) + '" /></div>' +
         '<div class="field"><label for="ytPrivacy">Privacy</label><select id="ytPrivacy">' + privacyOpts + '</select></div>' +
         '<div class="field"><label for="ytExtraDesc">Description note (above chapters)</label><input id="ytExtraDesc" type="text" value="' + esc(extraDescVal) + '" placeholder="Optional note above timestamps" /></div>' +
         '<div class="field"><label for="ytChaptersText">YouTube chapters (.chapters.txt)</label><textarea id="ytChaptersText" rows="7">' + esc(chaptersVal) + '</textarea></div>' +
-        '<div class="row-flex" style="justify-content:space-between">' +
-          '<button type="button" onclick="saveChaptersOnly(\\'' + esc(id) + '\\')">Save chapters</button>' +
-          '<button type="button" class="primary" onclick="runUploadStep(\\'' + esc(id) + '\\')" ' + (!vidKind || !ytAuthOk || busy ? 'disabled' : '') + '>' + (g.youtubeUrl ? 'Upload new copy' : 'Upload to YouTube') + '</button>' +
-        '</div>' +
+        (uploadMode === 'manual' ? manualBoxHtml : apiControlsHtml) +
         '<div class="row-flex" style="justify-content:flex-end;margin-top:20px;padding-top:16px;border-top:1px solid var(--hairline)">' +
           '<a class="btn sm ' + (g.youtubeUrl ? 'primary' : '') + '" href="#/game/' + encodeURIComponent(id) + '/analytics"><span>Next: Goal analytics</span>' + ICONS.arrowRight + '</a>' +
         '</div>' +
@@ -1267,18 +1330,133 @@ window.runRenderStep = async function(id) {
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
+function buildCombinedUploadDescription() {
+  const parts = [];
+  const note = String(document.getElementById('ytExtraDesc')?.value || '').trim();
+  const chapters = String(document.getElementById('ytChaptersText')?.value || '').trim();
+  if (note) parts.push(note);
+  if (chapters) parts.push(chapters);
+  return parts.join('\\n\\n');
+}
+
+async function copyTextToClipboard(text, btnEl) {
+  const value = String(text ?? '');
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(value);
+    } else if (document.createElement && document.body) {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    if (btnEl) {
+      const prevHtml = btnEl.innerHTML;
+      btnEl.textContent = 'Copied!';
+      setTimeout(() => { btnEl.innerHTML = prevHtml; }, 1400);
+    }
+  } catch (err) {
+    showGlobalAlert('Could not copy to clipboard: ' + (err && err.message ? err.message : String(err)), 'err');
+  }
+}
+
+window.setUploadMode = function(id, mode) {
+  snapshotCurrentStepForm();
+  getGameForm(id).upload.mode = mode === 'manual' ? 'manual' : 'api';
+  render();
+};
+
+window.copyUploadTitle = function(btn) {
+  copyTextToClipboard(document.getElementById('ytTitle')?.value || '', btn);
+};
+
+window.copyUploadDescription = function(btn) {
+  copyTextToClipboard(buildCombinedUploadDescription(), btn);
+};
+
+window.copyUploadVideoPath = function(id, btn) {
+  const detail = gameDetailsCache[id];
+  const filePath = detail?.uploadVideoPath || '';
+  if (!filePath) {
+    showGlobalAlert('No video file path available on disk', 'err');
+    return;
+  }
+  copyTextToClipboard(filePath, btn);
+};
+
+window.revealUploadVideo = async function(id) {
+  try {
+    showGlobalAlert('');
+    await apiPost('/api/games/' + encodeURIComponent(id) + '/reveal-video', {});
+  } catch (err) {
+    showGlobalAlert('Could not open folder: ' + err.message, 'err');
+  }
+};
+
+window.saveManualYoutubeUrl = async function(id) {
+  try {
+    showGlobalAlert('');
+    snapshotCurrentStepForm();
+    const up = getGameForm(id).upload;
+    const rawUrl = String(document.getElementById('ytManualUrl')?.value ?? up.manualUrl ?? '').trim();
+    const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/youtube-url', {
+      youtubeUrl: rawUrl,
+      title: String(document.getElementById('ytTitle')?.value ?? up.title ?? '').trim(),
+      privacy: document.getElementById('ytPrivacy')?.value ?? up.privacy ?? 'unlisted',
+      extraDescription: String(document.getElementById('ytExtraDesc')?.value ?? up.extraDescription ?? '').trim(),
+      chaptersText: document.getElementById('ytChaptersText')?.value ?? up.chaptersText ?? '',
+    });
+    up.manualUrl = d.youtubeUrl || rawUrl;
+    delete gameDetailsCache[id];
+    await fetchState();
+    showGlobalAlert('Saved YouTube URL: ' + (d.youtubeUrl || rawUrl), 'ok');
+  } catch (err) {
+    showGlobalAlert(err.message, 'err');
+  }
+};
+
+window.clearManualYoutubeUrl = async function(id) {
+  try {
+    showGlobalAlert('');
+    snapshotCurrentStepForm();
+    await apiPost('/api/games/' + encodeURIComponent(id) + '/youtube-url', { clear: true });
+    if (gameFormState[id]?.upload) {
+      gameFormState[id].upload.manualUrl = '';
+    }
+    delete gameDetailsCache[id];
+    await fetchState();
+    showGlobalAlert('Cleared saved YouTube URL', 'ok');
+  } catch (err) {
+    showGlobalAlert(err.message, 'err');
+  }
+};
+
 window.saveChaptersOnly = async function(id) {
   try {
     showGlobalAlert('');
     snapshotCurrentStepForm();
+    const up = getGameForm(id).upload;
     const text = document.getElementById('ytChaptersText').value;
-    const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/chapters', { chaptersText: text });
-    getGameForm(id).upload.chaptersText = text;
+    const title = String(document.getElementById('ytTitle')?.value ?? up.title ?? '').trim();
+    const privacy = document.getElementById('ytPrivacy')?.value ?? up.privacy ?? 'unlisted';
+    const extraDescription = String(document.getElementById('ytExtraDesc')?.value ?? up.extraDescription ?? '').trim();
+    const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/chapters', {
+      chaptersText: text,
+      title,
+      privacy,
+      extraDescription,
+    });
+    up.chaptersText = text;
     if (gameDetailsCache[id]) {
       gameDetailsCache[id].chaptersText = text;
       gameDetailsCache[id].chapters = d.chapters || [];
+      if (d.uploadSettings) gameDetailsCache[id].uploadSettings = d.uploadSettings;
     }
-    showGlobalAlert('Saved chapters to ' + id + '.chapters.txt', 'ok');
+    showGlobalAlert('Saved upload draft and ' + id + '.chapters.txt', 'ok');
     render();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
@@ -1450,10 +1628,11 @@ function renderSetup() {
           '<div class="row-flex" style="gap:8px"><span style="font-weight:500">BlackBear TV</span><span class="status-inline"><span class="dot ' + (s.blackbearLogin?.ok ? '' : 'off') + '"></span>' + (s.blackbearLogin?.ok ? 'Signed in' : 'Not logged in') + '</span></div>' +
           '<button type="button" class="sm" onclick="startBbLogin()" ' + (busy ? 'disabled' : '') + '>' + (s.blackbearLogin?.ok ? 'Re-login BlackBear' : 'Open BlackBear login') + '</button>' +
         '</div>' +
-        '<div class="row-flex" style="justify-content:space-between;margin-bottom:16px">' +
-          '<div class="row-flex" style="gap:12px"><span style="font-weight:500">YouTube OAuth</span><span class="meta-line">Client: ' + (s.youtubeClient?.ok ? 'OK' : 'Missing') + ' · Token: ' + (s.youtubeToken?.ok ? 'OK' : 'Missing') + '</span></div>' +
+        '<div class="row-flex" style="justify-content:space-between;margin-bottom:6px">' +
+          '<div class="row-flex" style="gap:12px"><span style="font-weight:500">YouTube OAuth (optional)</span><span class="meta-line">Client: ' + (s.youtubeClient?.ok ? 'OK' : 'Missing') + ' · Token: ' + (s.youtubeToken?.ok ? 'OK' : 'Missing') + '</span></div>' +
           '<button type="button" class="sm" onclick="startYtAuth()" ' + (!s.youtubeClient?.ok || busy ? 'disabled' : '') + '>' + (s.youtubeToken?.ok ? 'Re-auth YouTube' : 'Authorize YouTube') + '</button>' +
         '</div>' +
+        '<div class="sub" style="margin-bottom:14px">Only needed for direct API uploads. Uploading manually via browser in Step 3 works with zero Google Cloud setup.</div>' +
         '<div class="field" style="margin-bottom:0"><label for="ytClientPath">Google Desktop OAuth JSON path (.auth/youtube-client.json)</label>' +
           '<div class="row-flex" style="gap:8px"><input id="ytClientPath" type="text" placeholder="' + ytClientPlaceholder + '" style="flex:1" /><button type="button" class="sm" onclick="saveYtClientPath()">Install JSON</button></div>' +
         '</div>' +

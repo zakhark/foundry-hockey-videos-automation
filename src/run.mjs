@@ -31,6 +31,9 @@ function parseArgs(argv) {
         args.processFlags.push(argv[++i]);
       }
     }
+    else if (a === '--manual') {
+      args.uploadFlags.push(a);
+    }
     else if (a === '--no-ui' || a === '--yes' || a === '-y') {
       args.processFlags.push(a);
       args.uploadFlags.push(a);
@@ -69,7 +72,7 @@ function runStep(label, scriptRelPath, stepArgs, allowedExitCodes = [0]) {
 const args = parseArgs(process.argv.slice(2));
 if (!args.target) {
   console.error(
-    'Usage: npm run game -- <watch-url-or-id> [--privacy unlisted|private|public] [--skip-download] [--skip-upload]'
+    'Usage: npm run game -- <watch-url-or-id> [--privacy unlisted|private|public] [--manual] [--skip-download] [--skip-upload]'
   );
   process.exit(1);
 }

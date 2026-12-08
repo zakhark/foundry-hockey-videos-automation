@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import { extractYoutubeVideoId } from './analytics.mjs';
 
 const MAX_CONFIRM_BODY_BYTES = 1024 * 1024;
 
@@ -39,6 +41,22 @@ export function openBrowser(url) {
   } else {
     spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
   }
+}
+
+export function buildRevealCommand(filePath, platform = process.platform) {
+  const absPath = platform === 'win32' ? path.win32.resolve(filePath) : path.resolve(filePath);
+  if (platform === 'win32') {
+    return { cmd: 'explorer.exe', args: ['/select,', absPath] };
+  }
+  if (platform === 'darwin') {
+    return { cmd: 'open', args: ['-R', absPath] };
+  }
+  return { cmd: 'xdg-open', args: [path.dirname(absPath)] };
+}
+
+export function revealFileInFolder(filePath) {
+  const { cmd, args } = buildRevealCommand(filePath, process.platform);
+  spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref();
 }
 
 export function validateProcessGoals(goals, segments) {
@@ -292,6 +310,16 @@ export function buildReviewHtml(state) {
   .footer { display: flex; gap: 12px; justify-content: flex-end; align-items: center; margin-top: 16px; }
   .err-banner { background: var(--err-soft); border: 1px solid var(--err); color: var(--err); padding: 8px 12px; border-radius: 8px; font-size: 13px; margin-top: 12px; display: none; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .seg-tabs { display: inline-flex; gap: 4px; padding: 3px; border-radius: 8px; background: var(--deep); border: 1px solid var(--hairline-strong); }
+  .seg-tab { height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12px; box-shadow: none; }
+  .seg-tab:hover { color: var(--text); background: var(--raised); }
+  .seg-tab.active { background: var(--raised); border-color: var(--hairline-strong); color: var(--text); }
+  .manual-box { background: var(--deep); border: 1px solid var(--hairline-strong); border-radius: 8px; padding: 12px; margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .manual-step { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--hairline); }
+  .manual-step:last-child { padding-bottom: 0; border-bottom: none; }
+  .manual-step-title { font-size: 12px; font-weight: 500; color: var(--text); }
+  .manual-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .warn-note { background: var(--deep); border: 1px solid var(--hairline); border-left: 3px solid var(--amber); color: var(--text-2); padding: 10px 12px; border-radius: 8px; margin-top: 12px; font-size: 12px; }
   kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 6px; border-radius: 4px; background: var(--raised); border: 1px solid var(--hairline-strong); font-family: var(--mono); font-size: 11px; color: var(--text); }
   code { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
   .done-overlay { position: fixed; inset: 0; background: var(--overlay-bg); display: none; place-items: center; font-size: 18px; text-align: center; z-index: 50; }
@@ -601,7 +629,16 @@ function renderEditor() {
     '</div>';
     editorCard.innerHTML = html;
   } else {
-    let html = '<div class="field"><label>YouTube title</label><input id="ytTitle" value="' + escapeAttr(STATE.title) + '" oninput="STATE.title=this.value" /></div>' +
+    if (!STATE.uploadMode) {
+      STATE.uploadMode = STATE.oauthReady === false ? 'manual' : 'api';
+    }
+    const isManual = STATE.uploadMode === 'manual';
+    let html = '<div class="section-title" style="margin-bottom:12px"><span>Upload method</span>' +
+      '<div class="seg-tabs">' +
+        '<button type="button" class="seg-tab' + (isManual ? ' active' : '') + '" onclick="setUploadMode(\\'manual\\')">Upload in browser</button>' +
+        '<button type="button" class="seg-tab' + (!isManual ? ' active' : '') + '" onclick="setUploadMode(\\'api\\')">API upload (OAuth)</button>' +
+      '</div></div>' +
+      '<div class="field"><label>YouTube title</label><input id="ytTitle" value="' + escapeAttr(STATE.title) + '" oninput="STATE.title=this.value" /></div>' +
       '<div class="field"><label>Privacy</label><select id="ytPrivacy" onchange="STATE.privacy=this.value">' +
       ['unlisted', 'private', 'public'].map((p) => '<option value="' + p + '"' + (STATE.privacy === p ? ' selected' : '') + '>' + p + '</option>').join('') +
       '</select></div>' +
@@ -618,11 +655,43 @@ function renderEditor() {
       '</div>';
     });
 
-    html += '<div class="err-banner" id="errBanner"></div>' +
+    if (isManual) {
+      html += '<div class="manual-box">' +
+        '<div class="manual-step">' +
+          '<div class="manual-step-title">1. Open YouTube Studio &amp; select your video file</div>' +
+          '<div class="manual-actions">' +
+            '<a class="btn primary" href="https://www.youtube.com/upload" target="_blank" rel="noopener">Open YouTube Upload</a>' +
+            '<button type="button" onclick="copyTextToClipboard(STATE.videoPath || \\'\\', this)">Copy file path</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="manual-step">' +
+          '<div class="manual-step-title">2. Copy title &amp; full description (note + chapters)</div>' +
+          '<div class="manual-actions">' +
+            '<button type="button" onclick="copyTextToClipboard(STATE.title || \\'\\', this)">Copy title</button>' +
+            '<button type="button" onclick="copyTextToClipboard(buildFullDescriptionClient(), this)">Copy full description</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="manual-step">' +
+          '<div class="manual-step-title">3. Paste the YouTube URL after uploading</div>' +
+          '<input id="ytManualUrl" type="text" value="' + escapeAttr(STATE.manualYoutubeUrl || '') + '" placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=..." oninput="STATE.manualYoutubeUrl=this.value" />' +
+        '</div>' +
+      '</div>' +
+      '<div class="err-banner" id="errBanner"></div>' +
       '<div class="footer">' +
-      '<button type="button" onclick="submitAction(\\'cancel\\')">Cancel</button>' +
-      '<button type="button" class="primary" onclick="submitAction(\\'confirm\\')">Confirm &amp; upload to YouTube</button>' +
-    '</div>';
+        '<button type="button" onclick="submitAction(\\'cancel\\')">Cancel</button>' +
+        '<button type="button" onclick="submitAction(\\'manual_skip\\')">Finish without URL</button>' +
+        '<button type="button" class="primary" onclick="submitAction(\\'manual_save\\')">Save URL &amp; finish</button>' +
+      '</div>';
+    } else {
+      if (STATE.oauthReady === false) {
+        html += '<div class="warn-note">YouTube OAuth is not configured (<code>npm run yt-auth</code>). Switch to <strong>Upload in browser</strong> to upload without Google Cloud setup.</div>';
+      }
+      html += '<div class="err-banner" id="errBanner"></div>' +
+        '<div class="footer">' +
+        '<button type="button" onclick="submitAction(\\'cancel\\')">Cancel</button>' +
+        '<button type="button" class="primary" onclick="submitAction(\\'confirm\\')"' + (STATE.oauthReady === false ? ' disabled' : '') + '>Confirm &amp; upload to YouTube</button>' +
+      '</div>';
+    }
     editorCard.innerHTML = html;
   }
   renderTimeline();
@@ -630,6 +699,42 @@ function renderEditor() {
 
 function escapeAttr(s) { return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 function escapeHtml(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+function setUploadMode(mode) { STATE.uploadMode = mode === 'manual' ? 'manual' : 'api'; renderEditor(); }
+function buildFullDescriptionClient() {
+  const parts = [];
+  const extra = String(STATE.extraDescription || '').trim();
+  if (extra) parts.push(extra);
+  const chaps = (STATE.chapters || [])
+    .map((c) => (String(c.time || '00:00').trim() + ' ' + String(c.label || '').trim()).trim())
+    .filter(Boolean)
+    .join('\\n');
+  if (chaps) parts.push(chaps);
+  return parts.join('\\n\\n');
+}
+async function copyTextToClipboard(text, btnEl) {
+  const value = String(text ?? '');
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(value);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    if (btnEl) {
+      const prev = btnEl.textContent;
+      btnEl.textContent = 'Copied!';
+      setTimeout(() => { btnEl.textContent = prev; }, 1400);
+    }
+  } catch (err) {
+    showError('Could not copy to clipboard: ' + (err && err.message ? err.message : String(err)));
+  }
+}
 function goInput(id, offset = 0) { const el = document.getElementById(id); const n = parseTs(el && el.value); if (n !== null) seek(Math.max(0, n + offset)); }
 function fillCurrent(id, cb) { const el = document.getElementById(id); if (el) { el.value = fmt(vid.currentTime); if (cb) cb(); } }
 function applySeg(i, key) { const el = document.getElementById('seg_' + key + '_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.segments[i][key] = n; renderTimeline(); } }
@@ -746,10 +851,20 @@ async function submitAction(action) {
     window.location.href = STATE.returnUrl;
     return;
   }
-  if (action === 'confirm') {
+  const needsValidation = action === 'confirm' || action === 'manual_save' || action === 'manual_skip';
+  if (needsValidation) {
     const err = validateAndSyncInputs();
     if (err) {
       showError(err);
+      return;
+    }
+  }
+  if (action === 'manual_save') {
+    const urlEl = document.getElementById('ytManualUrl');
+    const urlVal = String(urlEl ? urlEl.value : (STATE.manualYoutubeUrl || '')).trim();
+    STATE.manualYoutubeUrl = urlVal;
+    if (!urlVal) {
+      showError('Paste the YouTube video URL (or click "Finish without URL").');
       return;
     }
   }
@@ -776,6 +891,10 @@ async function submitAction(action) {
   const ov = document.getElementById('doneOverlay');
   document.getElementById('doneMsg').innerHTML = action === 'confirm'
     ? 'Confirmed — returning to terminal'
+    : action === 'manual_save'
+    ? 'Saved YouTube URL — returning to terminal'
+    : action === 'manual_skip'
+    ? 'Finished manual upload — returning to terminal'
     : 'Cancelled — returning to terminal';
   ov.style.display = 'grid';
 }
@@ -857,12 +976,22 @@ export async function openReviewUI(state) {
                 return;
               }
             }
-            if (parsed.action === 'confirm' && state.mode === 'upload') {
+            if (state.mode === 'upload' && ['confirm', 'manual_save', 'manual_skip'].includes(parsed.action)) {
               const chapErr = validateUploadChapters(parsed.chapters);
               if (chapErr) {
                 res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
                 res.end(chapErr);
                 return;
+              }
+              if (parsed.action === 'manual_save') {
+                const videoId = extractYoutubeVideoId(parsed.manualYoutubeUrl);
+                if (!videoId) {
+                  res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+                  res.end('Enter a valid YouTube video URL (e.g. https://youtu.be/... or https://www.youtube.com/watch?v=...) or 11-character video ID.');
+                  return;
+                }
+                parsed.manualYoutubeId = videoId;
+                parsed.manualYoutubeUrl = `https://www.youtube.com/watch?v=${videoId}`;
               }
             }
             res.writeHead(200, { 'Content-Type': 'application/json' });

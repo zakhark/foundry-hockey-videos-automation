@@ -302,20 +302,52 @@ function sanitizeErrorText(text) {
   return String(text || '').replace(/([?&]key=)[^&\s"']+/gi, '$1***');
 }
 
+const YT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+export function extractYoutubeVideoId(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (YT_VIDEO_ID_RE.test(s)) return s;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    const host = u.hostname.toLowerCase();
+    if (host === 'youtu.be' || host === 'www.youtu.be') {
+      const seg = u.pathname.split('/').filter(Boolean)[0] || '';
+      return YT_VIDEO_ID_RE.test(seg) ? seg : '';
+    }
+    if (
+      host === 'youtube.com' ||
+      host === 'www.youtube.com' ||
+      host === 'm.youtube.com' ||
+      host === 'music.youtube.com'
+    ) {
+      const v = u.searchParams.get('v') || '';
+      if (YT_VIDEO_ID_RE.test(v)) return v;
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && ['shorts', 'live', 'embed', 'v'].includes(parts[0].toLowerCase())) {
+        return YT_VIDEO_ID_RE.test(parts[1]) ? parts[1] : '';
+      }
+      return '';
+    }
+    if (host === 'studio.youtube.com') {
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && parts[0].toLowerCase() === 'video') {
+        return YT_VIDEO_ID_RE.test(parts[1]) ? parts[1] : '';
+      }
+      return '';
+    }
+  } catch {}
+  return '';
+}
+
 export function normalizeYoutubeUrl(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
-  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return `https://www.youtube.com/watch?v=${s}`;
+  const id = extractYoutubeVideoId(s);
+  if (id) return `https://www.youtube.com/watch?v=${id}`;
   try {
     const u = new URL(s);
-    const host = u.hostname.toLowerCase();
-    if ((host === 'youtu.be' || host === 'www.youtu.be') && u.pathname.length > 1) {
-      const id = u.pathname.slice(1).split('/')[0];
-      if (/^[A-Za-z0-9_-]{11}$/.test(id)) return `https://www.youtube.com/watch?v=${id}`;
-    }
-    if ((host === 'youtube.com' || host === 'www.youtube.com' || host === 'm.youtube.com') && u.searchParams.get('v')) {
-      return `https://www.youtube.com/watch?v=${u.searchParams.get('v')}`;
-    }
     if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
   } catch {}
   return '';

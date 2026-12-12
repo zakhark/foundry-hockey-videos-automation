@@ -19,12 +19,19 @@ import { createAnalyticsUiHandler } from './analytics-ui.mjs';
 import {
   buildReviewHtml,
   openBrowser,
+  openFolderInOs,
   revealFileInFolder,
   streamVideoWithRanges,
   validateProcessGoals,
   validateProcessSegments,
   validateUploadChapters,
 } from './review-ui.mjs';
+import { APP_ROOT_DIR, SRC_DIR, getAppVersion, getDataDir, getRuntimeFilePath, isPackagedApp } from './paths.mjs';
+import {
+  checkForUpdates,
+  downloadAndVerifyUpdate,
+  launchWindowsInstallerUpdate,
+} from './updater.mjs';
 import {
   LEAGUE_TEAMS,
   collectSetupStatus,
@@ -43,8 +50,7 @@ import {
 } from './studio-jobs.mjs';
 import { buildStudioHtml } from './studio-ui.mjs';
 
-const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(SRC_DIR, '..');
+const ROOT_DIR = APP_ROOT_DIR;
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 const GAME_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const V1_FILENAME_RE = /^\d+-[a-z0-9-]+\.json$/i;
@@ -214,19 +220,59 @@ function buildUpdatedUploadSettings(existingSettings = {}, body = {}) {
   };
 }
 
+export async function checkRunningStudio(
+  runtimeFilePath,
+  { fetchImpl = fetch, timeoutMs = 800 } = {}
+) {
+  if (!runtimeFilePath || !fs.existsSync(runtimeFilePath)) {
+    return { running: false, url: null };
+  }
+  const raw = readJsonSafe(runtimeFilePath, null);
+  const url = typeof raw?.url === 'string' ? raw.url.trim() : '';
+  if (!/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(url)) {
+    return { running: false, url: null };
+  }
+  const normalizedUrl = url.endsWith('/') ? url : `${url}/`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(100, Number(timeoutMs) || 800));
+  timer.unref?.();
+  try {
+    const res = await fetchImpl(`${normalizedUrl}api/state`, { signal: controller.signal });
+    if (res.ok) {
+      return { running: true, url: normalizedUrl };
+    }
+    return { running: false, url: null };
+  } catch {
+    return { running: false, url: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function startStudioServer({
   port = 3470,
   explicitPort = false,
   host = '127.0.0.1',
-  rootDir = ROOT_DIR,
+  rootDir = getDataDir(),
   downloadsDir = path.join(rootDir, 'downloads'),
   siteUrl = null,
   openInBrowser = true,
   fetchImpl = fetch,
   revealFileImpl = revealFileInFolder,
+  openFolderImpl = openFolderInOs,
   jobManager = new JobManager(),
+  runtimeFilePath = getRuntimeFilePath(),
+  emitReadyLine = false,
+  checkUpdates = false,
+  onStatus = null,
+  updateChecker = checkForUpdates,
+  updateDownloader = downloadAndVerifyUpdate,
+  updateLauncher = launchWindowsInstallerUpdate,
+  onShutdown = null,
+  onUpdateShutdown = null,
 } = {}) {
-  if (rootDir === ROOT_DIR) {
+  const defaultDataDir = getDataDir();
+  if (rootDir === defaultDataDir) {
     loadEnvFiles(rootDir);
   }
 
@@ -235,6 +281,12 @@ export async function startStudioServer({
   let currentSiteUrl = normalizeSiteUrl(siteUrl || initialSetup.envFile?.siteUrl || getSiteUrl());
   let siteGamesData = null;
   let siteGamesError = '';
+  const updateState = {
+    status: 'idle',
+    info: null,
+    progress: null,
+    error: '',
+  };
 
   const sseClients = new Set();
   const analyticsHandlers = new Map();
@@ -314,6 +366,10 @@ export async function startStudioServer({
     const setup = collectSetupStatus(rootDir);
     const { activeJob, recentJobs } = jobManager.getSnapshot();
     return {
+      appVersion: getAppVersion(),
+      packaged: isPackagedApp(),
+      dataDir: rootDir,
+      downloadsDir,
       games,
       availableFromSite,
       siteGamesError,
@@ -322,7 +378,34 @@ export async function startStudioServer({
       setup,
       activeJob,
       recentJobs,
+      update: updateState,
     };
+  };
+
+  let activeUpdateCheckPromise = null;
+  const refreshUpdates = async () => {
+    if (activeUpdateCheckPromise) return activeUpdateCheckPromise;
+    updateState.status = 'checking';
+    updateState.error = '';
+    activeUpdateCheckPromise = (async () => {
+      try {
+        const info = await updateChecker({
+          currentVersion: getAppVersion(),
+          fetchImpl,
+        });
+        updateState.info = info;
+        updateState.status = info?.ok === false ? 'error' : 'idle';
+        updateState.error = info?.ok === false ? (info.error || 'Update check failed') : '';
+      } catch (err) {
+        updateState.status = 'error';
+        updateState.error = err?.message || 'Update check failed';
+      } finally {
+        activeUpdateCheckPromise = null;
+        broadcastSse('state', buildAppState());
+      }
+      return updateState;
+    })();
+    return activeUpdateCheckPromise;
   };
 
   const refreshSiteGames = async () => {
@@ -340,8 +423,12 @@ export async function startStudioServer({
 
   jobManager.subscribe((eventName, data) => {
     broadcastSse(eventName, data);
+    if (eventName === 'job-started') {
+      onStatus?.({ busy: true, label: data?.label || 'Working' });
+    }
     if (eventName === 'job-finished') {
       if (data?.gameId) invalidateAnalyticsHandler(data.gameId);
+      onStatus?.({ busy: false, label: 'Ready' });
       broadcastSse('state', buildAppState());
     }
   });
@@ -361,10 +448,16 @@ export async function startStudioServer({
   let closing = false;
   let server;
 
+  let wroteRuntimeFile = false;
   const closeAll = async () => {
     if (closing) return;
     closing = true;
     clearInterval(sseKeepalive);
+    if (wroteRuntimeFile && runtimeFilePath) {
+      try {
+        fs.rmSync(runtimeFilePath, { force: true });
+      } catch {}
+    }
     for (const client of sseClients) {
       try {
         client.end();
@@ -373,7 +466,11 @@ export async function startStudioServer({
     sseClients.clear();
     jobManager.disposeAll();
     if (!server) return;
-    await new Promise((resolve) => server.close(() => resolve()));
+    await new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeIdleConnections?.();
+      server.closeAllConnections?.();
+    });
   };
 
   const getOrCreateAnalyticsHandler = async (id, forceCheckSig = false) => {
@@ -592,6 +689,13 @@ export async function startStudioServer({
     if (req.method === 'GET' && pathname === '/api/setup') {
       const refreshDeps = reqUrl.searchParams.get('refresh') === '1';
       sendJson(res, 200, collectSetupStatus(rootDir, { refreshDependencies: refreshDeps }));
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/api/updates') {
+      if (reqUrl.searchParams.get('force') === '1') {
+        await refreshUpdates();
+      }
+      sendJson(res, 200, updateState);
       return;
     }
 
@@ -1324,7 +1428,7 @@ export async function startStudioServer({
         fs.mkdirSync(rootDir, { recursive: true });
         fs.writeFileSync(envPath, updatedText, 'utf8');
 
-        if (rootDir === ROOT_DIR) {
+        if (rootDir === defaultDataDir) {
           if (nextTeam !== undefined) {
             if (nextTeam) process.env.TEAM_NAME = nextTeam;
             else delete process.env.TEAM_NAME;
@@ -1433,12 +1537,107 @@ export async function startStudioServer({
         return;
       }
 
+      // Setup: open videos / data folder in OS file explorer
+      if (pathname === '/api/setup/open-folder') {
+        const target = body.target === 'data' ? rootDir : downloadsDir;
+        try {
+          fs.mkdirSync(target, { recursive: true });
+          openFolderImpl(target);
+          sendJson(res, 200, { ok: true, path: target });
+        } catch (err) {
+          sendJson(res, 500, { error: err.message || 'Could not open folder' });
+        }
+        return;
+      }
+
+      // Updates: check & install
+      if (pathname === '/api/updates/check') {
+        await refreshUpdates();
+        sendJson(res, 200, updateState);
+        return;
+      }
+
+      if (pathname === '/api/updates/install') {
+        if (!ensureJobIdle(res)) return;
+        if (updateState.status === 'downloading' || updateState.status === 'installing') {
+          sendJson(res, 409, { error: 'An update is already downloading or installing.' });
+          return;
+        }
+        if (!updateState.info?.available || !updateState.info?.canAutoInstall || !updateState.info?.installerAsset) {
+          sendJson(res, 400, { error: 'No auto-installable update is currently available.' });
+          return;
+        }
+        try {
+          onStatus?.({ busy: true, label: 'Installing update' });
+          updateState.status = 'downloading';
+          updateState.error = '';
+          updateState.progress = {
+            pct: 0,
+            downloadedBytes: 0,
+            totalBytes: updateState.info.installerAsset.size || 0,
+          };
+          broadcastSse('update-progress', { status: 'downloading', ...updateState.progress });
+
+          let lastEmit = 0;
+          const dl = await updateDownloader({
+            installerAsset: updateState.info.installerAsset,
+            checksumAsset: updateState.info.checksumAsset,
+            fetchImpl,
+            onProgress: (prog) => {
+              updateState.progress = prog;
+              const now = Date.now();
+              if (now - lastEmit >= 150 || prog.pct === 100) {
+                lastEmit = now;
+                broadcastSse('update-progress', { status: 'downloading', ...prog });
+              }
+            },
+          });
+
+          updateState.status = 'installing';
+          updateState.progress = {
+            pct: 100,
+            downloadedBytes: updateState.progress?.downloadedBytes || 0,
+            totalBytes: updateState.progress?.totalBytes || 0,
+          };
+          broadcastSse('update-progress', { status: 'installing', ...updateState.progress });
+
+          updateLauncher(dl.installerPath);
+          sendJson(res, 200, {
+            ok: true,
+            installing: true,
+            version: updateState.info.latestVersion,
+            verified: dl.verified,
+          });
+
+          const shutdownTimer = setTimeout(() => {
+            closeAll()
+              .then(() => {
+                onUpdateShutdown?.();
+              })
+              .catch(() => {});
+          }, 350);
+          shutdownTimer.unref?.();
+        } catch (err) {
+          updateState.status = 'error';
+          updateState.error = err?.message || 'Update failed';
+          onStatus?.({ busy: false, label: 'Ready' });
+          broadcastSse('state', buildAppState());
+          sendJson(res, 500, { error: updateState.error });
+        }
+        return;
+      }
+
       // Graceful shutdown
       if (pathname === '/api/shutdown') {
         sendJson(res, 200, { ok: true });
-        setImmediate(() => {
-          closeAll().catch(() => {});
-        });
+        const timer = setTimeout(() => {
+          closeAll()
+            .then(() => {
+              onShutdown?.();
+            })
+            .catch(() => {});
+        }, 50);
+        timer.unref?.();
         return;
       }
     }
@@ -1476,9 +1675,44 @@ export async function startStudioServer({
   await refreshSiteGames();
   const url = `http://${host}:${listeningPort}/`;
 
+  if (runtimeFilePath) {
+    fs.mkdirSync(path.dirname(runtimeFilePath), { recursive: true });
+    fs.writeFileSync(
+      runtimeFilePath,
+      JSON.stringify(
+        {
+          url,
+          port: listeningPort,
+          pid: process.pid,
+          token: studioToken,
+          version: getAppVersion(),
+          dataDir: rootDir,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    wroteRuntimeFile = true;
+  }
+
+  if (checkUpdates) {
+    refreshUpdates().catch(() => {});
+  }
+
+  onStatus?.({ busy: false, label: 'Ready' });
+
+  if (emitReadyLine) {
+    console.log(`READY ${url}`);
+  }
+
   if (openInBrowser) {
     console.log(`Foundry Hockey Studio running at ${url}`);
-    console.log('Press Ctrl+C in terminal or click "Stop Server" in the browser to shut down.');
+    if (isPackagedApp()) {
+      console.log('You can keep this window minimized. Click "Close Studio" in the browser or close this window to stop.');
+    } else {
+      console.log('Press Ctrl+C in terminal or click "Stop Server" in the browser to shut down.');
+    }
     openBrowser(url);
   }
 
@@ -1487,11 +1721,30 @@ export async function startStudioServer({
     port: listeningPort,
     url,
     token: studioToken,
+    isBusy: () => {
+      const a = jobManager.getSnapshot?.().activeJob;
+      return Boolean(a && (a.status === 'running' || a.status === 'cancelling'));
+    },
     close: closeAll,
   };
 }
 
-const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+function isSameFilePath(a, b) {
+  if (!a || !b) return false;
+  const resolveReal = (p) => {
+    const abs = path.resolve(p);
+    try {
+      return typeof fs.realpathSync?.native === 'function' ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
+    } catch {
+      return abs;
+    }
+  };
+  const ra = resolveReal(a);
+  const rb = resolveReal(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+const isCliEntry = isSameFilePath(process.argv[1], fileURLToPath(import.meta.url));
 if (isCliEntry) {
   let cliArgs;
   try {
@@ -1506,11 +1759,28 @@ if (isCliEntry) {
     process.exit(0);
   }
 
+  process.title = 'Foundry Hockey Studio';
+
+  const runtimeFile = getRuntimeFilePath();
+  if (cliArgs.openInBrowser && runtimeFile) {
+    const existing = await checkRunningStudio(runtimeFile);
+    if (existing.running) {
+      console.log(`Foundry Hockey Studio is already running at ${existing.url}`);
+      openBrowser(existing.url);
+      await new Promise((r) => setTimeout(r, 150));
+      process.exit(0);
+    }
+  }
+
   const studio = await startStudioServer({
     port: cliArgs.port,
     explicitPort: cliArgs.explicitPort,
     openInBrowser: cliArgs.openInBrowser,
     siteUrl: cliArgs.siteUrl,
+    emitReadyLine: true,
+    checkUpdates: true,
+    onShutdown: () => process.exit(0),
+    onUpdateShutdown: () => process.exit(0),
   });
 
   const shutdownAndExit = async () => {

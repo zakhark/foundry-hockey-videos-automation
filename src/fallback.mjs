@@ -3,8 +3,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveDrawtextFontOption, runCommand, runWithConcurrency } from './ffmpeg.mjs';
 import { readConfiguredAiProviders } from './ai-providers.mjs';
+import { getDataDir } from './paths.mjs';
 
-const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const FONT_OPT = resolveDrawtextFontOption();
 
 const DEFAULT_GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-4-hydrogen', 'gemini-2.5-pro', 'gemini-flash-latest'];
@@ -29,7 +29,7 @@ function recordTokenUsage(label, model, promptTokens, outputTokens, totalTokens)
 
 export function loadDotEnv() {
   cachedAiProviders = readConfiguredAiProviders({
-    rootDir: ROOT_DIR,
+    rootDir: getDataDir(),
     includeRetryModels: true,
     envProviderNames: ['google_ai_studio', 'openrouter'],
   });
@@ -373,7 +373,7 @@ export async function decodeGameAudioBands(ffmpegBin, inputPath) {
     const proc = spawn(
       ffmpegBin,
       ['-v', 'error', '-i', inputPath, '-vn', '-filter_complex', filterComplex, '-map', '[aout]', '-f', 's16le', 'pipe:1'],
-      { stdio: ['ignore', 'pipe', 'pipe'] }
+      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
     );
     proc.stderr?.resume();
 
@@ -439,7 +439,7 @@ function extractAudioRms(ffmpegBin, inputPath, winStart, dur, audioFilter = null
   if (audioFilter) args.push('-af', audioFilter);
   args.push('-ac', '1', '-ar', String(sampleRate), '-f', 's16le', '-');
 
-  const res = spawnSync(ffmpegBin, args, { maxBuffer: 15 * 1024 * 1024 });
+  const res = spawnSync(ffmpegBin, args, { maxBuffer: 15 * 1024 * 1024, windowsHide: true });
   if (res.status !== 0 || !res.stdout || res.stdout.length < sampleRate * 2) return [];
 
   const buf = res.stdout;

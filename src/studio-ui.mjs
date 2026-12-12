@@ -538,6 +538,7 @@ export function buildStudioHtml(initialState = {}) {
 </header>
 
 <main class="wrap">
+  <div id="updateBanner"></div>
   <div id="globalAlert"></div>
   <div id="mainView"></div>
 </main>
@@ -546,6 +547,13 @@ export function buildStudioHtml(initialState = {}) {
   <div>
     <h2>Studio closed</h2>
     <p class="sub" style="margin-top:8px">Server shut down cleanly — you can close this browser tab</p>
+  </div>
+</div>
+
+<div class="done-overlay" id="updateOverlay">
+  <div>
+    <h2>Installing update…</h2>
+    <p class="sub" style="margin-top:8px" id="updateOverlayMsg">Foundry Hockey Studio will reopen automatically once installation finishes</p>
   </div>
 </div>
 
@@ -594,6 +602,10 @@ window.addEventListener('storage', (e) => {
 });
 
 let appState = {
+  appVersion: BOOT.appVersion || '',
+  packaged: Boolean(BOOT.packaged),
+  dataDir: BOOT.dataDir || '',
+  downloadsDir: BOOT.downloadsDir || '',
   games: BOOT.games || [],
   availableFromSite: BOOT.availableFromSite || [],
   siteGamesError: BOOT.siteGamesError || '',
@@ -602,6 +614,7 @@ let appState = {
   setup: BOOT.setup || null,
   activeJob: BOOT.activeJob || null,
   recentJobs: BOOT.recentJobs || [],
+  update: BOOT.update || { status: 'idle', info: null, progress: null, error: '' },
 };
 const gameDetailsCache = {};
 const gameFormState = {};
@@ -858,10 +871,116 @@ window.sendJobEnter = async function(jobId) {
   }
 };
 
+function renderUpdateBanner() {
+  const host = document.getElementById('updateBanner');
+  if (!host) return;
+  const u = appState.update || {};
+  const info = u.info;
+  if (u.status === 'downloading' || u.status === 'installing') {
+    const pct = u.progress && Number.isFinite(Number(u.progress.pct)) ? Math.max(0, Math.min(100, Number(u.progress.pct))) : null;
+    const scale = ((pct ?? 0) / 100).toFixed(3);
+    const label = u.status === 'installing'
+      ? 'Launching installer for v' + (info?.latestVersion || '') + '…'
+      : 'Downloading update v' + (info?.latestVersion || '') + (pct !== null ? (' (' + Math.round(pct) + '%)') : '…');
+    host.innerHTML =
+      '<div class="progress-wrap">' +
+        '<div class="row-flex" style="justify-content:space-between">' +
+          '<span style="font-weight:500">' + esc(label) + '</span>' +
+          '<span class="meta-line">Please keep Studio open until download finishes</span>' +
+        '</div>' +
+        (pct === null
+          ? '<div class="progress-track"><div class="progress-fill indet"></div></div>'
+          : '<div class="progress-track"><div class="progress-fill" style="transform:scaleX(' + scale + ')"></div></div>') +
+      '</div>';
+    return;
+  }
+  if (info && info.available) {
+    const busy = Boolean(appState.activeJob && appState.activeJob.status === 'running');
+    const actionHtml = info.canAutoInstall
+      ? '<button type="button" class="sm primary" onclick="installAppUpdate()" ' + (busy ? 'disabled' : '') + '>Install Update &amp; Restart</button>'
+      : '<a class="btn sm primary" href="' + esc(info.releaseUrl || '#') + '" target="_blank" rel="noopener">Download Update' + ICONS.external + '</a>';
+    host.innerHTML =
+      '<div class="notice ok" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+        '<div><strong>Update available: v' + esc(info.latestVersion) + '</strong> <span class="meta-line">(you have v' + esc(info.currentVersion || appState.appVersion || '') + ')</span></div>' +
+        '<div class="row-flex" style="gap:8px">' +
+          (info.releaseUrl ? ('<a class="btn sm" href="' + esc(info.releaseUrl) + '" target="_blank" rel="noopener">Release notes</a>') : '') +
+          actionHtml +
+        '</div>' +
+      '</div>';
+    return;
+  }
+  host.innerHTML = '';
+}
+
+window.checkAppUpdates = async function() {
+  try {
+    const u = await apiPost('/api/updates/check', {});
+    appState.update = u;
+    renderUpdateBanner();
+    if (parseRoute().page === 'setup') renderSetup();
+    if (u.info?.available) {
+      showGlobalAlert('Update v' + u.info.latestVersion + ' is available!', 'ok');
+    } else if (u.error) {
+      showGlobalAlert('Update check failed: ' + u.error, 'warn');
+    } else {
+      showGlobalAlert('You are up to date (v' + (appState.appVersion || u.info?.currentVersion || '') + ')', 'ok');
+    }
+  } catch (err) { showGlobalAlert(err.message, 'err'); }
+};
+
+window.installAppUpdate = async function() {
+  try {
+    showGlobalAlert('');
+    appState.update = Object.assign({}, appState.update, { status: 'downloading', progress: { pct: 0 } });
+    renderUpdateBanner();
+    const res = await apiPost('/api/updates/install', {});
+    if (res && res.installing) {
+      const msg = document.getElementById('updateOverlayMsg');
+      if (msg && res.version) {
+        msg.textContent = 'Updating to v' + res.version + ' — Studio will reopen automatically in a few seconds';
+      }
+      document.getElementById('updateOverlay').style.display = 'grid';
+    }
+  } catch (err) {
+    showGlobalAlert('Update failed: ' + err.message, 'err');
+    await fetchState().catch(() => {});
+  }
+};
+
+window.openAppFolder = async function(target) {
+  try {
+    await apiPost('/api/setup/open-folder', { target: target || 'downloads' });
+  } catch (err) { showGlobalAlert(err.message, 'err'); }
+};
+
+window.dismissQuickStart = function() {
+  try { sessionStorage.setItem('foundry-quickstart-dismissed', '1'); } catch {}
+  renderDashboard();
+};
+
+window.saveQuickStartTeam = async function() {
+  try {
+    const sel = document.getElementById('quickStartTeamSel');
+    await apiPost('/api/setup/env', { teamName: sel ? sel.value : '' });
+    await fetchState();
+    showGlobalAlert('Saved your team in .env', 'ok');
+  } catch (err) { showGlobalAlert(err.message, 'err'); }
+};
+
+window.startQuickBbLogin = async function() {
+  try {
+    const d = await apiPost('/api/setup/login', {});
+    if (d.job) appState.activeJob = d.job;
+    updateTopBar();
+    goHash('#/setup');
+  } catch (err) { showGlobalAlert(err.message, 'err'); }
+};
+
 async function fetchState() {
   const s = await apiGet('/api/state');
   appState = Object.assign({}, appState, s);
   updateTopBar();
+  renderUpdateBanner();
   render();
 }
 
@@ -955,9 +1074,36 @@ function renderDashboard() {
         '</div>'
       ).join('') + '</div>';
 
-  const bbWarning = appState.setup && !appState.setup.blackbearLogin?.ok
-    ? '<div class="notice warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span>BlackBear TV session not saved — sign in once before downloading</span><a class="btn sm" href="#/setup">Open setup' + ICONS.arrowRight + '</a></div>'
-    : '';
+  const setup = appState.setup || {};
+  const needsTeam = !setup.envFile?.teamName;
+  const needsBb = !setup.blackbearLogin?.ok;
+  let quickDismissed = false;
+  try { quickDismissed = sessionStorage.getItem('foundry-quickstart-dismissed') === '1'; } catch {}
+  const quickTeamOpts = ['<option value="">(choose your team)</option>'].concat(
+    (appState.teams || []).map((t) => '<option value="' + esc(t) + '"' + (t === (setup.envFile?.teamName || '') ? ' selected' : '') + '>' + esc(t) + '</option>')
+  ).join('');
+  const quickBusy = Boolean(appState.activeJob && appState.activeJob.status === 'running');
+
+  const bbWarning = (setup && (needsTeam || needsBb) && !quickDismissed)
+    ? '<section class="section"><div class="card">' +
+        '<div class="section-head" style="margin-bottom:10px">' +
+          '<div><h2>Welcome — 2 quick steps to get started</h2><div class="sub">Complete once, then download and edit any game in one click</div></div>' +
+          '<button type="button" class="sm" onclick="dismissQuickStart()">Dismiss</button>' +
+        '</div>' +
+        '<div class="grid-2">' +
+          '<div class="stat-box">' +
+            '<div class="row-flex" style="justify-content:space-between;margin-bottom:8px"><strong>1. Pick your team</strong><span class="status-inline"><span class="dot ' + (needsTeam ? 'off' : '') + '"></span>' + (needsTeam ? 'Optional' : esc(setup.envFile.teamName)) + '</span></div>' +
+            '<div class="row-flex" style="gap:8px"><select id="quickStartTeamSel" style="flex:1">' + quickTeamOpts + '</select><button type="button" class="sm primary" onclick="saveQuickStartTeam()">Save</button></div>' +
+          '</div>' +
+          '<div class="stat-box">' +
+            '<div class="row-flex" style="justify-content:space-between;margin-bottom:8px"><strong>2. Sign in to BlackBear TV</strong><span class="status-inline"><span class="dot ' + (needsBb ? 'off' : '') + '"></span>' + (needsBb ? 'Required' : 'Signed in') + '</span></div>' +
+            '<div class="row-flex" style="justify-content:space-between;gap:8px"><span class="sub">Saves your session locally so Studio can fetch game streams</span><button type="button" class="sm ' + (needsBb ? 'primary' : '') + '" onclick="startQuickBbLogin()" ' + (quickBusy ? 'disabled' : '') + '>' + (needsBb ? 'Sign in now' : 'Re-login') + '</button></div>' +
+          '</div>' +
+        '</div>' +
+      '</div></section>'
+    : (setup && needsBb)
+      ? '<div class="notice warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span>BlackBear TV session not saved — sign in once before downloading</span><a class="btn sm" href="#/setup">Open setup' + ICONS.arrowRight + '</a></div>'
+      : '';
 
   document.getElementById('mainView').innerHTML = bbWarning +
     '<section class="section">' +
@@ -1584,7 +1730,7 @@ function renderSetup() {
     { name: 'ffmpeg', ok: deps.ffmpeg?.ok, statusLabel: ffmpegStatusLabel, detail: ffmpegDetail },
     { name: 'ffprobe', ok: deps.ffprobe?.ok, detail: deps.ffprobe?.path || 'Included with FFmpeg' },
     { name: 'yt-dlp', ok: deps.ytDlp?.ok, detail: deps.ytDlp?.path || ('Install: ' + (hints.ytDlp || 'winget install yt-dlp.yt-dlp')) },
-    { name: 'Playwright Chromium', ok: deps.chromium?.ok, detail: deps.chromium?.path || 'Run: npx playwright install chromium' },
+    { name: deps.chromium?.label || 'Browser', ok: deps.chromium?.ok, detail: deps.chromium?.path || 'Install Microsoft Edge / Chrome or run: npx playwright install chromium' },
   ].map((d) =>
     '<tr><td style="font-weight:500">' + esc(d.name) + '</td><td><span class="status-inline"><span class="dot ' + (d.ok ? '' : 'err') + '"></span>' + esc(d.statusLabel || (d.ok ? 'Installed' : 'Missing')) + '</span></td><td class="meta-line">' + esc(d.detail) + '</td></tr>'
   ).join('');
@@ -1612,10 +1758,38 @@ function renderSetup() {
 
   const busy = Boolean(appState.activeJob && appState.activeJob.status === 'running');
   const setupJob = findJobForSetup();
+  const u = appState.update || {};
+  const uInfo = u.info || {};
+  const aiConfiguredCount = (s.aiConfig?.providers || []).filter((p) => p.hasKey).length;
+  const hasYtAny = Boolean(s.youtubeClient?.ok || s.youtubeToken?.ok);
+  const appVer = appState.appVersion || s.appVersion || '0.2.0';
+  const modeLabel = (appState.packaged || s.packaged) ? 'Windows Desktop App' : 'Source / CLI';
+  const dataPathDisplay = appState.dataDir || s.dataDir || s.rootDir || '';
+  const updateSummary = u.status === 'checking'
+    ? 'Checking for updates…'
+    : uInfo.available
+      ? ('Update v' + esc(uInfo.latestVersion) + ' available')
+      : uInfo.ok
+        ? 'Up to date'
+        : (u.error ? ('Last check failed: ' + esc(u.error)) : 'Not checked yet');
 
   document.getElementById('mainView').innerHTML =
-    '<div class="section-head"><h1>Setup and settings</h1><span class="sub">Environment, credentials, and local dependencies</span></div>' +
+    '<div class="section-head"><h1>Setup and settings</h1><span class="sub">Environment, credentials, updates, and local dependencies</span></div>' +
     '<div id="setupJobHost">' + renderJobCardHtml(setupJob) + '</div>' +
+    '<div class="card">' +
+      '<div class="row-flex" style="justify-content:space-between;flex-wrap:wrap;gap:12px">' +
+        '<div>' +
+          '<h3 style="margin-bottom:4px">App &amp; updates</h3>' +
+          '<div class="meta-line">Version v' + esc(appVer) + ' · ' + esc(modeLabel) + ' · ' + updateSummary + '</div>' +
+          (dataPathDisplay ? ('<div class="meta-line" style="margin-top:4px">Data folder: <code>' + esc(dataPathDisplay) + '</code></div>') : '') +
+        '</div>' +
+        '<div class="row-flex" style="gap:8px">' +
+          '<button type="button" class="sm" onclick="openAppFolder(\\'downloads\\')">' + ICONS.folder + '<span>Open Videos Folder</span></button>' +
+          '<button type="button" class="sm" onclick="checkAppUpdates()" ' + (u.status === 'checking' ? 'disabled' : '') + '>Check for Updates</button>' +
+          (uInfo.available && uInfo.canAutoInstall ? ('<button type="button" class="sm primary" onclick="installAppUpdate()" ' + (busy ? 'disabled' : '') + '>Install v' + esc(uInfo.latestVersion) + '</button>') : '') +
+        '</div>' +
+      '</div>' +
+    '</div>' +
     '<div class="grid-2">' +
       '<div class="card">' +
         '<h3>League &amp; team config (.env)</h3>' +
@@ -1629,21 +1803,26 @@ function renderSetup() {
           '<div class="row-flex" style="gap:8px"><span style="font-weight:500">BlackBear TV</span><span class="status-inline"><span class="dot ' + (s.blackbearLogin?.ok ? '' : 'off') + '"></span>' + (s.blackbearLogin?.ok ? 'Signed in' : 'Not logged in') + '</span></div>' +
           '<button type="button" class="sm" onclick="startBbLogin()" ' + (busy ? 'disabled' : '') + '>' + (s.blackbearLogin?.ok ? 'Re-login BlackBear' : 'Open BlackBear login') + '</button>' +
         '</div>' +
-        '<div class="row-flex" style="justify-content:space-between;margin-bottom:6px">' +
-          '<div class="row-flex" style="gap:12px"><span style="font-weight:500">YouTube OAuth (optional)</span><span class="meta-line">Client: ' + (s.youtubeClient?.ok ? 'OK' : 'Missing') + ' · Token: ' + (s.youtubeToken?.ok ? 'OK' : 'Missing') + '</span></div>' +
-          '<button type="button" class="sm" onclick="startYtAuth()" ' + (!s.youtubeClient?.ok || busy ? 'disabled' : '') + '>' + (s.youtubeToken?.ok ? 'Re-auth YouTube' : 'Authorize YouTube') + '</button>' +
-        '</div>' +
-        '<div class="sub" style="margin-bottom:14px">Only needed for direct API uploads. Uploading manually via browser in Step 3 works with zero Google Cloud setup.</div>' +
-        '<div class="field" style="margin-bottom:0"><label for="ytClientPath">Google Desktop OAuth JSON path (.auth/youtube-client.json)</label>' +
-          '<div class="row-flex" style="gap:8px"><input id="ytClientPath" type="text" placeholder="' + ytClientPlaceholder + '" style="flex:1" /><button type="button" class="sm" onclick="saveYtClientPath()">Install JSON</button></div>' +
-        '</div>' +
+        '<details' + (hasYtAny ? ' open' : '') + '>' +
+          '<summary style="cursor:pointer;font-size:13px;font-weight:500;color:var(--text-2);margin-bottom:10px">Optional: Automatic API upload (Google Cloud OAuth)</summary>' +
+          '<div class="row-flex" style="justify-content:space-between;margin-bottom:6px">' +
+            '<div class="row-flex" style="gap:12px"><span style="font-weight:500">YouTube OAuth</span><span class="meta-line">Client: ' + (s.youtubeClient?.ok ? 'OK' : 'Missing') + ' · Token: ' + (s.youtubeToken?.ok ? 'OK' : 'Missing') + '</span></div>' +
+            '<button type="button" class="sm" onclick="startYtAuth()" ' + (!s.youtubeClient?.ok || busy ? 'disabled' : '') + '>' + (s.youtubeToken?.ok ? 'Re-auth YouTube' : 'Authorize YouTube') + '</button>' +
+          '</div>' +
+          '<div class="sub" style="margin-bottom:14px">Only needed for direct API uploads. Uploading manually via browser in Step 3 works with zero Google Cloud setup.</div>' +
+          '<div class="field" style="margin-bottom:0"><label for="ytClientPath">Google Desktop OAuth JSON path (.auth/youtube-client.json)</label>' +
+            '<div class="row-flex" style="gap:8px"><input id="ytClientPath" type="text" placeholder="' + ytClientPlaceholder + '" style="flex:1" /><button type="button" class="sm" onclick="saveYtClientPath()">Install JSON</button></div>' +
+          '</div>' +
+        '</details>' +
       '</div>' +
     '</div>' +
     '<div class="card">' +
-      '<h3>AI vision providers (.auth/ai.json — optional)</h3>' +
-      '<div class="sub" style="margin-bottom:12px">Manual Goal Validator and Cut Review work completely offline without AI keys</div>' +
-      '<table class="card-inner-table"><thead><tr><th>Provider</th><th>State</th><th>New API key</th></tr></thead><tbody>' + aiRows + '</tbody></table>' +
-      '<div class="row-flex" style="justify-content:flex-end;margin-top:16px"><button type="button" class="primary" onclick="saveSetupAi()">Save AI keys</button></div>' +
+      '<details' + (aiConfiguredCount > 0 ? ' open' : '') + '>' +
+        '<summary style="cursor:pointer;font-size:14px;font-weight:600;color:var(--text)">AI vision providers (.auth/ai.json — optional)</summary>' +
+        '<div class="sub" style="margin:8px 0 12px">Manual Goal Validator and Cut Review work completely offline without AI keys</div>' +
+        '<table class="card-inner-table"><thead><tr><th>Provider</th><th>State</th><th>New API key</th></tr></thead><tbody>' + aiRows + '</tbody></table>' +
+        '<div class="row-flex" style="justify-content:flex-end;margin-top:16px"><button type="button" class="primary" onclick="saveSetupAi()">Save AI keys</button></div>' +
+      '</details>' +
     '</div>' +
     '<div class="card">' +
       '<h3>Installed dependencies</h3>' +
@@ -1707,6 +1886,7 @@ window.startYtAuth = async function() {
 function render() {
   snapshotCurrentStepForm();
   updateTopBar();
+  renderUpdateBanner();
   const route = parseRoute();
   if (route.page === 'setup') {
     activeGameId = null;
@@ -1728,6 +1908,17 @@ function connectSse() {
       const data = JSON.parse(e.data);
       appState = Object.assign({}, appState, data);
       updateTopBar();
+      renderUpdateBanner();
+    } catch {}
+  });
+  es.addEventListener('update-progress', (e) => {
+    try {
+      const p = JSON.parse(e.data);
+      appState.update = Object.assign({}, appState.update, {
+        status: p.status || 'downloading',
+        progress: p,
+      });
+      renderUpdateBanner();
     } catch {}
   });
   es.addEventListener('job-started', (e) => {

@@ -432,7 +432,7 @@ function killProcessTree(proc) {
   if (!proc || proc.killed) return;
   if (process.platform === 'win32' && proc.pid) {
     try {
-      const killer = spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { stdio: 'ignore' });
+      const killer = spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
       killer.on('error', () => {
         try { proc.kill('SIGTERM'); } catch {}
       });
@@ -534,7 +534,7 @@ export class JobManager {
       cwd,
       stdio: [allowStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
-      windowsHide: false,
+      windowsHide: true,
     });
     this._procs.set(jobId, proc);
 

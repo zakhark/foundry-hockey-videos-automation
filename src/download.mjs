@@ -4,10 +4,12 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 import { getInstallHint, tryResolveBinary } from './ffmpeg.mjs';
+import { getDataDir } from './paths.mjs';
+import { detectBrowserOption } from './browser.mjs';
 
-const ROOT_DIR = path.resolve(import.meta.dirname, '..');
-const AUTH_DIR = path.join(ROOT_DIR, '.auth', 'browser-profile');
-const DOWNLOADS_DIR = path.join(ROOT_DIR, 'downloads');
+const DATA_DIR = getDataDir();
+const AUTH_DIR = path.join(DATA_DIR, '.auth', 'browser-profile');
+const DOWNLOADS_DIR = path.join(DATA_DIR, 'downloads');
 const BASE_URL = 'https://blackbearsports.tv';
 
 function parseArgs(argv) {
@@ -109,12 +111,25 @@ async function writeNetscapeCookies(context, filePath) {
   fs.writeFileSync(filePath, lines.join('\n'), 'utf8');
 }
 
+function resolveLaunchBrowser() {
+  const browser = detectBrowserOption();
+  if (!browser.ok) {
+    throw new Error(
+      'No supported browser found (Microsoft Edge, Google Chrome, or Playwright Chromium). ' +
+        'Install Microsoft Edge / Chrome or run: npx playwright install chromium'
+    );
+  }
+  return browser;
+}
+
 async function runLogin() {
   fs.mkdirSync(AUTH_DIR, { recursive: true });
-  console.log(`Opening browser with persistent profile at:\n  ${AUTH_DIR}`);
+  const browser = resolveLaunchBrowser();
+  console.log(`Opening ${browser.label} with persistent profile at:\n  ${AUTH_DIR}`);
   const context = await chromium.launchPersistentContext(AUTH_DIR, {
     headless: false,
     viewport: { width: 1280, height: 800 },
+    ...browser.launchOptions,
   });
 
   const page = context.pages()[0] || (await context.newPage());
@@ -200,9 +215,11 @@ function extractMetadata(eventJson, gameCenterJson, watchUrl) {
 
 async function sniffStream(watchUrl, { headed, timeoutSec }) {
   fs.mkdirSync(AUTH_DIR, { recursive: true });
+  const browser = resolveLaunchBrowser();
   const context = await chromium.launchPersistentContext(AUTH_DIR, {
     headless: !headed,
     viewport: { width: 1280, height: 800 },
+    ...browser.launchOptions,
   });
 
   const candidates = new Map();
@@ -289,7 +306,7 @@ async function sniffStream(watchUrl, { headed, timeoutSec }) {
     await page.waitForTimeout(500);
   }
 
-  const cookieFile = path.join(ROOT_DIR, '.auth', `cookies-${Date.now()}.txt`);
+  const cookieFile = path.join(DATA_DIR, '.auth', `cookies-${Date.now()}.txt`);
   await writeNetscapeCookies(context, cookieFile);
   await context.close();
 
@@ -318,7 +335,7 @@ function downloadWithYtDlp(stream, outPath, cookieFile, ytDlpBin = 'yt-dlp') {
     ];
 
     console.log(`\nRunning yt-dlp -> ${outPath}`);
-    const proc = spawn(ytDlpBin, args, { stdio: 'inherit' });
+    const proc = spawn(ytDlpBin, args, { stdio: 'inherit', windowsHide: true });
     proc.on('exit', (code) => {
       if (code === 0) resolve();
       else reject(new Error(`yt-dlp exited with code ${code}`));
@@ -349,7 +366,7 @@ function downloadWithFfmpeg(stream, outPath, ffmpegBin = 'ffmpeg') {
     ];
 
     console.log(`\nRunning ffmpeg -> ${outPath}`);
-    const proc = spawn(ffmpegBin, args, { stdio: 'inherit' });
+    const proc = spawn(ffmpegBin, args, { stdio: 'inherit', windowsHide: true });
     proc.on('exit', (code) => {
       if (code === 0) resolve();
       else reject(new Error(`ffmpeg exited with code ${code}`));

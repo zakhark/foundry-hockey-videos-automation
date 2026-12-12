@@ -31,11 +31,32 @@ export function validateProcessSegments(segments, duration, transitionSec = 1) {
 
 export function openBrowser(url) {
   if (process.platform === 'win32') {
-    const safeUrl = url.replace(/'/g, "''");
-    spawn('powershell.exe', ['-NoProfile', '-Command', `Start-Process '${safeUrl}'`], {
+    const cleanUrl = String(url || '').trim();
+    if (!cleanUrl) return;
+    if (!/[&|<>^%"']/.test(cleanUrl)) {
+      const child = spawn('explorer.exe', [cleanUrl], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.on('error', () => {
+        const fb = spawn('cmd.exe', ['/c', 'start', '', cleanUrl], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        fb.on('error', () => {});
+        fb.unref();
+      });
+      child.unref();
+      return;
+    }
+    const safeUrl = cleanUrl.replace(/'/g, "''");
+    const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process '${safeUrl}'`], {
       detached: true,
       stdio: 'ignore',
-    }).unref();
+    });
+    child.on('error', () => {});
+    child.unref();
   } else if (process.platform === 'darwin') {
     spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
   } else {
@@ -56,7 +77,18 @@ export function buildRevealCommand(filePath, platform = process.platform) {
 
 export function revealFileInFolder(filePath) {
   const { cmd, args } = buildRevealCommand(filePath, process.platform);
-  spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref();
+  spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
+
+export function openFolderInOs(dirPath) {
+  const absDir = process.platform === 'win32' ? path.win32.resolve(dirPath) : path.resolve(dirPath);
+  if (process.platform === 'win32') {
+    spawn('explorer.exe', [absDir], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  } else if (process.platform === 'darwin') {
+    spawn('open', [absDir], { detached: true, stdio: 'ignore' }).unref();
+  } else {
+    spawn('xdg-open', [absDir], { detached: true, stdio: 'ignore' }).unref();
+  }
 }
 
 export function validateProcessGoals(goals, segments) {

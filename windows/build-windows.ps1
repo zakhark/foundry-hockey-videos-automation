@@ -1,7 +1,7 @@
 param(
   [switch]$SkipInstaller,
   [switch]$UseLocalTools,
-  [string]$NodeVersion = '22.14.0',
+  [string]$NodeVersion = '26.13.0',
   [string]$IsccPath = ''
 )
 

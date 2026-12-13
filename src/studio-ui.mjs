@@ -780,6 +780,10 @@ function updateTopBar() {
         goHash('#/setup');
       }
     };
+  } else if (appState.busy?.kind === 'sync') {
+    jobPill.style.display = 'inline-flex';
+    jobPill.textContent = appState.busy.label;
+    jobPill.onclick = () => goHash('#/');
   } else if (u && (u.status === 'downloading' || u.status === 'installing')) {
     jobPill.style.display = 'inline-flex';
     const pctStr = u.progress && Number.isFinite(Number(u.progress.pct)) ? (' ' + Math.round(u.progress.pct) + '%') : '';
@@ -1096,7 +1100,7 @@ async function fetchGameDetail(id, signal) {
 window.startQuickDownload = async function(target, headed = false, prepare = true) {
   try {
     showGlobalAlert('');
-    const d = await apiPost('/api/games/download', { ...readChoice('foundry-edit'), target, headed, prepare });
+    const d = await apiPost('/api/games/download', { ...editingPreferences(readChoice('foundry-edit')), target, headed, prepare });
     if (d.job) appState.activeJob = d.job;
     updateTopBar();
     gameLink = '';
@@ -1157,7 +1161,7 @@ function welcomePage(team) {
   } else {
     body = '<h1>Where should we save your games?</h1><p>Choose a folder with room for both the original and the edited video. Changing folders won’t move older games.</p>' +
       '<label for="setupVideosDir">Videos folder</label><div class="row-flex"><input id="setupVideosDir" style="flex:1;min-width:0" value="' + esc(appState.downloadsDir) + '">' +
-      '<button id="pickVideosFolderBtn" onclick="pickVideosFolder()">Browse…</button></div>' +
+      '<button id="pickVideosFolderBtn" onclick="pickVideosFolder()" ' + (busy || pickingVideosFolder ? 'disabled' : '') + '>' + (pickingVideosFolder ? 'Opening…' : 'Browse…') + '</button></div>' +
       '<p>' + (appState.freeGB == null ? '' : appState.freeGB + ' GB free on the current drive') + '</p>' +
       '<button class="primary" onclick="finishWelcome()" ' + busy + '>Show my games</button>';
   }
@@ -1317,7 +1321,7 @@ function renderGameStepBody(detail, step) {
 
   if (step === 'process') {
     const formProc = getGameForm(id).process;
-    const prefs = readChoice('foundry-edit') || {};
+    const prefs = editingPreferences(readChoice('foundry-edit'));
     const transitionVal = formProc.transitionSec ?? plan?.transitionSec ?? prefs.transitionSec ?? 1;
     const endBlurVal = formProc.endBlurSec ?? plan?.endBlurSec ?? prefs.endBlurSec ?? 1.5;
     const postGameVal = formProc.postGameSec ?? prefs.postGameSec ?? 60;
@@ -1563,11 +1567,20 @@ window.runDownloadStep = async function(id) {
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
+function editingPreferences(proc) {
+  const prefs = {};
+  for (const key of ['transitionSec', 'endBlurSec', 'postGameSec', 'chapterLeadSec', 'upscale']) {
+    const value = proc?.[key];
+    if ((typeof value === 'string' && value.trim()) || Number.isFinite(value)) prefs[key] = value;
+  }
+  return prefs;
+}
+
 function rememberEditing(proc) {
+  const prefs = editingPreferences(proc);
   const box = document.getElementById('rememberEdit');
-  if (!box) return;
-  const { transitionSec, endBlurSec, postGameSec, chapterLeadSec, upscale } = proc;
-  rememberChoice('foundry-edit', box.checked ? { transitionSec, endBlurSec, postGameSec, chapterLeadSec, upscale } : null);
+  if (box) rememberChoice('foundry-edit', box.checked ? prefs : null);
+  return prefs;
 }
 
 window.runAnalyzeStep = async function(id) {
@@ -1581,12 +1594,9 @@ window.runAnalyzeStep = async function(id) {
     proc.chapterLeadSec = document.getElementById('procChapLead').value;
     proc.forceFallback = document.getElementById('chkForceFallback').checked;
     proc.upscale = document.getElementById('selUpscale').value;
-    rememberEditing(proc);
+    const prefs = rememberEditing(proc);
     const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/analyze', {
-      transitionSec: Number(proc.transitionSec),
-      endBlurSec: Number(proc.endBlurSec),
-      postGameSec: Number(proc.postGameSec),
-      chapterLeadSec: Number(proc.chapterLeadSec),
+      ...prefs,
       forceFallback: proc.forceFallback,
     });
     if (d.job) appState.activeJob = d.job;
@@ -1604,13 +1614,9 @@ window.runRenderStep = async function(id) {
     proc.endBlurSec = document.getElementById('procEndBlur').value;
     proc.chapterLeadSec = document.getElementById('procChapLead').value;
     proc.postGameSec = document.getElementById('procPostGame').value;
-    rememberEditing(proc);
-    const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/render', {
-      upscale: proc.upscale || null,
-      transitionSec: Number(proc.transitionSec),
-      endBlurSec: Number(proc.endBlurSec),
-      chapterLeadSec: Number(proc.chapterLeadSec),
-    });
+    const prefs = rememberEditing(proc);
+    delete prefs.postGameSec; // Applies only when detecting the final period.
+    const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/render', prefs);
     delete getGameForm(id).upload.chaptersText;
     if (d.plan && gameDetailsCache[id]) {
       gameDetailsCache[id].plan = d.plan;
@@ -1682,7 +1688,8 @@ window.copyUploadVideoPath = function(id, btn) {
 window.revealUploadVideo = async function(id) {
   try {
     showGlobalAlert('');
-    await apiPost('/api/games/' + encodeURIComponent(id) + '/reveal-video', {});
+    const result = await apiPost('/api/games/' + encodeURIComponent(id) + '/reveal-video', {});
+    if (result.fallbackFile) showGlobalAlert('If Explorer did not highlight the video, look for ' + result.fallbackFile + '.', 'warn');
   } catch (err) {
     showGlobalAlert('Could not open folder: ' + err.message, 'err');
   }

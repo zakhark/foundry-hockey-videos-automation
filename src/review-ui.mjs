@@ -260,6 +260,35 @@ export function buildWindowsPickFolderScript() {
   ].join('\n');
 }
 
+// Explorer may open a tab that COM cannot find. Fall back to its native selection command.
+export function waitForFileSelection(child, filePath, launch = spawn, timeoutMs = 9000) {
+  return new Promise((resolve, reject) => {
+    let finished = false;
+    function finish(selected) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (selected) return resolve();
+      const { cmd, args } = buildRevealCommand(filePath, 'win32');
+      try {
+        const explorer = launch(cmd, args, { detached: true, stdio: 'ignore' });
+        explorer.once('error', () => reject(new Error('Could not launch Explorer. Use Open videos folder instead.')));
+        explorer.once('spawn', () => {
+          explorer.unref();
+          resolve({ fallback: true });
+        });
+      } catch (err) { reject(err); }
+    }
+    const timer = setTimeout(() => {
+      finish(false);
+      child.unref();
+      child.kill();
+    }, timeoutMs);
+    child.once('error', () => finish(false));
+    child.once('close', code => finish(code === 0));
+  });
+}
+
 export function openFolderInOs(dirPath, selectFile = '') {
   const absDir = process.platform === 'win32' ? path.win32.resolve(dirPath) : path.resolve(dirPath);
   let child;
@@ -271,11 +300,7 @@ export function openFolderInOs(dirPath, selectFile = '') {
       windowsHide: true,
     });
     if (selectFile) {
-      return new Promise((resolve, reject) => {
-        child.once('error', reject);
-        child.once('close', code => code === 0 ? resolve() :
-          reject(new Error('Could not select the video in Explorer. Use Open videos folder instead.')));
-      });
+      return waitForFileSelection(child, path.join(absDir, selectFile));
     }
   } else if (process.platform === 'darwin') {
     child = spawn('open', [absDir], { detached: true, stdio: 'ignore' });

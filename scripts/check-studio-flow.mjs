@@ -29,11 +29,15 @@ const jobs = new DemoJobs();
 const games = ['Reapers', 'Whalers', 'Flamingos', 'Kodiaks', 'Yellow Jackets', 'Sk8Balls'].map((away, i) => ({
   away, home: i === 1 ? 'Reapers' : 'UnDucks', num: 60 - i, date: '2026-12-0' + (9 - i), blackbearId: 700 + i,
 }));
-let revealed;
+let revealed, finishSync;
+const syncGate = new Promise(resolve => { finishSync = resolve; });
 const studio = await startStudioServer({
   port: 0, rootDir, downloadsDir: path.join(rootDir, "downloads"),
-  revealFileImpl: async file => { revealed = file; },
-  syncBlackBearImpl: async () => [games[1], { away: 'Black Squadron', home: 'Reapers', date: '2026-12-07', blackbearId: 800, watchUrl: 'https://blackbearsports.tv/watch/800' }], openInBrowser: false, jobManager: jobs,
+  revealFileImpl: async file => { revealed = file; return { fallback: true }; },
+  syncBlackBearImpl: async () => {
+    await syncGate;
+    return [games[1], { away: 'Black Squadron', home: 'Reapers', date: '2026-12-07', blackbearId: 800, watchUrl: 'https://blackbearsports.tv/watch/800' }];
+  }, openInBrowser: false, jobManager: jobs,
   fetchImpl: async () => Response.json({ schema: 'games-v1', season: 1, games }),
 });
 let browser;
@@ -81,11 +85,24 @@ try {
   assert.match(await page.locator('.game-row').first().innerText(), /Whalers/);
   assert.equal(await page.locator('[data-watch]').count(), 1);
   await click('Sync BlackBear TV');
+  await page.locator('#activeJobPill').filter({ hasText: 'Syncing BlackBear TV' }).waitFor();
+  await page.locator('#navSetup').click();
+  await page.waitForSelector('#pickVideosFolderBtn:disabled');
+  await page.locator('#activeJobPill').click();
+  await page.waitForSelector('#newGameInput');
+  finishSync();
   await page.getByText(/BlackBear TV found/).waitFor();
   await click('Show all games');
   assert.equal(await page.locator('[data-watch]').count(), 7);
   await click('Show my team');
+  await page.evaluate(() => localStorage.setItem('foundry-edit', JSON.stringify({
+    postGameSec: '', endBlurSec: null, transitionSec: ' ', chapterLeadSec: '0',
+  })));
+  const download = page.waitForRequest(req => req.url().endsWith('/api/games/download'));
   await page.locator('[data-watch]').first().click();
+  const options = (await download).postDataJSON();
+  assert.equal(options.chapterLeadSec, '0');
+  for (const key of ['transitionSec', 'endBlurSec', 'postGameSec']) assert.equal(key in options, false);
   await page.waitForURL('**/#/game/701/download');
   await page.waitForSelector('#wizardJobHost .progress-wrap');
   const base = path.join(rootDir, 'downloads', '701');
@@ -104,7 +121,11 @@ try {
   await click('Customize editing options');
   await page.check('#rememberEdit');
   await page.fill('#procTransition', '0.75');
+  await page.fill('#procEndBlur', '');
+  const render = page.waitForRequest(req => req.url().endsWith('/701/render'));
   await click('Create final video');
+  assert.equal('endBlurSec' in (await render).postDataJSON(), false);
+  assert.equal(await page.evaluate(() => 'endBlurSec' in JSON.parse(localStorage.getItem('foundry-edit'))), false);
   await page.waitForFunction(() => document.querySelector('#btnShutdown').disabled);
   fs.writeFileSync(base + '.edited.mp4', '');
   jobs.finish('render');
@@ -116,6 +137,7 @@ try {
   await click('Show in folder');
   assert.equal((await response).status(), 200);
   assert.equal(revealed, base + '.edited.mp4');
+  await page.locator('#globalAlert').filter({ hasText: '701.edited.mp4' }).waitFor();
   await click('Goal analytics');
   await page.waitForURL('**/#/game/701/analytics');
   await click('Export game data');
@@ -140,6 +162,7 @@ try {
   assert.deepEqual(errors, []);
   console.log('Guided Studio browser smoke test passed');
 } finally {
+  finishSync();
   await browser?.close();
   await studio.close();
   fs.rmSync(rootDir, { recursive: true, force: true });

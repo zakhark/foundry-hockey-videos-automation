@@ -17,7 +17,8 @@ import {
   getVideosDir,
   isPackagedApp,
 } from '../src/paths.mjs';
-import { buildWindowsOpenFolderScript, buildWindowsPickFolderScript } from '../src/review-ui.mjs';
+import { EventEmitter } from 'node:events';
+import { waitForFileSelection, buildWindowsOpenFolderScript, buildWindowsPickFolderScript } from '../src/review-ui.mjs';
 
 test('paths helpers resolve app root, FOUNDRY_DATA_DIR, packaged.json marker, runtime file, and version', () => {
   assert.equal(getDataDir({}), APP_ROOT_DIR);
@@ -212,4 +213,29 @@ test('Windows foreground folder picker and Explorer scripts parse and compile Ad
     { encoding: 'utf8' }
   );
   assert.equal(compileRes.status, 0, compileRes.stderr || compileRes.stdout);
+});
+
+test('Windows reveal falls back exactly once after a COM failure or hang', async () => {
+  for (const hangs of [true, false]) {
+    const child = new EventEmitter();
+    let killed = false;
+    child.kill = () => { killed = true; };
+    child.unref = () => {};
+    let attempts = 0;
+    const file = path.win32.resolve('two words.mp4');
+    const result = waitForFileSelection(child, file, (cmd, args) => {
+      attempts++;
+      assert.equal(cmd, 'explorer.exe');
+      assert.deepEqual(args, ['/select,', file]);
+      const explorer = new EventEmitter();
+      explorer.unref = () => {};
+      queueMicrotask(() => explorer.emit('spawn'));
+      return explorer;
+    }, 10);
+    if (!hangs) child.emit('close', 1);
+    assert.deepEqual(await result, { fallback: true });
+    child.emit('close', 1);
+    assert.equal(killed, hangs);
+    assert.equal(attempts, 1);
+  }
 });

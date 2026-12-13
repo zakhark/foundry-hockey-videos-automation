@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { syncBlackBear } from './blackbear-games.mjs';
+import { BlackBearSyncError, syncBlackBear } from './blackbear-games.mjs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -542,6 +542,11 @@ export async function startStudioServer({
   };
 
   // Keep the continuation on the server so closing the browser cannot interrupt it.
+  function hasTiming(value) {
+    return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) &&
+      Number.isFinite(Number(value));
+  }
+
   let prepareAfterDownload = null;
   function startAnalysis(id, options) {
     const args = [gamePaths(id).rawPath, '--analyze-only', '--yes'];
@@ -549,8 +554,9 @@ export async function startStudioServer({
       transitionSec: '--transition', endBlurSec: '--end-blur',
       postGameSec: '--post-game', chapterLeadSec: '--chapter-lead',
     })) {
+      if (!hasTiming(options[key])) continue;
       const value = Number(options[key]);
-      if (Number.isFinite(value) && value >= 0) args.push(flag, String(value));
+      if (value >= 0) args.push(flag, String(value));
     }
     if (options.forceFallback) args.push('--force-fallback');
     return jobManager.start({
@@ -569,7 +575,7 @@ export async function startStudioServer({
       if (prepareAfterDownload && data.id === prepareAfterDownload.id) {
         const { options } = prepareAfterDownload;
         prepareAfterDownload = null;
-        if (data.status === 'succeeded' && !closing) {
+        if (data.status === 'succeeded' && !closing && !isUpdateInProgress() && !syncingBlackBear) {
           const paths = gamePaths(data.gameId);
           if (fs.existsSync(paths.rawPath) && !fs.existsSync(paths.planPath)) {
             try {
@@ -1138,7 +1144,7 @@ export async function startStudioServer({
           sendJson(res, 404, { error: `Plan file ${id}.plan.json not found.` });
           return;
         }
-        const transitionSec = Number.isFinite(Number(body.transitionSec))
+        const transitionSec = hasTiming(body.transitionSec)
           ? Math.max(0, Number(body.transitionSec))
           : Number(existingPlan.transitionSec) || 0;
         const segments = Array.isArray(body.segments) ? body.segments : existingPlan.segments;
@@ -1165,8 +1171,8 @@ export async function startStudioServer({
           ...(typeof body.date === 'string' && body.date ? { date: body.date } : {}),
           ...(typeof body.teams === 'string' && body.teams ? { teams: body.teams } : {}),
           transitionSec,
-          ...(Number.isFinite(Number(body.endBlurSec)) ? { endBlurSec: Math.max(0, Number(body.endBlurSec)) } : {}),
-          ...(Number.isFinite(Number(body.chapterLeadSec)) ? { chapterLeadSec: Math.max(0, Number(body.chapterLeadSec)) } : {}),
+          ...(hasTiming(body.endBlurSec) ? { endBlurSec: Math.max(0, Number(body.endBlurSec)) } : {}),
+          ...(hasTiming(body.chapterLeadSec) ? { chapterLeadSec: Math.max(0, Number(body.chapterLeadSec)) } : {}),
           segments,
           goals: updatedGoals,
         };
@@ -1201,15 +1207,15 @@ export async function startStudioServer({
         }
         if (!ensureJobIdle(res)) return;
 
-        const nextTransition = Number.isFinite(Number(body.transitionSec))
+        const nextTransition = hasTiming(body.transitionSec)
           ? Math.max(0, Number(body.transitionSec))
           : Number(plan.transitionSec) || 0;
-        const nextEndBlur = Number.isFinite(Number(body.endBlurSec))
+        const nextEndBlur = hasTiming(body.endBlurSec)
           ? Math.max(0, Number(body.endBlurSec))
           : plan.endBlurSec;
-        const nextChapLead = Number.isFinite(Number(body.chapterLeadSec))
+        const nextChapLead = hasTiming(body.chapterLeadSec)
           ? Math.max(0, Number(body.chapterLeadSec))
-          : Number(plan.chapterLeadSec) || 5;
+          : hasTiming(plan.chapterLeadSec) ? Number(plan.chapterLeadSec) : 5;
 
         const updatedGoals = (plan.goals || []).map((g) => ({
           ...g,
@@ -1401,8 +1407,11 @@ export async function startStudioServer({
           return;
         }
         try {
-          await revealFileImpl(videoPath);
-          sendJson(res, 200, { ok: true, path: videoPath });
+          const result = await revealFileImpl(videoPath);
+          sendJson(res, 200, {
+            ok: true, path: videoPath,
+            ...(result?.fallback ? { fallbackFile: path.basename(videoPath) } : {}),
+          });
         } catch (err) {
           sendJson(res, 500, { error: err.message || 'Could not reveal video file.' });
         }
@@ -1579,13 +1588,13 @@ export async function startStudioServer({
       if (pathname === '/api/sync-blackbear') {
         if (!ensureJobIdle(res)) return;
         syncingBlackBear = true;
-        syncStatusAndIdle();
-        broadcastSse('state', buildAppState());
         try {
+          syncStatusAndIdle();
+          broadcastSse('state', buildAppState());
           blackBearGames = await syncBlackBearImpl();
           sendJson(res, 200, { ok: true, count: blackBearGames.length });
-        } catch {
-          sendJson(res, 502, { error: 'Could not sync BlackBear TV. Check your connection and browser, or paste a game link.' });
+        } catch (err) {
+          sendJson(res, 502, { error: err instanceof BlackBearSyncError ? err.message : 'Could not sync BlackBear TV. Check your connection and browser, or paste a game link.' });
         } finally {
           syncingBlackBear = false;
           syncStatusAndIdle();
@@ -1640,7 +1649,7 @@ export async function startStudioServer({
         let nextVideosDir = undefined;
         let resolvedNextDownloadsDir = null;
         if (body.videosDir !== undefined) {
-          if (hasActiveJob() || isUpdateInProgress()) {
+          if (getBusyState().busy) {
             sendJson(res, 409, { error: 'Wait for the active task or update to finish before changing the Videos Folder.' });
             return;
           }

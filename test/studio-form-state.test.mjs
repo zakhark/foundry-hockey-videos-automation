@@ -327,11 +327,14 @@ test('POST /api/games/:id/render persists upscale and render settings into plan.
   const resetRes = await fetch(`${studio.url}api/games/${id}/render`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token },
-    body: JSON.stringify({ upscale: null }),
+    body: JSON.stringify({ upscale: null, transitionSec: '', endBlurSec: null, chapterLeadSec: '  ' }),
   });
   assert.equal(resetRes.status, 200);
   const resetJson = await resetRes.json();
   assert.equal(resetJson.plan.upscale, null);
+  assert.equal(resetJson.plan.transitionSec, 0.5);
+  assert.equal(resetJson.plan.endBlurSec, 2);
+  assert.equal(resetJson.plan.chapterLeadSec, 7);
 });
 
 test('POST /api/games/:id/upload persists visibility, title, description note, and chapters', async (t) => {

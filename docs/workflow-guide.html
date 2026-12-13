@@ -1742,7 +1742,8 @@ npm run yt-auth</pre>
             <ul class="clean">
               <li>Select <strong>Download &amp; prepare</strong> under <strong>Available games</strong> to download a game and find periods and goals automatically.</li>
               <li>Paste a BlackBear link or ID above the list and select <strong>Add game</strong>. For a download only, clear the checkbox under <strong>Download options</strong>.</li>
-              <li>Choose <strong>Show all games</strong> to see other teams. Use <strong>Sync BlackBear TV</strong> to find games directly at both rinks or <strong>Refresh league games</strong> to update the schedule and IDs for advanced stats.</li>
+              <li>Choose <strong>Show all games</strong> to see other teams. Use <strong>Sync BlackBear TV</strong> to list games from both rinks for this session or <strong>Refresh league games</strong> to update the schedule and IDs for advanced stats. You can download without a league ID.</li>
+              <li>Each saved game tracks <strong>Downloaded</strong>, <strong>Edited</strong> and <strong>Uploaded</strong>. If opening a game stalls, Studio retries once after five seconds. Select <strong>Reload game</strong> to retry immediately.</li>
             </ul>
           </div>
           <div data-mode="cli">
@@ -1775,8 +1776,8 @@ npm run yt-auth</pre>
         </div>
         <div class="shot-stage">
           <img class="shot-img" src="screenshots/studio-download.png" width="1200" height="1080" loading="lazy" alt="Team library with an unfinished game, available games and manual entry" />
-          <button type="button" class="shot-pin" data-callout="1" style="left:84%;top:37%" aria-label="Callout 1: Paste BlackBear URL and click Download game">1</button>
-          <button type="button" class="shot-pin" data-callout="2" style="left:74%;top:57%" aria-label="Callout 2: Or click Download on a game from Available games">2</button>
+          <button type="button" class="shot-pin" data-callout="1" style="left:84%;top:37%" aria-label="Callout 1: Paste BlackBear URL and click Add game">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:74%;top:57%" aria-label="Callout 2: Choose Download &amp; prepare under Available games">2</button>
           <button type="button" class="shot-pin" data-callout="3" style="left:76%;top:24%" aria-label="Callout 3: Open the next step directly from My games">3</button>
         </div>
         <ol class="shot-legend">
@@ -2098,7 +2099,7 @@ npm run yt-auth</pre>
           <ul class="clean">
             <li>Preview the rendered video with clickable chapter chips to confirm each goal timestamp before uploading.</li>
             <li>Customize <strong>Title</strong>, <strong>Privacy</strong> (<code translate="no">unlisted</code>, <code translate="no">public</code>, <code translate="no">private</code>), optional <strong>Description note</strong>, and <strong>Chapters</strong> text.</li>
-            <li><strong>Upload in browser (no OAuth required):</strong> Switch to <strong>Upload in browser</strong> (default when OAuth is absent), click <strong>Open YouTube Upload</strong> in a new tab, reveal/copy the video file path, click <strong>Copy title</strong> and <strong>Copy description</strong>, and paste your published/unlisted link into <strong>Save URL</strong>.</li>
+            <li><strong>Upload in browser (no OAuth required):</strong> Switch to <strong>Upload in browser</strong> (default when OAuth is absent), click <strong>Open YouTube Upload</strong> in a new tab, then use <strong>Show in folder</strong> to select the video in Windows Explorer or <strong>Copy file path</strong> to paste its location into the file picker. Click <strong>Copy title</strong> and <strong>Copy description</strong>, and paste your published/unlisted link into <strong>Save URL</strong>.</li>
             <li><strong>API upload (OAuth configured):</strong> Unsaved edits stay in memory while switching Studio tabs; <strong>Save chapters</strong> saves your draft, and <strong>Upload to YouTube</strong> uploads directly and stores Title, Privacy, Note, and URL in <code translate="no">&lt;id&gt;.meta.json</code>.</li>
           </ul>
         </div>

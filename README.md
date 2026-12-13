@@ -151,7 +151,9 @@ npm start
 
 **Games** shows available games for your team by default. Choose **Show all games** to see other teams. **Sync BlackBear TV** checks Jersey Shore and Howell directly for this session. **Refresh league games** updates the league IDs used by advanced stats. You can download without a league ID.
 
-Select a saved game’s name to open step 1 or use its action button to resume. To add a game, paste a BlackBear link or ID above **Available games**. Under **Download options**, uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
+The progress bar tracks **Downloaded**, **Edited** and **Uploaded** for each saved game. Select a saved game’s name to open step 1 or use its action button to resume. To add a game, paste a BlackBear link or ID above **Available games**. Under **Download options**, uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
+
+If a game stays on **Loading game**, Studio retries once after five seconds. Select **Reload game** to try again without refreshing the whole page.
 
 **Edit game** shows the timeline and review link. Expand **Customize editing options** to adjust timing, use audio when the scoreboard is missing, or remember timing and resolution in this browser. **Share** lets you preview chapters and publish manually or through a configured YouTube account. **Goal analytics** and **Export game data** remain available as optional tools.
 
@@ -229,7 +231,7 @@ If a video has no on-screen scoreboard overlay (or `--force-fallback` is passed)
 You can upload via your browser with zero Google Cloud setup, or automatically via the YouTube API if OAuth is configured:
 
 - **Option A — Manual browser upload (no OAuth setup needed):**
-  - **Studio UI (`npm start` → Step 3 Upload):** Pick the **Upload in browser** tab (auto-selected when OAuth isn't configured). Click **Open YouTube Upload** (opens `youtube.com/upload` in a new tab), click **Show in folder** or **Copy file path** to grab `<id>.edited.mp4`, copy the prepared **Title** and combined **Description** (note + chapters), and paste your `youtu.be/...` or `youtube.com/watch?v=...` link into **Save URL** to persist `youtubeVideoId` / `youtubeUrl` into `downloads/<id>.meta.json`.
+  - **Studio UI (`npm start` → Step 3 Share):** Pick the **Upload in browser** tab (auto-selected when OAuth isn't configured). Click **Open YouTube Upload** (opens `youtube.com/upload` in a new tab), use **Show in folder** to select the video in Windows Explorer or **Copy file path** to paste its location into the file picker, copy the prepared **Title** and combined **Description** (note + chapters), and paste your `youtu.be/...` or `youtube.com/watch?v=...` link into **Save URL** to persist `youtubeVideoId` / `youtubeUrl` into `downloads/<id>.meta.json`.
   - **CLI:**
     ```bash
     npm run upload -- downloads/110406.edited.mp4 --manual

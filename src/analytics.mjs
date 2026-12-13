@@ -6,10 +6,10 @@ import { openBrowser } from './review-ui.mjs';
 import { computeShotMetrics, inferShotZone, startAnalyticsUiServer } from './analytics-ui.mjs';
 import { loadEnvFile, normalizeProviderName, readConfiguredAiProviders } from './ai-providers.mjs';
 import { LEAGUE_TEAMS, normalizeLeagueTeamName } from './teams.mjs';
+import { APP_ROOT_DIR, getDataDir, getVideosDir } from './paths.mjs';
 
 export { normalizeLeagueTeamName };
 
-const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const BUNDLED_ANALYTICS_V1_SCHEMA_PATH = path.join(import.meta.dirname, 'formats', 'analytics-v1.schema.json');
 export const DEFAULT_SITE_URL = 'https://foundry-league-jsa.pages.dev/';
 const FONT_OPT = resolveDrawtextFontOption();
@@ -203,9 +203,16 @@ function resolveVideoInput(target) {
     throw new Error(USAGE_TEXT);
   }
   if (/^\d+$/.test(target)) {
+    const dataDir = getDataDir();
+    const searchDirs = [...new Set([
+      getVideosDir(dataDir),
+      path.join(dataDir, 'downloads'),
+      path.join(APP_ROOT_DIR, 'downloads'),
+      path.join(APP_ROOT_DIR, 'benchmark'),
+    ])];
     for (const suffix of ['.mp4', '.edited.mp4']) {
-      for (const dir of ['downloads', 'benchmark']) {
-        const cand = path.join(ROOT_DIR, dir, `${target}${suffix}`);
+      for (const dir of searchDirs) {
+        const cand = path.join(dir, `${target}${suffix}`);
         if (fs.existsSync(cand)) return cand;
       }
     }
@@ -381,7 +388,7 @@ export function slugifyTeam(team) {
     .replace(/^-+|-+$/g, '');
 }
 
-export function loadEnvFiles(rootDir = ROOT_DIR) {
+export function loadEnvFiles(rootDir = getDataDir()) {
   loadEnvFile(rootDir);
 }
 
@@ -390,7 +397,7 @@ export function getDefaultTeamName() {
 }
 
 function readConfiguredProviders() {
-  return readConfiguredAiProviders({ rootDir: ROOT_DIR });
+  return readConfiguredAiProviders({ rootDir: getDataDir() });
 }
 
 function loadAiProviders(providerFilter = null, modelOverride = null) {

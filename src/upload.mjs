@@ -6,11 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { google } from 'googleapis';
 import { extractYoutubeVideoId, normalizeYoutubeUrl } from './analytics.mjs';
 import { openBrowser, openReviewUI } from './review-ui.mjs';
+import { getDataDir } from './paths.mjs';
 
-const ROOT_DIR = path.resolve(import.meta.dirname, '..');
-const AUTH_DIR = path.join(ROOT_DIR, '.auth');
-const CLIENT_SECRET_PATH = path.join(AUTH_DIR, 'youtube-client.json');
-const TOKEN_PATH = path.join(AUTH_DIR, 'youtube-token.json');
+function getAuthPaths(dataDir = getDataDir()) {
+  const authDir = path.join(dataDir, '.auth');
+  return {
+    authDir,
+    clientSecretPath: path.join(authDir, 'youtube-client.json'),
+    tokenPath: path.join(authDir, 'youtube-token.json'),
+  };
+}
 const REDIRECT_PORT = 42813;
 const REDIRECT_URI = `http://localhost:${REDIRECT_PORT}/oauth2callback`;
 const SCOPES = ['https://www.googleapis.com/auth/youtube.upload'];
@@ -44,7 +49,7 @@ export function parseArgs(argv) {
   return args;
 }
 
-export function hasYoutubeOAuth(clientPath = CLIENT_SECRET_PATH, tokenPath = TOKEN_PATH) {
+export function hasYoutubeOAuth(clientPath = getAuthPaths().clientSecretPath, tokenPath = getAuthPaths().tokenPath) {
   try {
     if (!fs.existsSync(clientPath) || !fs.existsSync(tokenPath)) return false;
     const clientRaw = JSON.parse(fs.readFileSync(clientPath, 'utf8'));
@@ -93,23 +98,25 @@ export function saveYoutubeMetadata(metaPath, { youtubeUrl, uploadSettings } = {
 }
 
 function loadOAuthClient() {
-  if (!fs.existsSync(CLIENT_SECRET_PATH)) {
+  const { clientSecretPath } = getAuthPaths();
+  if (!fs.existsSync(clientSecretPath)) {
     throw new Error(
-      `Missing OAuth client file at:\n  ${CLIENT_SECRET_PATH}\n\n` +
+      `Missing OAuth client file at:\n  ${clientSecretPath}\n\n` +
         'Create a Desktop App OAuth 2.0 Client ID in Google Cloud Console (with YouTube Data API v3 enabled), ' +
         'download the JSON, and save it as .auth/youtube-client.json.'
     );
   }
-  const raw = JSON.parse(fs.readFileSync(CLIENT_SECRET_PATH, 'utf8'));
+  const raw = JSON.parse(fs.readFileSync(clientSecretPath, 'utf8'));
   const creds = raw.installed || raw.web;
   if (!creds?.client_id || !creds?.client_secret) {
-    throw new Error(`Invalid OAuth client JSON in ${CLIENT_SECRET_PATH}`);
+    throw new Error(`Invalid OAuth client JSON in ${clientSecretPath}`);
   }
   return new google.auth.OAuth2(creds.client_id, creds.client_secret, REDIRECT_URI);
 }
 
 async function runAuth() {
-  fs.mkdirSync(AUTH_DIR, { recursive: true });
+  const { authDir, tokenPath } = getAuthPaths();
+  fs.mkdirSync(authDir, { recursive: true });
   const oauth2Client = loadOAuthClient();
 
   const authUrl = oauth2Client.generateAuthUrl({
@@ -150,20 +157,21 @@ async function runAuth() {
   });
 
   const { tokens } = await oauth2Client.getToken(code);
-  fs.writeFileSync(TOKEN_PATH, JSON.stringify(tokens, null, 2), 'utf8');
-  console.log(`Saved YouTube OAuth token -> ${TOKEN_PATH}`);
+  fs.writeFileSync(tokenPath, JSON.stringify(tokens, null, 2), 'utf8');
+  console.log(`Saved YouTube OAuth token -> ${tokenPath}`);
 }
 
 function getAuthenticatedClient() {
+  const { tokenPath } = getAuthPaths();
   const oauth2Client = loadOAuthClient();
-  if (!fs.existsSync(TOKEN_PATH)) {
+  if (!fs.existsSync(tokenPath)) {
     throw new Error('Not authorized yet. Run: npm run yt-auth');
   }
-  const tokens = JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8'));
+  const tokens = JSON.parse(fs.readFileSync(tokenPath, 'utf8'));
   oauth2Client.setCredentials(tokens);
   oauth2Client.on('tokens', (newTokens) => {
     const merged = { ...tokens, ...newTokens };
-    fs.writeFileSync(TOKEN_PATH, JSON.stringify(merged, null, 2), 'utf8');
+    fs.writeFileSync(tokenPath, JSON.stringify(merged, null, 2), 'utf8');
   });
   return oauth2Client;
 }

@@ -31,11 +31,32 @@ export function validateProcessSegments(segments, duration, transitionSec = 1) {
 
 export function openBrowser(url) {
   if (process.platform === 'win32') {
-    const safeUrl = url.replace(/'/g, "''");
-    spawn('powershell.exe', ['-NoProfile', '-Command', `Start-Process '${safeUrl}'`], {
+    const cleanUrl = String(url || '').trim();
+    if (!cleanUrl) return;
+    if (!/[&|<>^%"']/.test(cleanUrl)) {
+      const child = spawn('explorer.exe', [cleanUrl], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.on('error', () => {
+        const fb = spawn('cmd.exe', ['/c', 'start', '', cleanUrl], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        fb.on('error', () => {});
+        fb.unref();
+      });
+      child.unref();
+      return;
+    }
+    const safeUrl = cleanUrl.replace(/'/g, "''");
+    const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process '${safeUrl}'`], {
       detached: true,
       stdio: 'ignore',
-    }).unref();
+    });
+    child.on('error', () => {});
+    child.unref();
   } else if (process.platform === 'darwin') {
     spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
   } else {
@@ -56,7 +77,262 @@ export function buildRevealCommand(filePath, platform = process.platform) {
 
 export function revealFileInFolder(filePath) {
   const { cmd, args } = buildRevealCommand(filePath, process.platform);
-  spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref();
+  const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+  child.on('error', () => {});
+  child.unref();
+}
+
+function encodePowerShellScript(script) {
+  return Buffer.from(String(script || ''), 'utf16le').toString('base64');
+}
+
+const WIN32_FOREGROUND_PS = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+if (-not ([System.Management.Automation.PSTypeName]'FoundryWin32').Type) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class FoundryWin32 {
+  [DllImport("user32.dll")]
+  public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+  [DllImport("user32.dll")]
+  public static extern bool IsIconic(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern bool IsWindowVisible(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
+
+  [DllImport("user32.dll")]
+  public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr lpdwProcessId);
+
+  [DllImport("kernel32.dll")]
+  public static extern uint GetCurrentThreadId();
+
+  [DllImport("user32.dll")]
+  public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+  [DllImport("user32.dll")]
+  public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+  [DllImport("user32.dll")]
+  public static extern bool BringWindowToTop(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+  [DllImport("user32.dll", CharSet = CharSet.Auto)]
+  public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
+  public static void BringToFront(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return;
+    IntPtr root = GetAncestor(hWnd, 2);
+    if (root != IntPtr.Zero) hWnd = root;
+    if (IsIconic(hWnd)) {
+      ShowWindow(hWnd, 9);
+    } else {
+      ShowWindow(hWnd, 5);
+    }
+    IntPtr fg = GetForegroundWindow();
+    uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, IntPtr.Zero) : 0;
+    uint tgtThread = GetWindowThreadProcessId(hWnd, IntPtr.Zero);
+    uint curThread = GetCurrentThreadId();
+    bool attachedFg = false;
+    bool attachedTgt = false;
+    if (fgThread != 0 && fgThread != curThread) {
+      attachedFg = AttachThreadInput(curThread, fgThread, true);
+    }
+    if (tgtThread != 0 && tgtThread != curThread && tgtThread != fgThread) {
+      attachedTgt = AttachThreadInput(curThread, tgtThread, true);
+    }
+    try {
+      SetWindowPos(hWnd, new IntPtr(-1), 0, 0, 0, 0, 0x0043);
+      SetWindowPos(hWnd, new IntPtr(-2), 0, 0, 0, 0, 0x0043);
+      BringWindowToTop(hWnd);
+      SetForegroundWindow(hWnd);
+      SwitchToThisWindow(hWnd, true);
+    } finally {
+      if (attachedTgt) {
+        AttachThreadInput(curThread, tgtThread, false);
+      }
+      if (attachedFg) {
+        AttachThreadInput(curThread, fgThread, false);
+      }
+    }
+  }
+}
+'@
+}
+function New-FoundryOwner {
+  $o = New-Object System.Windows.Forms.Form
+  $o.TopMost = $true
+  $o.ShowInTaskbar = $false
+  $o.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+  $o.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+  $o.Size = New-Object System.Drawing.Size(1, 1)
+  $o.Opacity = 0
+  return $o
+}
+`.trim();
+
+export function buildWindowsOpenFolderScript() {
+  return [
+    WIN32_FOREGROUND_PS,
+    'function norm([string]$p) {',
+    '  try {',
+    '    $f = [System.IO.Path]::GetFullPath($p)',
+    "    if ($f.Length -gt 3) { return $f.TrimEnd('\\') }",
+    '    return $f',
+    '  } catch { return $p }',
+    '}',
+    'function Find-ExplorerHwnd($targetNorm) {',
+    '  try {',
+    '    $shell = New-Object -ComObject Shell.Application',
+    '    foreach ($w in @($shell.Windows())) {',
+    '      $url = [string]$w.LocationURL',
+    "      if ($url -and $url.StartsWith('file://', [System.StringComparison]::OrdinalIgnoreCase)) {",
+    '        try {',
+    '          $loc = norm(([System.Uri]$url).LocalPath)',
+    '          if ($loc.Equals($targetNorm, [System.StringComparison]::OrdinalIgnoreCase)) {',
+    '            $h = [IntPtr]([int64]$w.HWND)',
+    '            if ([FoundryWin32]::IsWindowVisible($h)) { return $h }',
+    '          }',
+    '        } catch {}',
+    '      }',
+    '    }',
+    '  } catch {}',
+    '  return [IntPtr]::Zero',
+    '}',
+    '$target = norm($env:FOUNDRY_OPEN_DIR)',
+    '$hwnd = Find-ExplorerHwnd $target',
+    'if ($hwnd -eq [IntPtr]::Zero) {',
+    '  Start-Process -FilePath "explorer.exe" -WindowStyle Normal -ArgumentList (\'"\' + $target.Replace(\'"\', \'\') + \'"\') | Out-Null',
+    '  for ($i = 0; $i -lt 40; $i++) {',
+    '    Start-Sleep -Milliseconds 100',
+    '    $hwnd = Find-ExplorerHwnd $target',
+    '    if ($hwnd -ne [IntPtr]::Zero) { break }',
+    '  }',
+    '}',
+    'if ($hwnd -ne [IntPtr]::Zero) {',
+    '  [FoundryWin32]::BringToFront($hwnd)',
+    '}',
+  ].join('\n');
+}
+
+export function buildWindowsPickFolderScript() {
+  return [
+    WIN32_FOREGROUND_PS,
+    '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+    '[System.Windows.Forms.Application]::EnableVisualStyles()',
+    '$owner = New-FoundryOwner',
+    '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+    "$d.Description = 'Select Videos Folder'",
+    '$d.ShowNewFolderButton = $true',
+    '$init = $env:FOUNDRY_PICK_INIT_DIR',
+    'if ($init -and (Test-Path -LiteralPath $init)) { $d.SelectedPath = $init }',
+    'try {',
+    '  $owner.Show()',
+    '  [FoundryWin32]::BringToFront($owner.Handle)',
+    '  $owner.Activate()',
+    '  if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {',
+    '    [Console]::Out.Write($d.SelectedPath)',
+    '  }',
+    '} finally {',
+    '  $owner.Close()',
+    '  $owner.Dispose()',
+    '  $d.Dispose()',
+    '}',
+  ].join('\n');
+}
+
+export function openFolderInOs(dirPath) {
+  const absDir = process.platform === 'win32' ? path.win32.resolve(dirPath) : path.resolve(dirPath);
+  let child;
+  if (process.platform === 'win32') {
+    const encoded = encodePowerShellScript(buildWindowsOpenFolderScript());
+    child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+      env: { ...process.env, FOUNDRY_OPEN_DIR: absDir },
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+  } else if (process.platform === 'darwin') {
+    child = spawn('open', [absDir], { detached: true, stdio: 'ignore' });
+  } else {
+    child = spawn('xdg-open', [absDir], { detached: true, stdio: 'ignore' });
+  }
+  child.on('error', () => {});
+  child.unref();
+}
+
+export async function pickFolderInOs(initialDir = '') {
+  if (process.platform === 'win32') {
+    const absInit = initialDir ? path.win32.resolve(initialDir) : '';
+    const encoded = encodePowerShellScript(buildWindowsPickFolderScript());
+    return new Promise((resolve, reject) => {
+      const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+        env: { ...process.env, FOUNDRY_PICK_INIT_DIR: absInit },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString('utf8');
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+      });
+      child.once('error', (err) => reject(err));
+      child.once('close', (code) => {
+        if (code !== 0) {
+          reject(new Error(stderr.trim() || `Folder picker failed (exit ${code})`));
+          return;
+        }
+        const selected = stdout.trim();
+        resolve(selected ? { canceled: false, path: selected } : { canceled: true, path: '' });
+      });
+    });
+  }
+
+  if (process.platform === 'darwin') {
+    return new Promise((resolve, reject) => {
+      const child = spawn('osascript', ['-e', 'POSIX path of (choose folder with prompt "Select Videos Folder")'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString('utf8');
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+      });
+      child.once('error', (err) => reject(err));
+      child.once('close', (code) => {
+        if (code === 0) {
+          const selected = stdout.trim();
+          resolve(selected ? { canceled: false, path: selected } : { canceled: true, path: '' });
+          return;
+        }
+        if (/User canceled|-128/i.test(stderr)) {
+          resolve({ canceled: true, path: '' });
+          return;
+        }
+        reject(new Error(stderr.trim() || `Folder picker failed (exit ${code})`));
+      });
+    });
+  }
+
+  const err = new Error('Folder picker is not available on this OS. Paste or type the folder path instead.');
+  err.statusCode = 501;
+  throw err;
 }
 
 export function validateProcessGoals(goals, segments) {

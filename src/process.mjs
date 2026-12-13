@@ -7,6 +7,7 @@ import { createWorker } from 'tesseract.js';
 import { detectHardwareVideoEncoder, getInstallHint, hasDrawtextFilter, probeVideo, resolveBinary, resolveDrawtextFontOption, runCommand } from './ffmpeg.mjs';
 import { analyzeWithoutScoreboard, hasVisionKey } from './fallback.mjs';
 import { openReviewUI, validateProcessSegments } from './review-ui.mjs';
+import { APP_ROOT_DIR, getDataDir } from './paths.mjs';
 
 const SAMPLE_INTERVAL_SEC = 5;
 const SKIP_EDIT_EXIT_CODE = 2;
@@ -419,7 +420,7 @@ function refineGoalTimeWithAudio(ffmpegBin, inputPath, scoreboardUpdatedAt, defa
   const res = spawnSync(
     ffmpegBin,
     ['-ss', String(windowStart), '-t', String(duration), '-i', inputPath, '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', '-'],
-    { maxBuffer: 10 * 1024 * 1024 }
+    { maxBuffer: 10 * 1024 * 1024, windowsHide: true }
   );
 
   if (res.status !== 0 || !res.stdout || res.stdout.length < 16000) {
@@ -613,7 +614,15 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
     };
   }
 
-  const worker = await createWorker('eng');
+  const bundledTrainedData = path.join(APP_ROOT_DIR, 'eng.traineddata');
+  let worker;
+  if (fs.existsSync(bundledTrainedData)) {
+    worker = await createWorker('eng', 1, { cachePath: APP_ROOT_DIR, cacheMethod: 'readOnly' });
+  } else {
+    const dataDir = getDataDir();
+    fs.mkdirSync(dataDir, { recursive: true });
+    worker = await createWorker('eng', 1, { cachePath: dataDir });
+  }
   segments = await refineSegmentsWithClock(segments, frames, worker, info.duration);
 
   // Group contiguous segments by scoreboard team names and keep the main game (drops partial leading/trailing games)

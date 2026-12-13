@@ -1,7 +1,11 @@
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { loadEnvFile } from './ai-providers.mjs';
+import { APP_ROOT_DIR, getDataDir, getVideosDir } from './paths.mjs';
 
-const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+const DATA_DIR = getDataDir();
+loadEnvFile(DATA_DIR);
+const DOWNLOADS_DIR = getVideosDir(DATA_DIR);
 
 function extractWatchId(target) {
   if (/^\d+$/.test(target)) return target;
@@ -60,7 +64,7 @@ function parseArgs(argv) {
 
 function runStep(label, scriptRelPath, stepArgs, allowedExitCodes = [0]) {
   console.log(`\n=== ${label} ===`);
-  const res = spawnSync(process.execPath, [path.join(ROOT_DIR, scriptRelPath), ...stepArgs], {
+  const res = spawnSync(process.execPath, [path.join(APP_ROOT_DIR, scriptRelPath), ...stepArgs], {
     stdio: 'inherit',
   });
   if (!allowedExitCodes.includes(res.status)) {
@@ -83,8 +87,8 @@ if (!watchId) {
   process.exit(1);
 }
 
-const rawVideo = path.join(ROOT_DIR, 'downloads', `${watchId}.mp4`);
-const editedVideo = path.join(ROOT_DIR, 'downloads', `${watchId}.edited.mp4`);
+const rawVideo = path.join(DOWNLOADS_DIR, `${watchId}.mp4`);
+const editedVideo = path.join(DOWNLOADS_DIR, `${watchId}.edited.mp4`);
 
 if (!args.skipDownload) {
   runStep('Step 1/3: Download', 'src/download.mjs', [args.target, '--out', rawVideo, ...args.downloadFlags]);

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { getBundledBinDir } from './paths.mjs';
 
 function findWingetBinary(exeName, pkgHint = 'ffmpeg') {
   const localAppData = process.env.LOCALAPPDATA;
@@ -62,6 +63,7 @@ export function hasDrawtextFilter(ffmpegBin, { spawnSyncFn = spawnSync } = {}) {
   const res = spawnSyncFn(ffmpegBin, ['-v', 'error', '-hide_banner', '-filters'], {
     encoding: 'utf8',
     timeout: 5000,
+    windowsHide: true,
   });
   const ok = res.status === 0 && /^\s*\S+\s+drawtext\b/m.test(res.stdout || '');
   if (useCache) {
@@ -78,19 +80,24 @@ export function tryResolveBinary(
     existsSync = fs.existsSync,
     spawnSyncFn = spawnSync,
     checkDrawtext = null,
+    bundledBinDir = getBundledBinDir(),
   } = {}
 ) {
+  const defaultBundledDir = getBundledBinDir();
   const useCache =
     platform === process.platform &&
     env === process.env &&
     existsSync === fs.existsSync &&
     spawnSyncFn === spawnSync &&
-    checkDrawtext === null;
+    checkDrawtext === null &&
+    bundledBinDir === defaultBundledDir;
   if (useCache && resolvedBinaryCache.has(name)) {
     return resolvedBinaryCache.get(name);
   }
 
   const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const supportsDrawtext = (bin) =>
+    checkDrawtext ? Boolean(checkDrawtext(bin)) : hasDrawtextFilter(bin, { spawnSyncFn });
   let binPath = null;
 
   if (name === 'ffmpeg') {
@@ -114,11 +121,26 @@ export function tryResolveBinary(
         }
       }
     }
+  } else if (name === 'yt-dlp') {
+    const override = cleanEnvPath(env?.YTDLP_PATH);
+    if (override && existsSync(override)) {
+      binPath = override;
+    }
+  }
+
+  if (!binPath && bundledBinDir) {
+    const bundledName = platform === 'win32' ? `${name}.exe` : name;
+    const bundledCandidate = pathMod.join(bundledBinDir, bundledName);
+    if (existsSync(bundledCandidate)) {
+      if (name !== 'ffmpeg' || supportsDrawtext(bundledCandidate)) {
+        binPath = bundledCandidate;
+      }
+    }
   }
 
   if (!binPath) {
     if (platform === 'win32') {
-      const where = spawnSyncFn('where.exe', [name], { encoding: 'utf8' });
+      const where = spawnSyncFn('where.exe', [name], { encoding: 'utf8', windowsHide: true });
       if (where.status === 0 && where.stdout && where.stdout.trim()) {
         binPath = where.stdout.trim().split(/\r?\n/)[0].trim();
       } else {
@@ -126,7 +148,7 @@ export function tryResolveBinary(
         binPath = findWingetBinary(`${name}.exe`, pkgHint);
       }
     } else {
-      const which = spawnSyncFn('which', [name], { encoding: 'utf8' });
+      const which = spawnSyncFn('which', [name], { encoding: 'utf8', windowsHide: true });
       const whichBin =
         which.status === 0 && which.stdout && which.stdout.trim()
           ? which.stdout.trim().split(/\r?\n/)[0].trim()
@@ -148,8 +170,6 @@ export function tryResolveBinary(
           seen.add(candidate);
           if (existsSync(candidate)) candidates.push(candidate);
         }
-        const supportsDrawtext = (bin) =>
-          checkDrawtext ? Boolean(checkDrawtext(bin)) : hasDrawtextFilter(bin, { spawnSyncFn });
         binPath = candidates.find((candidate) => supportsDrawtext(candidate)) || candidates[0] || null;
       } else if (platform === 'darwin' && name === 'ffprobe') {
         const isDefaultHomebrewBin =
@@ -240,7 +260,7 @@ export function detectHardwareVideoEncoder(ffmpegBin, { platform = process.platf
     return hardwareEncoderCache.get(ffmpegBin);
   }
   let detected = null;
-  const encList = spawnSync(ffmpegBin, ['-v', 'error', '-encoders'], { encoding: 'utf8', timeout: 5000 });
+  const encList = spawnSync(ffmpegBin, ['-v', 'error', '-encoders'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
   const stdout = encList.status === 0 ? encList.stdout || '' : '';
   const candidates =
     platform === 'darwin'
@@ -253,7 +273,7 @@ export function detectHardwareVideoEncoder(ffmpegBin, { platform = process.platf
     const probe = spawnSync(
       ffmpegBin,
       ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=256x256:d=0.1', '-frames:v', '1', '-c:v', enc, '-f', 'null', '-'],
-      { encoding: 'utf8', timeout: 10000 }
+      { encoding: 'utf8', timeout: 10000, windowsHide: true }
     );
     if (probe.status === 0) {
       detected = enc;
@@ -298,7 +318,7 @@ export function probeVideo(ffprobeBin, videoPath) {
       'json',
       videoPath,
     ],
-    { encoding: 'utf8' }
+    { encoding: 'utf8', windowsHide: true }
   );
   if (res.status !== 0) {
     throw new Error(`ffprobe failed: ${res.stderr}`);
@@ -316,6 +336,7 @@ export function runCommand(bin, args, { inheritStdio = false } = {}) {
   return new Promise((resolve, reject) => {
     const proc = spawn(bin, args, {
       stdio: inheritStdio ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
     let stderr = '';
     if (!inheritStdio) {

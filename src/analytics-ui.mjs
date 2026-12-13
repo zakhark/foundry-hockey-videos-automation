@@ -1766,6 +1766,14 @@ document.addEventListener('keydown', (e) => {
 });
 
 renderActiveEditor(false);
+if (STATE.presenceUrl && typeof EventSource === 'function') {
+  try {
+    const presenceEs = new EventSource(STATE.presenceUrl);
+    window.addEventListener('pagehide', () => {
+      try { presenceEs.close(); } catch {}
+    });
+  } catch {}
+}
 </script>
 </body>
 </html>`;
@@ -1798,6 +1806,7 @@ export function createAnalyticsUiHandler({
   calibrationsPath,
   basePath = '',
   returnUrl = '',
+  presenceUrl = '',
   onAnalyzeGoal,
   onSaveAnnotations,
   onSaveCalibration,
@@ -1811,6 +1820,7 @@ export function createAnalyticsUiHandler({
     token,
     basePath: normalizedBasePath,
     returnUrl: String(returnUrl || ''),
+    presenceUrl: String(presenceUrl || ''),
     videoPath,
     videoTimeline,
     duration,

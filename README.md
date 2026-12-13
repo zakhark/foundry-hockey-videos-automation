@@ -1,16 +1,38 @@
-# Hockey Video Pipeline
+# Foundry Hockey Studio (Video Pipeline)
 
-Automates your post-game workflow from `blackbearsports.tv` to YouTube:
-1. **Download** the game stream (replacing manual `cat-catch` sniffing and skipping pre-roll ads)
-2. **Edit & mark goals** (cuts warmups, intermissions, and trailing next-game footage; adds cross-dissolves, 8-second intro title, handshake-line end trim, end blur-out, and YouTube goal timestamps)
-3. **Upload to YouTube** (sets title, chapters in description, and `unlisted` privacy by default)
-4. **Analyze goals & shot heatmap (optional)** (extracts TimeToScore boxscore + official rosters, lets you validate shot frames/pins locally or analyze with multimodal AI, and generates a self-contained HTML shot-heatmap & xG report with YouTube clip deep-links)
+Automates your post-game hockey workflow from `blackbearsports.tv` to YouTube:
+1. **Download** the game stream (skipping pre-roll ads automatically)
+2. **Edit & mark goals** (cuts warmups, intermissions, and trailing next-game footage; adds cross-dissolves, intro title, handshake-line end trim, and YouTube goal timestamps)
+3. **Upload to YouTube** (sets title, goal chapters, and `unlisted` privacy — works right in your browser with zero Google Cloud setup)
+4. **Analyze goals & shot heatmap (optional)** (extracts TimeToScore boxscore + rosters, lets you plot shot pins on the rink board locally, and exports `analytics-v1` JSON + HTML heatmap reports)
 
-> **Visual Walkthrough:** Open the [interactive workflow guide preview](https://htmlpreview.github.io/?https://github.com/zakhark/foundry-hockey-videos-automation/blob/main/docs/workflow-guide.html) online, click **Guide** inside Studio (`npm start`), or open [`docs/workflow-guide.html`](docs/workflow-guide.html) locally for a step-by-step walkthrough with annotated screenshots, Windows/macOS install commands, and interactive timeline & rink demos.
+> **Visual Walkthrough:** Open the [interactive workflow guide preview](https://htmlpreview.github.io/?https://github.com/zakhark/foundry-hockey-videos-automation/blob/main/docs/workflow-guide.html) online, or click **Guide** inside Studio.
 
 ---
 
-## Part 1: One-Time Setup
+## Quick Start — Windows App (Recommended)
+
+**No Git, no terminal, and no manual installs required.** **Node.js 26 LTS**, **FFmpeg (with `drawtext`)**, **`ffprobe`**, and **`yt-dlp`** are bundled, and it uses Microsoft Edge or Chrome already installed on Windows.
+
+1. **Download the installer:** Grab **`FoundryHockeyStudio-Setup-*.exe`** from the [Latest Release](https://github.com/zakhark/foundry-hockey-videos-automation/releases/latest).
+2. **Run it:** Double-click the `.exe` and follow the installer.
+   > *If Windows SmartScreen says "Windows protected your PC", click **More info → Run anyway** (the installer is open-source and not code-signed yet).*
+3. **Launch & set up in 60 seconds:** Open **Foundry Hockey Studio** from your Desktop or Start Menu shortcut. Studio opens in your browser and sits quietly in your Windows system tray:
+   - Pick your team (and optionally change your Videos folder under **Setup → General & folders (.env)**)
+   - Click **Sign in to BlackBear TV** once
+   - Pick a recent game (or paste a BlackBear TV link) and click **Download**!
+
+### Automatic Updates, Videos Folder & Tray Behavior
+- **1-click checksum-verified updates:** Studio checks GitHub Releases, verifies `SHA256SUMS.txt` before auto-installing, pauses conflicting actions while updating, exits cleanly, upgrades in place, and reopens automatically (falling back to a manual download link if checksum verification is unavailable).
+- **System tray & automatic idle shutdown:** Right-click the puck tray icon anytime for **Open Studio**, **Open Videos Folder**, or **Quit Studio**. When all Studio browser tabs are closed and no task or update is running, the Windows Desktop App automatically shuts down after **10 minutes** of inactivity.
+- **Configurable Videos Folder (`VIDEOS_DIR`):** All downloads, edits, and exports default to `%LOCALAPPDATA%\FoundryHockeyStudio\data\downloads` (separate from app files so upgrades and uninstalls preserve your data). Change it anytime in **Setup → General & folders (.env) → Videos folder** (**Browse…**, **Reset**, **Save .env config**) and open it via **Open Videos Folder** in Setup or the system tray.
+
+---
+
+## macOS & Manual / Developer Setup
+
+<details>
+<summary>Run from source (macOS, Linux, or Windows CLI)</summary>
 
 ### 1. Install dependencies
 Requires **Node.js 22+**, **`yt-dlp`**, and **`FFmpeg`** (with `drawtext`).
@@ -29,29 +51,27 @@ brew install node yt-dlp ffmpeg-full
 ```
 *(If Homebrew is not installed yet, install it from [brew.sh](https://brew.sh/) first, or download the Node.js LTS macOS installer from [nodejs.org](https://nodejs.org/). Install **`ffmpeg-full`**, not the standard `ffmpeg` formula: Homebrew's default `ffmpeg` is built without `libfreetype` and lacks the `drawtext` filter required for intro titles, AI fallback contact sheets, and analytics frame labels. Because `ffmpeg-full` is keg-only, this tool automatically checks `/opt/homebrew/opt/ffmpeg-full/bin` and `/usr/local/opt/ffmpeg-full/bin` and prefers a build with `drawtext`. To also put it on your shell `PATH`, add `export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"` to `~/.zshrc`, or override explicitly via `FFMPEG_PATH` / `FFPROBE_PATH`.)*
 
-After opening a fresh terminal in this project folder, verify Node `v22+` and install Node packages + Playwright's Chromium browser:
+After opening a fresh terminal in this project folder, verify Node `v22+` and install Node packages (plus Playwright Chromium if Chrome/Edge isn't installed):
 ```bash
 node -v
 npm install
 npx playwright install chromium
 ```
 
-### Quick Setup Wizard (recommended)
-Pick your team from the 12-team league menu (saved as `TEAM_NAME` in `.env`), configure optional AI provider keys (`.auth/ai.json`), BlackBear TV session, and YouTube OAuth interactively in one step — or verify dependencies (including `ffmpeg` `drawtext` filter support) and run the cross-platform smoke test:
+### 2. Guided setup & Studio launch
 ```bash
 npm run setup
 npm run setup -- --check
 npm test
+npm start
 ```
-*(Or copy [.env.example](.env.example) to `.env` manually to set `TEAM_NAME` and optional env overrides.)*
+*(Or copy [.env.example](.env.example) to `.env` manually to set `TEAM_NAME` and optional env overrides. For BlackBear login via CLI: `npm run login`.)*
 
-### 2. Log in to `blackbearsports.tv` (once)
-```bash
-npm run login
-```
-A browser window opens to `blackbearsports.tv`. Sign in normally, then press **Enter** in the terminal (or close the browser). Your session is saved in `.auth/browser-profile/`.
+</details>
 
-### 3. Set up YouTube Uploader (optional — only for direct API uploads)
+<details>
+<summary>Optional: Direct YouTube Data API Uploader (Google Cloud OAuth)</summary>
+
 > **No Google Cloud setup required if uploading manually:** You can skip this step completely and use the built-in **Upload in browser** flow in Studio (`npm start`) or CLI (`npm run upload -- <video> --manual`), which lets you open `youtube.com/upload`, copy the prepared title & description, and save the resulting YouTube URL into `<id>.meta.json`.
 
 If you prefer automatic one-click API uploads via `npm run upload`:
@@ -64,18 +84,15 @@ If you prefer automatic one-click API uploads via `npm run upload`:
 4. Under **Google Auth Platform → Audience → Test users**, click **+ Add users** and add the Google/YouTube email you upload with.
 5. Under **Google Auth Platform → Clients → + Create client**:
    - Application type: **Desktop app**
-   - Click **Create → Download JSON** and save the file as:
-     ```text
-     .auth/youtube-client.json
-     ```
-6. Authorize your YouTube account once:
-   ```bash
-   npm run yt-auth
-   ```
-   Sign in with your Google account (click **Continue** on the *"Google hasn't verified this app"* screen). Your refresh token is saved to `.auth/youtube-token.json`.
+   - Click **Create → Download JSON** and save the file as `.auth/youtube-client.json` (or install it from Studio's Setup tab).
+6. Authorize your YouTube account once (`npm run yt-auth` or via Studio's Setup tab).
 
-### 4. Set up AI Providers (optional)
-Both scoreboard-less fallback (`src/fallback.mjs`, using local arena-horn, referee-whistle, and boxscore audio matching) and goal analytics (`--validate` manual mode in `src/analytics.mjs`) work **100% locally without AI API keys**. Configuring `.auth/ai.json` is optional and adds multimodal AI assistance when available.
+</details>
+
+<details>
+<summary>Optional: AI Vision Providers (.auth/ai.json)</summary>
+
+Both scoreboard-less fallback (`src/fallback.mjs`, using local arena-horn, referee-whistle, and boxscore audio matching) and goal analytics (`--validate` manual mode in `src/analytics.mjs`) work **100% locally without AI API keys**. Configuring `.auth/ai.json` (or entering keys in Studio's Setup tab) is optional and adds multimodal AI assistance when available.
 
 Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest number runs first; if all models on a higher-priority provider fail or hit quota, it automatically falls through to the next provider):
 
@@ -120,12 +137,14 @@ Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest 
 - **Recommended `openrouter` order:** `google/gemini-2.5-flash` (paid, low cost) → `google/gemma-4-31b-it:free` → `google/gemma-4-26b-a4b-it:free`. For spatial shot/assist goal analytics (`src/analytics.mjs`), `openai/gpt-6.2-sol`, `qwen/qwen4-max`, and `google/gemini-4-neon` are also available as presets.
 - **Optional fields & env fallbacks:** Set `"enabled": false` to temporarily disable a provider without deleting it. Top-level array syntax `[{ "provider": ... }]` is also supported. `GEMINI_MODEL` / `OPENROUTER_MODEL` / `ZAI_MODEL` in `.env` override the model list when set, and `src/analytics.mjs` also reads `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, and `ZAI_API_KEY` from `.env` as fallbacks.
 
+</details>
+
 ---
 
-## Part 2: Per-Game Workflow
+## Using Studio & CLI Workflow
 
 ### Foundry Hockey Studio — Interactive Web UI (recommended)
-Launch the local Studio web app in your browser (no complex CLI flags required):
+With the Windows Desktop App, Studio starts automatically from your Desktop shortcut. From source, run:
 ```bash
 npm start
 ```
@@ -136,7 +155,7 @@ From the Studio browser UI you can:
 - **Track live download, scoreboard analysis, FFmpeg render, and YouTube upload progress** with real-time progress bars, logs, and cancellation
 - **Open the visual Cut & Goal Review UI and Goal Validator / Rink Calibration UI** directly inside the Studio workflow with `← Back to Studio` navigation
 - **Export schema-validated `analytics-v1` JSON (`<num>-<team>.json`)** for the league website
-- **Configure `.env`, AI keys (`.auth/ai.json`), BlackBear login, and YouTube OAuth** on the built-in **Setup & Settings** tab
+- **Configure `.env` (`TEAM_NAME`, `SITE_URL`, and `VIDEOS_DIR` Videos folder), AI keys (`.auth/ai.json`), BlackBear login, YouTube OAuth, and app updates** on the **Setup** tab
 
 ---
 
@@ -157,7 +176,7 @@ Pass the watch URL or numeric ID:
 ```bash
 npm run download -- https://blackbearsports.tv/watch/110406
 ```
-- Saves to `downloads/110406.mp4` (override with `--out <path>`) and extracts game metadata (`date`, `teams`, `leftTeam`, `rightTeam`) to `downloads/110406.meta.json`.
+- Saves to your configured Videos Folder (default `downloads/` in CLI mode or `VIDEOS_DIR` in `.env`, override per run with `--out <path>`) and extracts game metadata (`date`, `teams`, `leftTeam`, `rightTeam`) to `<id>.meta.json`.
 - Automatically waits past the 15-second pre-roll ad and downloads the main `.m3u8` stream.
 - Useful flags: `--headed` (watch the browser), `--sniff-only` (print stream URL without downloading), `--timeout 60`.
 
@@ -309,6 +328,8 @@ npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --tea
 
 ## Troubleshooting
 
+- **Windows SmartScreen says "Windows protected your PC":** Click **More info → Run anyway** when launching the installer (the open-source Windows installer is not code-signed yet).
+- **Changed Videos folder (`VIDEOS_DIR`) and older games disappeared from the list:** Existing files remain in your previous Videos folder and are not moved automatically. Move the files manually into the new folder (or click **Reset** + **Save .env config** to switch back).
 - **`npm run analytics` says analysis plan not found:** Generate `<id>.plan.json` first with `npm run process -- downloads/<id>.mp4 --analyze-only`.
 - **Download finds no stream / login expired:** Run `npm run login` again to refresh your `blackbearsports.tv` session, or run `npm run download -- <url> --headed` to see what the player is doing.
 - **YouTube `Error 403: access_denied`:** Make sure your Google account is listed under **Google Auth Platform → Audience → Test users** in Google Cloud Console.

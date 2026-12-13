@@ -18,3 +18,5 @@ rink-calibrations.json
 *.mkv
 *.ts
 .ori
+dist/
+

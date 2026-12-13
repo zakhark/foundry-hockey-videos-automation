@@ -3,15 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
-import { chromium } from 'playwright';
 import { getInstallHint, hasDrawtextFilter, resolveBinary, tryResolveBinary } from './ffmpeg.mjs';
 import { LEAGUE_TEAMS, TEAM_ALIASES, normalizeLeagueTeamName } from './teams.mjs';
+import { APP_ROOT_DIR, getAppVersion, getDataDir, getDefaultVideosDir, getVideosDir, isPackagedApp } from './paths.mjs';
+import { detectBrowserOption } from './browser.mjs';
 
 import { normalizeProviderName, readEnvEntries } from './ai-providers.mjs';
 
 export { LEAGUE_TEAMS, normalizeProviderName };
 
-const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const DEFAULT_SITE_URL = 'https://foundry-league-jsa.pages.dev/';
 
 const USAGE_TEXT =
@@ -234,20 +234,12 @@ function checkYtDlpBinary() {
 }
 
 function checkChromiumBinary() {
-  try {
-    const exePath = chromium.executablePath();
-    if (exePath && fs.existsSync(exePath)) {
-      return { ok: true, path: exePath };
-    }
-    return { ok: false, path: exePath || null };
-  } catch {
-    return { ok: false, path: null };
-  }
+  return detectBrowserOption();
 }
 
 let cachedDependencies = null;
 
-export function collectSetupStatus(rootDir = ROOT_DIR, { refreshDependencies = false } = {}) {
+export function collectSetupStatus(rootDir = getDataDir(), { refreshDependencies = false } = {}) {
   const absRoot = path.resolve(rootDir);
   const envPath = path.join(absRoot, '.env');
   const aiJsonPath = path.join(absRoot, '.auth', 'ai.json');
@@ -267,6 +259,7 @@ export function collectSetupStatus(rootDir = ROOT_DIR, { refreshDependencies = f
   const envMap = parseEnvFileMap(absRoot);
   const teamName = String(envMap.TEAM_NAME || envMap.ANALYTICS_TEAM || '').trim();
   const siteUrl = String(envMap.SITE_URL || '').trim();
+  const videosDir = String(envMap.VIDEOS_DIR || '').trim();
 
   let aiProviders = [];
   let aiJsonValid = false;
@@ -314,6 +307,10 @@ export function collectSetupStatus(rootDir = ROOT_DIR, { refreshDependencies = f
 
   return {
     rootDir: absRoot,
+    dataDir: absRoot,
+    appRootDir: APP_ROOT_DIR,
+    appVersion: getAppVersion(),
+    packaged: isPackagedApp(),
     platform: process.platform,
     nodeVersion: process.version,
     dependencies: { ...cachedDependencies },
@@ -326,6 +323,9 @@ export function collectSetupStatus(rootDir = ROOT_DIR, { refreshDependencies = f
       path: envPath,
       teamName,
       siteUrl,
+      videosDir,
+      resolvedVideosDir: getVideosDir(absRoot),
+      defaultVideosDir: getDefaultVideosDir(absRoot),
       envKeys: {
         GEMINI_API_KEY: { present: Boolean(envMap.GEMINI_API_KEY), masked: maskSecret(envMap.GEMINI_API_KEY) },
         OPENROUTER_API_KEY: { present: Boolean(envMap.OPENROUTER_API_KEY), masked: maskSecret(envMap.OPENROUTER_API_KEY) },
@@ -383,8 +383,10 @@ function printStatusChecklist(status) {
     }`
   );
   console.log(
-    `  ${formatFlag(status.dependencies.chromium.ok)} Playwright Chromium${
-      status.dependencies.chromium.ok ? '' : ' — install: npx playwright install chromium'
+    `  ${formatFlag(status.dependencies.chromium.ok)} ${status.dependencies.chromium.label || 'Browser'}${
+      status.dependencies.chromium.ok
+        ? (status.dependencies.chromium.path ? ` (${status.dependencies.chromium.path})` : '')
+        : ' — install Microsoft Edge/Chrome or run: npx playwright install chromium'
     }`
   );
 
@@ -475,7 +477,8 @@ export function resolveUserPath(rawPath) {
 }
 
 async function runWizard() {
-  const initialStatus = collectSetupStatus(ROOT_DIR);
+  const dataDir = getDataDir();
+  const initialStatus = collectSetupStatus(dataDir);
   printStatusChecklist(initialStatus);
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -483,7 +486,7 @@ async function runWizard() {
     console.log('Guided Setup — press Enter on any prompt to keep existing settings or skip.\n');
 
     // 1. Team Name -> .env
-    const envPath = path.join(ROOT_DIR, '.env');
+    const envPath = path.join(dataDir, '.env');
     const currentTeam = initialStatus.envFile.teamName;
     console.log('1) Select your team name for analytics-v1 exports:');
     LEAGUE_TEAMS.forEach((team, idx) => {
@@ -517,7 +520,7 @@ async function runWizard() {
 
     // 2. AI Providers -> .auth/ai.json
     console.log('\n2) AI API Keys (.auth/ai.json — optional; manual analytics works offline):');
-    const aiJsonPath = path.join(ROOT_DIR, '.auth', 'ai.json');
+    const aiJsonPath = path.join(dataDir, '.auth', 'ai.json');
     const existingAi = readExistingAiJson(aiJsonPath);
     const providerUpdates = {};
     let aiChanged = false;
@@ -561,15 +564,15 @@ async function runWizard() {
       : '   Not logged in yet. Open browser to log in to blackbearsports.tv now? (y/N): ';
     const bbAns = (await rl.question(bbPrompt)).trim().toLowerCase();
     if (bbAns === 'y' || bbAns === 'yes') {
-      spawnSync(process.execPath, [path.join(ROOT_DIR, 'src', 'download.mjs'), '--login'], {
+      spawnSync(process.execPath, [path.join(APP_ROOT_DIR, 'src', 'download.mjs'), '--login'], {
         stdio: 'inherit',
-        cwd: ROOT_DIR,
+        cwd: dataDir,
       });
     }
 
     // 4. YouTube Uploader OAuth (optional)
     console.log('\n4) YouTube Uploader OAuth (optional — manual browser upload works without Google Cloud setup):');
-    const ytClientPath = path.join(ROOT_DIR, '.auth', 'youtube-client.json');
+    const ytClientPath = path.join(dataDir, '.auth', 'youtube-client.json');
     let hasClient = initialStatus.youtubeClient.ok;
 
     if (!hasClient) {
@@ -605,9 +608,9 @@ async function runWizard() {
         : '   Authorize YouTube upload account in browser now? (y/N): ';
       const ytAns = (await rl.question(ytAuthPrompt)).trim().toLowerCase();
       if (ytAns === 'y' || ytAns === 'yes') {
-        spawnSync(process.execPath, [path.join(ROOT_DIR, 'src', 'upload.mjs'), '--auth'], {
+        spawnSync(process.execPath, [path.join(APP_ROOT_DIR, 'src', 'upload.mjs'), '--auth'], {
           stdio: 'inherit',
-          cwd: ROOT_DIR,
+          cwd: dataDir,
         });
       }
     }
@@ -615,7 +618,7 @@ async function runWizard() {
     rl.close();
   }
 
-  const finalStatus = collectSetupStatus(ROOT_DIR);
+  const finalStatus = collectSetupStatus(dataDir);
   printStatusChecklist(finalStatus);
   console.log('Quick start:');
   console.log('  npm run game -- <blackbear_url_or_id>     Download + process + upload a game');
@@ -630,7 +633,7 @@ async function main() {
     return;
   }
   if (args.check) {
-    printStatusChecklist(collectSetupStatus(ROOT_DIR));
+    printStatusChecklist(collectSetupStatus(getDataDir()));
     return;
   }
   await runWizard();

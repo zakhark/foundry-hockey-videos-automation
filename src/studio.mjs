@@ -19,12 +19,29 @@ import { createAnalyticsUiHandler } from './analytics-ui.mjs';
 import {
   buildReviewHtml,
   openBrowser,
+  openFolderInOs,
+  pickFolderInOs,
   revealFileInFolder,
   streamVideoWithRanges,
   validateProcessGoals,
   validateProcessSegments,
   validateUploadChapters,
 } from './review-ui.mjs';
+import {
+  APP_ROOT_DIR,
+  SRC_DIR,
+  getAppVersion,
+  getDataDir,
+  getDefaultVideosDir,
+  getRuntimeFilePath,
+  getVideosDir,
+  isPackagedApp,
+} from './paths.mjs';
+import {
+  checkForUpdates,
+  downloadAndVerifyUpdate,
+  launchWindowsInstallerUpdate,
+} from './updater.mjs';
 import {
   LEAGUE_TEAMS,
   collectSetupStatus,
@@ -43,8 +60,7 @@ import {
 } from './studio-jobs.mjs';
 import { buildStudioHtml } from './studio-ui.mjs';
 
-const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(SRC_DIR, '..');
+const ROOT_DIR = APP_ROOT_DIR;
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 const GAME_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const V1_FILENAME_RE = /^\d+-[a-z0-9-]+\.json$/i;
@@ -214,30 +230,89 @@ function buildUpdatedUploadSettings(existingSettings = {}, body = {}) {
   };
 }
 
+export async function checkRunningStudio(
+  runtimeFilePath,
+  { fetchImpl = fetch, timeoutMs = 800 } = {}
+) {
+  if (!runtimeFilePath || !fs.existsSync(runtimeFilePath)) {
+    return { running: false, url: null };
+  }
+  const raw = readJsonSafe(runtimeFilePath, null);
+  const url = typeof raw?.url === 'string' ? raw.url.trim() : '';
+  if (!/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(url)) {
+    return { running: false, url: null };
+  }
+  const normalizedUrl = url.endsWith('/') ? url : `${url}/`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(100, Number(timeoutMs) || 800));
+  timer.unref?.();
+  try {
+    const res = await fetchImpl(`${normalizedUrl}api/state`, { signal: controller.signal });
+    if (res.ok) {
+      return { running: true, url: normalizedUrl };
+    }
+    return { running: false, url: null };
+  } catch {
+    return { running: false, url: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function startStudioServer({
   port = 3470,
   explicitPort = false,
   host = '127.0.0.1',
-  rootDir = ROOT_DIR,
-  downloadsDir = path.join(rootDir, 'downloads'),
+  rootDir = getDataDir(),
+  downloadsDir = null,
   siteUrl = null,
   openInBrowser = true,
   fetchImpl = fetch,
   revealFileImpl = revealFileInFolder,
+  openFolderImpl = openFolderInOs,
+  pickFolderImpl = pickFolderInOs,
   jobManager = new JobManager(),
+  runtimeFilePath = getRuntimeFilePath(),
+  emitReadyLine = false,
+  checkUpdates = false,
+  idleTimeoutMs = 0,
+  onStatus = null,
+  onVideosDir = null,
+  onUpdateReady = null,
+  updateChecker = checkForUpdates,
+  updateDownloader = downloadAndVerifyUpdate,
+  updateLauncher = launchWindowsInstallerUpdate,
+  onShutdown = null,
+  onUpdateShutdown = null,
 } = {}) {
-  if (rootDir === ROOT_DIR) {
+  const defaultDataDir = getDataDir();
+  if (rootDir === defaultDataDir) {
     loadEnvFiles(rootDir);
   }
+  const defaultDownloadsDir = getDefaultVideosDir(rootDir);
+  let currentDownloadsDir = downloadsDir ? path.resolve(downloadsDir) : getVideosDir(rootDir);
 
   const studioToken = crypto.randomBytes(16).toString('hex');
   const initialSetup = collectSetupStatus(rootDir);
   let currentSiteUrl = normalizeSiteUrl(siteUrl || initialSetup.envFile?.siteUrl || getSiteUrl());
   let siteGamesData = null;
   let siteGamesError = '';
+  const updateState = {
+    status: 'idle',
+    info: null,
+    progress: null,
+    error: '',
+  };
 
   const sseClients = new Set();
+  const presenceClients = new Set();
+  const connectedTabs = new Set();
   const analyticsHandlers = new Map();
+  let idleTimer = null;
+  let listeningPort = 0;
+  let closing = false;
+  let folderPickerOpen = false;
+  let server;
 
   const resolveGuideFile = (...parts) => {
     const customPath = path.join(rootDir, 'docs', ...parts);
@@ -248,14 +323,14 @@ export async function startStudioServer({
   };
 
   const gamePaths = (id) => ({
-    rawPath: path.join(downloadsDir, `${id}.mp4`),
-    editedPath: path.join(downloadsDir, `${id}.edited.mp4`),
-    metaPath: path.join(downloadsDir, `${id}.meta.json`),
-    planPath: path.join(downloadsDir, `${id}.plan.json`),
-    chaptersPath: path.join(downloadsDir, `${id}.chapters.txt`),
-    annotationsPath: path.join(downloadsDir, `${id}.annotations.json`),
-    analyticsJsonPath: path.join(downloadsDir, `${id}.analytics.json`),
-    analyticsHtmlPath: path.join(downloadsDir, `${id}.analytics.html`),
+    rawPath: path.join(currentDownloadsDir, `${id}.mp4`),
+    editedPath: path.join(currentDownloadsDir, `${id}.edited.mp4`),
+    metaPath: path.join(currentDownloadsDir, `${id}.meta.json`),
+    planPath: path.join(currentDownloadsDir, `${id}.plan.json`),
+    chaptersPath: path.join(currentDownloadsDir, `${id}.chapters.txt`),
+    annotationsPath: path.join(currentDownloadsDir, `${id}.annotations.json`),
+    analyticsJsonPath: path.join(currentDownloadsDir, `${id}.analytics.json`),
+    analyticsHtmlPath: path.join(currentDownloadsDir, `${id}.analytics.html`),
   });
 
   const getAnalyticsSignature = (id) => {
@@ -277,7 +352,62 @@ export async function startStudioServer({
     if (id) analyticsHandlers.delete(id);
   };
 
+  const isUpdateInProgress = () =>
+    updateState.status === 'downloading' || updateState.status === 'installing';
+
+  const hasActiveJob = () => {
+    const active = jobManager.getSnapshot?.().activeJob;
+    return Boolean(active && (active.status === 'running' || active.status === 'cancelling'));
+  };
+
+  const getBusyState = () => {
+    if (isUpdateInProgress()) {
+      return {
+        busy: true,
+        kind: 'update',
+        label: updateState.status === 'installing' ? 'Installing update' : 'Downloading update',
+      };
+    }
+    if (hasActiveJob()) {
+      const active = jobManager.getSnapshot?.().activeJob;
+      return {
+        busy: true,
+        kind: 'job',
+        label: active?.label || 'Working',
+      };
+    }
+    return { busy: false, kind: null, label: 'Ready' };
+  };
+
+  const updateIdleTimer = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (!(Number(idleTimeoutMs) > 0) || closing) return;
+    if (connectedTabs.size > 0 || getBusyState().busy) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (closing || connectedTabs.size > 0 || getBusyState().busy) return;
+      closeAll()
+        .then(() => {
+          onShutdown?.();
+        })
+        .catch(() => {});
+    }, Number(idleTimeoutMs));
+    idleTimer.unref?.();
+  };
+
+  const syncStatusAndIdle = () => {
+    onStatus?.(getBusyState());
+    updateIdleTimer();
+  };
+
   const ensureJobIdle = (res) => {
+    if (isUpdateInProgress()) {
+      sendJson(res, 409, { error: 'An update is currently downloading or installing.' });
+      return false;
+    }
     if (typeof jobManager.assertIdle === 'function') {
       try {
         jobManager.assertIdle();
@@ -287,8 +417,8 @@ export async function startStudioServer({
         return false;
       }
     }
-    const active = jobManager.getSnapshot?.().activeJob;
-    if (active && (active.status === 'running' || active.status === 'cancelling')) {
+    if (hasActiveJob()) {
+      const active = jobManager.getSnapshot?.().activeJob;
       sendJson(res, 409, { error: `Another task (${active.label}) is already running.` });
       return false;
     }
@@ -302,18 +432,24 @@ export async function startStudioServer({
         client.write(payload);
       } catch {
         sseClients.delete(client);
+        connectedTabs.delete(client);
+        updateIdleTimer();
       }
     }
   };
 
   const buildAppState = () => {
     const { games, availableFromSite } = scanGames({
-      downloadsDir,
+      downloadsDir: currentDownloadsDir,
       siteGames: siteGamesData,
     });
     const setup = collectSetupStatus(rootDir);
     const { activeJob, recentJobs } = jobManager.getSnapshot();
     return {
+      appVersion: getAppVersion(),
+      packaged: isPackagedApp(),
+      dataDir: rootDir,
+      downloadsDir: currentDownloadsDir,
       games,
       availableFromSite,
       siteGamesError,
@@ -322,7 +458,47 @@ export async function startStudioServer({
       setup,
       activeJob,
       recentJobs,
+      busy: getBusyState(),
+      update: updateState,
     };
+  };
+
+  let activeUpdateCheckPromise = null;
+  const refreshUpdates = async () => {
+    if (isUpdateInProgress()) return updateState;
+    if (activeUpdateCheckPromise) return activeUpdateCheckPromise;
+    updateState.status = 'checking';
+    updateState.error = '';
+    let skippedForActiveInstall = false;
+    activeUpdateCheckPromise = (async () => {
+      try {
+        const info = await updateChecker({
+          currentVersion: getAppVersion(),
+          fetchImpl,
+        });
+        if (isUpdateInProgress()) {
+          skippedForActiveInstall = true;
+          return updateState;
+        }
+        updateState.info = info;
+        updateState.status = info?.ok === false ? 'error' : 'idle';
+        updateState.error = info?.ok === false ? (info.error || 'Update check failed') : '';
+      } catch (err) {
+        if (isUpdateInProgress()) {
+          skippedForActiveInstall = true;
+          return updateState;
+        }
+        updateState.status = 'error';
+        updateState.error = err?.message || 'Update check failed';
+      } finally {
+        activeUpdateCheckPromise = null;
+        if (!skippedForActiveInstall && !isUpdateInProgress()) {
+          broadcastSse('state', buildAppState());
+        }
+      }
+      return updateState;
+    })();
+    return activeUpdateCheckPromise;
   };
 
   const refreshSiteGames = async () => {
@@ -340,40 +516,82 @@ export async function startStudioServer({
 
   jobManager.subscribe((eventName, data) => {
     broadcastSse(eventName, data);
+    if (eventName === 'job-started') {
+      syncStatusAndIdle();
+    }
     if (eventName === 'job-finished') {
       if (data?.gameId) invalidateAnalyticsHandler(data.gameId);
+      syncStatusAndIdle();
       broadcastSse('state', buildAppState());
     }
   });
 
   const sseKeepalive = setInterval(() => {
+    let removed = false;
     for (const client of sseClients) {
       try {
         client.write(': ping\n\n');
       } catch {
         sseClients.delete(client);
+        connectedTabs.delete(client);
+        removed = true;
       }
     }
+    for (const client of presenceClients) {
+      try {
+        client.write(': ping\n\n');
+      } catch {
+        presenceClients.delete(client);
+        connectedTabs.delete(client);
+        removed = true;
+      }
+    }
+    if (removed) updateIdleTimer();
   }, 25000);
   sseKeepalive.unref();
 
-  let listeningPort = 0;
-  let closing = false;
-  let server;
-
+  let wroteRuntimeFile = false;
   const closeAll = async () => {
     if (closing) return;
     closing = true;
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
     clearInterval(sseKeepalive);
+    if (wroteRuntimeFile && runtimeFilePath) {
+      try {
+        fs.rmSync(runtimeFilePath, { force: true });
+      } catch {}
+    }
     for (const client of sseClients) {
       try {
         client.end();
       } catch {}
     }
+    for (const client of presenceClients) {
+      try {
+        client.end();
+      } catch {}
+    }
     sseClients.clear();
+    presenceClients.clear();
+    connectedTabs.clear();
     jobManager.disposeAll();
     if (!server) return;
-    await new Promise((resolve) => server.close(() => resolve()));
+    await new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeIdleConnections?.();
+      server.closeAllConnections?.();
+    });
+  };
+
+  const injectPresenceScript = (html) => {
+    const snippet =
+      `<script>(function(){if(typeof EventSource!=='function')return;try{var es=new EventSource('/api/presence');window.addEventListener('pagehide',function(){try{es.close();}catch{}});}catch{}})();</script>`;
+    if (typeof html !== 'string') return html;
+    const idx = html.lastIndexOf('</body>');
+    return idx !== -1 ? `${html.slice(0, idx)}${snippet}${html.slice(idx)}` : `${html}${snippet}`;
   };
 
   const getOrCreateAnalyticsHandler = async (id, forceCheckSig = false) => {
@@ -392,7 +610,7 @@ export async function startStudioServer({
       videoPath,
       planPath: p.planPath,
       metaPath: p.metaPath,
-      outPrefix: path.join(downloadsDir, id),
+      outPrefix: path.join(currentDownloadsDir, id),
       siteUrl: currentSiteUrl,
       cachedGames: siteGamesData,
       reportUrlOverride: `/game/${encodeURIComponent(id)}/report`,
@@ -401,6 +619,7 @@ export async function startStudioServer({
       ...session,
       basePath: `/game/${encodeURIComponent(id)}/analytics`,
       returnUrl: `/#/game/${encodeURIComponent(id)}/analytics`,
+      presenceUrl: '/api/presence',
       onClose: () => {},
     });
     analyticsHandlers.set(id, { handler, sig });
@@ -500,7 +719,7 @@ export async function startStudioServer({
         returnUrl: `/#/game/${encodeURIComponent(id)}/process`,
         confirmLabel: 'Save Cuts & Return to Studio',
       });
-      sendText(res, 200, html, 'text/html; charset=utf-8');
+      sendText(res, 200, injectPresenceScript(html), 'text/html; charset=utf-8');
       return;
     }
 
@@ -523,7 +742,7 @@ export async function startStudioServer({
         sendText(res, 404, 'Heatmap report not generated yet.');
         return;
       }
-      sendText(res, 200, fs.readFileSync(p.analyticsHtmlPath, 'utf8'), 'text/html; charset=utf-8');
+      sendText(res, 200, injectPresenceScript(fs.readFileSync(p.analyticsHtmlPath, 'utf8')), 'text/html; charset=utf-8');
       return;
     }
 
@@ -539,7 +758,7 @@ export async function startStudioServer({
         sendText(res, 404, 'Workflow guide not found.');
         return;
       }
-      sendText(res, 200, fs.readFileSync(guidePath, 'utf8'), 'text/html; charset=utf-8');
+      sendText(res, 200, injectPresenceScript(fs.readFileSync(guidePath, 'utf8')), 'text/html; charset=utf-8');
       return;
     }
     const guideAssetMatch = pathname.match(/^\/guide\/screenshots\/([^/]+)$/);
@@ -578,9 +797,42 @@ export async function startStudioServer({
       });
       res.write(`event: state\ndata: ${JSON.stringify(buildAppState())}\n\n`);
       sseClients.add(res);
-      req.on('close', () => {
+      connectedTabs.add(res);
+      updateIdleTimer();
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
         sseClients.delete(res);
+        connectedTabs.delete(res);
+        updateIdleTimer();
+      };
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+      return;
+    }
+
+    // Lightweight tab presence SSE for secondary pages (review, analytics, report, guide)
+    if (req.method === 'GET' && pathname === '/api/presence') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
       });
+      res.write(': ok\n\n');
+      presenceClients.add(res);
+      connectedTabs.add(res);
+      updateIdleTimer();
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        presenceClients.delete(res);
+        connectedTabs.delete(res);
+        updateIdleTimer();
+      };
+      req.on('close', cleanup);
+      res.on('close', cleanup);
       return;
     }
 
@@ -592,6 +844,13 @@ export async function startStudioServer({
     if (req.method === 'GET' && pathname === '/api/setup') {
       const refreshDeps = reqUrl.searchParams.get('refresh') === '1';
       sendJson(res, 200, collectSetupStatus(rootDir, { refreshDependencies: refreshDeps }));
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/api/updates') {
+      if (reqUrl.searchParams.get('force') === '1' && !isUpdateInProgress()) {
+        await refreshUpdates();
+      }
+      sendJson(res, 200, updateState);
       return;
     }
 
@@ -609,7 +868,7 @@ export async function startStudioServer({
         sendJson(res, 400, { error: 'Invalid game id' });
         return;
       }
-      let summary = scanSingleGame({ id, downloadsDir, siteGames: siteGamesData });
+      let summary = scanSingleGame({ id, downloadsDir: currentDownloadsDir, siteGames: siteGamesData });
       if (!summary) {
         const siteList = Array.isArray(siteGamesData?.games) ? siteGamesData.games : [];
         const siteMatch = siteList.find((sg) => sg && String(sg.blackbearId) === id);
@@ -712,7 +971,7 @@ export async function startStudioServer({
         sendJson(res, 400, { error: 'Invalid game id or v1 filename' });
         return;
       }
-      const filePath = path.join(downloadsDir, filename);
+      const filePath = path.join(currentDownloadsDir, filename);
       if (!fs.existsSync(filePath)) {
         sendJson(res, 404, { error: `File not found: ${filename}` });
         return;
@@ -738,8 +997,9 @@ export async function startStudioServer({
           sendJson(res, 400, { error: 'Enter a valid BlackBear TV watch URL or numeric Watch ID.' });
           return;
         }
-        fs.mkdirSync(downloadsDir, { recursive: true });
-        const outPath = path.join(downloadsDir, `${watchId}.mp4`);
+        if (!ensureJobIdle(res)) return;
+        fs.mkdirSync(currentDownloadsDir, { recursive: true });
+        const outPath = path.join(currentDownloadsDir, `${watchId}.mp4`);
         const cliTarget = /^\d+$/.test(rawTarget) ? `https://blackbearsports.tv/watch/${watchId}` : rawTarget;
         const args = [cliTarget, '--out', outPath];
         if (body.headed) args.push('--headed');
@@ -778,6 +1038,7 @@ export async function startStudioServer({
           sendJson(res, 400, { error: `Raw video ${id}.mp4 not found. Download it first.` });
           return;
         }
+        if (!ensureJobIdle(res)) return;
         const args = [p.rawPath, '--analyze-only', '--yes'];
         if (Number.isFinite(Number(body.transitionSec)) && Number(body.transitionSec) >= 0) {
           args.push('--transition', String(Number(body.transitionSec)));
@@ -975,7 +1236,7 @@ export async function startStudioServer({
           }
         }
         const p = gamePaths(id);
-        fs.mkdirSync(downloadsDir, { recursive: true });
+        fs.mkdirSync(currentDownloadsDir, { recursive: true });
         fs.writeFileSync(p.chaptersPath, rawText.trim() ? rawText.trimEnd() + '\n' : '', 'utf8');
 
         let uploadSettings = null;
@@ -1042,7 +1303,7 @@ export async function startStudioServer({
           youtubeUrl = `https://www.youtube.com/watch?v=${youtubeVideoId}`;
         }
 
-        fs.mkdirSync(downloadsDir, { recursive: true });
+        fs.mkdirSync(currentDownloadsDir, { recursive: true });
         if (writeChapters) {
           fs.writeFileSync(p.chaptersPath, savedChaptersText, 'utf8');
         }
@@ -1151,7 +1412,7 @@ export async function startStudioServer({
         if (!ensureJobIdle(res)) return;
 
         if (writeChapters) {
-          fs.mkdirSync(downloadsDir, { recursive: true });
+          fs.mkdirSync(currentDownloadsDir, { recursive: true });
           fs.writeFileSync(p.chaptersPath, savedChaptersText, 'utf8');
         }
 
@@ -1161,7 +1422,7 @@ export async function startStudioServer({
           extraDescription: typeof body.extraDescription === 'string' ? body.extraDescription.trim() : '',
         };
         const existingMeta = readJsonSafe(p.metaPath, {}) || {};
-        fs.mkdirSync(downloadsDir, { recursive: true });
+        fs.mkdirSync(currentDownloadsDir, { recursive: true });
         fs.writeFileSync(
           p.metaPath,
           JSON.stringify({ ...existingMeta, uploadSettings }, null, 2) + '\n',
@@ -1230,7 +1491,7 @@ export async function startStudioServer({
             report,
             meta,
             plan,
-            outDir: downloadsDir,
+            outDir: currentDownloadsDir,
             siteUrl: currentSiteUrl,
             gameNumOverride: body.gameNum ?? null,
             submittedByTeam: body.submittedByTeam ? String(body.submittedByTeam).trim() : null,
@@ -1279,7 +1540,7 @@ export async function startStudioServer({
         return;
       }
 
-      // Setup: update root .env (TEAM_NAME, SITE_URL)
+      // Setup: update root .env (TEAM_NAME, SITE_URL, VIDEOS_DIR)
       if (pathname === '/api/setup/env') {
         let nextTeam = undefined;
         if (body.teamName !== undefined) {
@@ -1315,16 +1576,45 @@ export async function startStudioServer({
           }
         }
 
+        let nextVideosDir = undefined;
+        let resolvedNextDownloadsDir = null;
+        if (body.videosDir !== undefined) {
+          if (hasActiveJob() || isUpdateInProgress()) {
+            sendJson(res, 409, { error: 'Wait for the active task or update to finish before changing the Videos Folder.' });
+            return;
+          }
+          const rawVideosDir = String(body.videosDir).trim();
+          if (rawVideosDir === '') {
+            nextVideosDir = '';
+            resolvedNextDownloadsDir = defaultDownloadsDir;
+          } else {
+            const resolved = path.resolve(rootDir, rawVideosDir);
+            if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) {
+              sendJson(res, 400, { error: 'Videos folder path points to a file, not a folder.' });
+              return;
+            }
+            try {
+              fs.mkdirSync(resolved, { recursive: true });
+            } catch (err) {
+              sendJson(res, 400, { error: `Could not use that folder: ${err.message}` });
+              return;
+            }
+            nextVideosDir = resolved;
+            resolvedNextDownloadsDir = resolved;
+          }
+        }
+
         const envPath = path.join(rootDir, '.env');
         const existingEnv = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
         const updates = {};
         if (nextTeam !== undefined) updates.TEAM_NAME = nextTeam;
         if (nextSiteUrl !== undefined) updates.SITE_URL = nextSiteUrl;
+        if (nextVideosDir !== undefined) updates.VIDEOS_DIR = nextVideosDir;
         const updatedText = upsertEnvVars(existingEnv, updates);
         fs.mkdirSync(rootDir, { recursive: true });
         fs.writeFileSync(envPath, updatedText, 'utf8');
 
-        if (rootDir === ROOT_DIR) {
+        if (rootDir === defaultDataDir) {
           if (nextTeam !== undefined) {
             if (nextTeam) process.env.TEAM_NAME = nextTeam;
             else delete process.env.TEAM_NAME;
@@ -1333,13 +1623,23 @@ export async function startStudioServer({
             if (nextSiteUrl) process.env.SITE_URL = nextSiteUrl;
             else delete process.env.SITE_URL;
           }
+          if (nextVideosDir !== undefined) {
+            if (nextVideosDir) process.env.VIDEOS_DIR = nextVideosDir;
+            else delete process.env.VIDEOS_DIR;
+          }
         }
 
+        const videosDirChanged = Boolean(resolvedNextDownloadsDir && resolvedNextDownloadsDir !== currentDownloadsDir);
+        if (videosDirChanged) {
+          currentDownloadsDir = resolvedNextDownloadsDir;
+          onVideosDir?.(currentDownloadsDir);
+          broadcastSse('state', buildAppState());
+        }
         analyticsHandlers.clear();
         if (siteUrlChanged) {
           await refreshSiteGames();
         }
-        sendJson(res, 200, { ok: true, setup: collectSetupStatus(rootDir) });
+        sendJson(res, 200, { ok: true, setup: collectSetupStatus(rootDir), downloadsDir: currentDownloadsDir });
         return;
       }
 
@@ -1398,6 +1698,7 @@ export async function startStudioServer({
 
       // Setup: launch interactive BlackBear TV login job
       if (pathname === '/api/setup/login') {
+        if (!ensureJobIdle(res)) return;
         try {
           const job = jobManager.start({
             type: 'login',
@@ -1417,6 +1718,7 @@ export async function startStudioServer({
 
       // Setup: launch interactive YouTube OAuth flow
       if (pathname === '/api/setup/yt-auth') {
+        if (!ensureJobIdle(res)) return;
         try {
           const job = jobManager.start({
             type: 'yt-auth',
@@ -1433,12 +1735,176 @@ export async function startStudioServer({
         return;
       }
 
+      // Setup: open videos / data folder in OS file explorer
+      if (pathname === '/api/setup/open-folder') {
+        const target = body.target === 'data' ? rootDir : currentDownloadsDir;
+        try {
+          fs.mkdirSync(target, { recursive: true });
+          openFolderImpl(target);
+          sendJson(res, 200, { ok: true, path: target });
+        } catch (err) {
+          sendJson(res, 500, { error: err.message || 'Could not open folder' });
+        }
+        return;
+      }
+
+      // Setup: pick videos folder via OS native dialog
+      if (pathname === '/api/setup/pick-folder') {
+        if (folderPickerOpen) {
+          sendJson(res, 409, { error: 'Folder picker is already open.' });
+          return;
+        }
+        folderPickerOpen = true;
+        try {
+          const result = await pickFolderImpl(currentDownloadsDir);
+          sendJson(res, 200, {
+            ok: true,
+            canceled: Boolean(result?.canceled),
+            path: result?.path || '',
+          });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { error: err?.message || 'Could not open folder picker' });
+        } finally {
+          folderPickerOpen = false;
+        }
+        return;
+      }
+
+      const triggerPostResponseShutdown = (fn) => {
+        let ran = false;
+        const run = () => {
+          if (ran) return;
+          ran = true;
+          Promise.resolve(fn()).catch(() => {});
+        };
+        res.once('finish', run);
+        if (res.writableFinished) {
+          setImmediate(run);
+        }
+      };
+
+      // Updates: check & install
+      if (pathname === '/api/updates/check') {
+        if (isUpdateInProgress()) {
+          sendJson(res, 409, { error: 'An update is already downloading or installing.' });
+          return;
+        }
+        await refreshUpdates();
+        sendJson(res, 200, updateState);
+        return;
+      }
+
+      if (pathname === '/api/updates/install') {
+        if (!ensureJobIdle(res)) return;
+        if (isUpdateInProgress()) {
+          sendJson(res, 409, { error: 'An update is already downloading or installing.' });
+          return;
+        }
+        if (!updateState.info && activeUpdateCheckPromise) {
+          await activeUpdateCheckPromise;
+          if (!ensureJobIdle(res)) return;
+          if (isUpdateInProgress()) {
+            sendJson(res, 409, { error: 'An update is already downloading or installing.' });
+            return;
+          }
+        }
+        if (
+          !updateState.info?.available ||
+          !updateState.info?.canAutoInstall ||
+          !updateState.info?.installerAsset ||
+          !updateState.info?.checksumAsset
+        ) {
+          sendJson(res, 400, { error: 'No verified auto-installable update is currently available.' });
+          return;
+        }
+        try {
+          updateState.status = 'downloading';
+          updateState.error = '';
+          updateState.progress = {
+            pct: 0,
+            downloadedBytes: 0,
+            totalBytes: updateState.info.installerAsset.size || 0,
+          };
+          syncStatusAndIdle();
+          broadcastSse('state', buildAppState());
+          broadcastSse('update-progress', { status: 'downloading', ...updateState.progress });
+
+          let lastEmit = 0;
+          const dl = await updateDownloader({
+            installerAsset: updateState.info.installerAsset,
+            checksumAsset: updateState.info.checksumAsset,
+            fetchImpl,
+            onProgress: (prog) => {
+              updateState.progress = prog;
+              const now = Date.now();
+              if (now - lastEmit >= 150 || prog.pct === 100) {
+                lastEmit = now;
+                broadcastSse('update-progress', { status: 'downloading', ...prog });
+              }
+            },
+          });
+
+          if (!dl || dl.verified !== true || !dl.installerPath) {
+            throw new Error('Update checksum verification failed; refusing to run unverified installer.');
+          }
+
+          if (hasActiveJob()) {
+            updateState.status = 'error';
+            updateState.progress = null;
+            updateState.error = 'Update paused because another task became active.';
+            syncStatusAndIdle();
+            broadcastSse('state', buildAppState());
+            sendJson(res, 409, { error: updateState.error });
+            return;
+          }
+
+          updateState.status = 'installing';
+          updateState.progress = {
+            pct: 100,
+            downloadedBytes: updateState.progress?.downloadedBytes || 0,
+            totalBytes: updateState.progress?.totalBytes || 0,
+          };
+          syncStatusAndIdle();
+          broadcastSse('update-progress', { status: 'installing', ...updateState.progress });
+
+          if (onUpdateReady) {
+            await onUpdateReady(dl.installerPath);
+          } else {
+            await updateLauncher(dl.installerPath);
+          }
+
+          sendJson(res, 200, {
+            ok: true,
+            installing: true,
+            version: updateState.info.latestVersion,
+            verified: true,
+          });
+
+          triggerPostResponseShutdown(() =>
+            closeAll().then(() => {
+              onUpdateShutdown?.();
+            })
+          );
+        } catch (err) {
+          updateState.status = 'error';
+          updateState.progress = null;
+          updateState.error = err?.message || 'Update failed';
+          syncStatusAndIdle();
+          broadcastSse('state', buildAppState());
+          sendJson(res, 500, { error: updateState.error });
+        }
+        return;
+      }
+
       // Graceful shutdown
       if (pathname === '/api/shutdown') {
+        if (!ensureJobIdle(res)) return;
         sendJson(res, 200, { ok: true });
-        setImmediate(() => {
-          closeAll().catch(() => {});
-        });
+        triggerPostResponseShutdown(() =>
+          closeAll().then(() => {
+            onShutdown?.();
+          })
+        );
         return;
       }
     }
@@ -1476,9 +1942,45 @@ export async function startStudioServer({
   await refreshSiteGames();
   const url = `http://${host}:${listeningPort}/`;
 
+  if (runtimeFilePath) {
+    fs.mkdirSync(path.dirname(runtimeFilePath), { recursive: true });
+    fs.writeFileSync(
+      runtimeFilePath,
+      JSON.stringify(
+        {
+          url,
+          port: listeningPort,
+          pid: process.pid,
+          token: studioToken,
+          version: getAppVersion(),
+          dataDir: rootDir,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    wroteRuntimeFile = true;
+  }
+
+  if (checkUpdates) {
+    refreshUpdates().catch(() => {});
+  }
+
+  syncStatusAndIdle();
+  onVideosDir?.(currentDownloadsDir);
+
+  if (emitReadyLine) {
+    console.log(`READY ${url}`);
+  }
+
   if (openInBrowser) {
     console.log(`Foundry Hockey Studio running at ${url}`);
-    console.log('Press Ctrl+C in terminal or click "Stop Server" in the browser to shut down.');
+    if (isPackagedApp()) {
+      console.log('You can keep this window minimized. Click "Close Studio" in the browser or close this window to stop.');
+    } else {
+      console.log('Press Ctrl+C in terminal or click "Stop Server" in the browser to shut down.');
+    }
     openBrowser(url);
   }
 
@@ -1487,11 +1989,28 @@ export async function startStudioServer({
     port: listeningPort,
     url,
     token: studioToken,
+    isBusy: () => getBusyState().busy,
+    getConnectedTabCount: () => connectedTabs.size,
     close: closeAll,
   };
 }
 
-const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+function isSameFilePath(a, b) {
+  if (!a || !b) return false;
+  const resolveReal = (p) => {
+    const abs = path.resolve(p);
+    try {
+      return typeof fs.realpathSync?.native === 'function' ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
+    } catch {
+      return abs;
+    }
+  };
+  const ra = resolveReal(a);
+  const rb = resolveReal(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+const isCliEntry = isSameFilePath(process.argv[1], fileURLToPath(import.meta.url));
 if (isCliEntry) {
   let cliArgs;
   try {
@@ -1506,11 +2025,28 @@ if (isCliEntry) {
     process.exit(0);
   }
 
+  process.title = 'Foundry Hockey Studio';
+
+  const runtimeFile = getRuntimeFilePath();
+  if (cliArgs.openInBrowser && runtimeFile) {
+    const existing = await checkRunningStudio(runtimeFile);
+    if (existing.running) {
+      console.log(`Foundry Hockey Studio is already running at ${existing.url}`);
+      openBrowser(existing.url);
+      await new Promise((r) => setTimeout(r, 150));
+      process.exit(0);
+    }
+  }
+
   const studio = await startStudioServer({
     port: cliArgs.port,
     explicitPort: cliArgs.explicitPort,
     openInBrowser: cliArgs.openInBrowser,
     siteUrl: cliArgs.siteUrl,
+    emitReadyLine: true,
+    checkUpdates: true,
+    onShutdown: () => process.exit(0),
+    onUpdateShutdown: () => process.exit(0),
   });
 
   const shutdownAndExit = async () => {

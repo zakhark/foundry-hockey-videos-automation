@@ -527,6 +527,16 @@ export function buildStudioHtml(initialState = {}) {
   .optional-tools { display:flex; flex-wrap:wrap; gap:16px; margin:0 0 20px; align-items:center; }
   .optional-tools a[aria-current=page] { font-weight:600; text-decoration:underline; }
   @media(max-width:600px) { .game-row,.game-row.featured { padding:16px; } .game-row button { width:100%; } }
+  .game-progress { display:flex; gap:5px; margin-top:12px; font-size:12px; color:var(--muted); }
+  .game-progress span { padding-top:5px; min-width:76px; border-top:4px solid var(--hairline-strong); }
+  .game-progress .complete { color:var(--text-2); border-color:var(--ok); }
+  .game-row h2 a { color:inherit; }
+  .game-row h2 a:hover { color:var(--accent); text-decoration:underline; }
+  .game-entry { margin:24px 0; }
+  .game-entry input[type=url], #newGameInput { flex:1; min-width:180px; }
+  .game-entry summary { cursor:pointer; margin:10px 0; }
+  .source-controls { flex-wrap:wrap; }
+  @media(max-width:540px) { .game-entry button { width:100%; } .game-progress span { min-width:68px; } }
 </style>
 </head>
 <body>
@@ -705,10 +715,10 @@ function goHash(hash) {
   else window.location.hash = hash;
 }
 
-async function apiGet(url) {
+async function apiGet(url, signal) {
   let res;
   try {
-    res = await fetch(url);
+    res = await fetch(url, { signal });
   } catch {
     throw new Error('Cannot reach Foundry Hockey Studio (it may have stopped or restarted). Reopen Foundry Hockey Studio and refresh this page.');
   }
@@ -1076,8 +1086,9 @@ async function fetchState() {
   render();
 }
 
-async function fetchGameDetail(id) {
-  const d = await apiGet('/api/games/' + encodeURIComponent(id));
+async function fetchGameDetail(id, signal) {
+  const d = await apiGet('/api/games/' + encodeURIComponent(id), signal);
+  if (!d?.summary || signal?.aborted) throw new Error('Game details did not load.');
   gameDetailsCache[id] = d;
   return d;
 }
@@ -1088,15 +1099,26 @@ window.startQuickDownload = async function(target, headed = false, prepare = tru
     const d = await apiPost('/api/games/download', { ...readChoice('foundry-edit'), target, headed, prepare });
     if (d.job) appState.activeJob = d.job;
     updateTopBar();
+    gameLink = '';
     goHash('#/game/' + encodeURIComponent(d.watchId) + '/download');
   } catch (err) {
     showGlobalAlert(err.message, 'err');
   }
 };
 
+window.syncBlackBearGames = async function() {
+  try {
+    showGlobalAlert('');
+    const result = await apiPost('/api/sync-blackbear', {});
+    await fetchState();
+    showGlobalAlert('BlackBear TV found ' + result.count + ' games across both rinks. Saved games and duplicates are hidden.', 'ok');
+  } catch (err) { showGlobalAlert(err.message, 'err'); }
+};
+
 window.refreshSiteGames = async function() {
   try {
-    await apiPost('/api/refresh-site-games', {});
+    const result = await apiPost('/api/refresh-site-games', {});
+    if (!result.ok) throw new Error('League games unavailable. Try Sync BlackBear TV.');
     await fetchState();
     showGlobalAlert('Game list refreshed', 'ok');
   } catch (err) {
@@ -1105,6 +1127,7 @@ window.refreshSiteGames = async function() {
 };
 
 let welcomeStep = 0;
+let gameLink = '';
 let showAllGames = false;
 let showAllLocal = false;
 const welcomeKey = 'foundry-welcome-v1';
@@ -1123,7 +1146,7 @@ function welcomePage(team) {
   const options = appState.teams.map(t => '<option ' + (team === t ? 'selected' : '') + '>' + esc(t) + '</option>').join('');
   let body;
   if (stage === 1) {
-    body = '<h1>Which team is yours?</h1><p>We’ll put your team’s games first. You can change teams in Settings.</p>' +
+    body = '<h1>Set your team</h1><p>We’ll put your team’s games first. You can change teams in Settings.</p>' +
       '<label class="field">Your team<select id="quickStartTeamSel"><option value="">Choose a team</option>' + options + '</select></label>' +
       '<button class="primary" onclick="saveQuickStartTeam()">Continue</button>';
   } else if (stage === 2) {
@@ -1181,12 +1204,16 @@ function renderDashboard() {
   const busy = isStudioBusy() ? 'disabled' : '';
   const byTeam = (a, b) => Number(mine(b)) - Number(mine(a));
   const local = [...games].sort((a, b) => Number(a.steps.upload) - Number(b.steps.upload) || byTeam(a, b));
-  const available = [...appState.availableFromSite].sort(byTeam);
+  const all = [...appState.availableFromSite].sort((a, b) => byTeam(a, b) || String(b.date || '').localeCompare(a.date || ''));
+  const available = team && !showAllGames ? all.filter(mine) : all;
+  const syncBusy = appState.busy?.kind === 'sync';
   const active = appState.activeJob;
   const featured = local.find(g => g.id === active?.gameId) || local.find(g => !g.steps.upload);
   function localRow(g, hero) {
     const stage = g.steps;
     const tracking = active?.gameId === g.id;
+    const progress = [['Downloaded', stage.download], ['Edited', stage.render], ['Uploaded', stage.upload]]
+      .map(([label, done]) => '<span class="' + (done ? 'complete' : '') + '" aria-label="' + label + (done ? ' complete' : ' pending') + '">' + (done ? '✓ ' : '') + label + '</span>').join('');
     const tab = tracking && active.type === 'download' ? 'download' : stage.render || stage.upload ? 'upload' : stage.download ? 'process' : 'download';
     const action = tracking ? 'View progress' : stage.upload ? 'View game' : stage.render ? 'Share video' :
       stage.analyze && stage.download ? 'Review edits' : stage.download ? 'Find periods' : 'Download';
@@ -1197,11 +1224,11 @@ function renderDashboard() {
     return '<div class="game-row' + (hero ? ' featured' : '') + '">' + (hero ? rinkArt : '') +
       '<div class="match-line">' + thumbnail + '<div>' +
       (hero ? '<div class="eyebrow">' + (tracking ? 'In progress' : 'Continue where you left off') + '</div>' : '') +
-      '<h2>' + esc(g.teams) + '</h2><div class="sub">' + esc([dateLabel(g.date), status, g.counts?.planGoals ? g.counts.planGoals + ' goals' : ''].filter(Boolean).join(' · ')) + '</div></div></div>' +
+      '<h2><a href="#/game/' + encodeURIComponent(g.id) + '/download">' + esc(g.teams) + '</a></h2><div class="sub">' + esc([dateLabel(g.date), status, g.counts?.planGoals ? g.counts.planGoals + ' goals' : ''].filter(Boolean).join(' · ')) + '</div><div class="game-progress">' + progress + '</div></div></div>' +
       '<a class="btn ' + (hero ? 'primary' : 'sm') + '" href="#/game/' + encodeURIComponent(g.id) + '/' + tab + '">' + action + ICONS.arrowRight + '</a></div>';
   }
   const remaining = local.filter(g => g !== featured);
-  const rows = available.slice(0, showAllGames ? available.length : 5).map(g =>
+  const rows = (team || showAllGames ? available : available.slice(0, 5)).map(g =>
     '<div class="game-row"><div class="match-line">' + teamCrest(g.away === team ? g.home : g.away) +
     '<div><strong>' + esc(g.away) + ' vs. ' + esc(g.home) + '</strong><div class="sub">' +
     esc(dateLabel(g.date)) + (mine(g) ? ' · Your team' : '') + '</div></div></div>' +
@@ -1211,14 +1238,18 @@ function renderDashboard() {
     '</h1></div><button class="sm" onclick="openAppFolder()">Open videos folder</button></div>' +
     (!signedIn ? '<div class="notice warn">Sign in to BlackBear TV to download games. <button class="sm" onclick="startBbLogin();goHash(&quot;#/setup&quot;)" ' + busy + '>Sign in</button></div>' : '') +
     (featured ? localRow(featured,true) : '') +
-    '<section class="section"><div class="section-head"><h2>Available games</h2><button class="sm" onclick="refreshSiteGames()">Refresh games</button></div>' +
-    '<p class="sub">Studio downloads the video and finds periods and goals. Review the edits before creating your final video.</p>' +
-    (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (appState.siteGamesError ? 'The league site is unavailable. Try refreshing or add a game manually.' : 'No new games yet. You can still add a BlackBear TV link.') + '</p>') +
-    (available.length > 5 ? '<button class="sm more" onclick="showAllGames=!showAllGames;renderDashboard()">' + (showAllGames ? 'Show fewer' : 'View all ' + available.length + ' games') + '</button>' : '') +
-    '<details class="manual"' + (!rows ? ' open' : '') + '><summary>Add a game manually</summary><form onsubmit="submitGame(event)">' +
-    '<div class="row-flex"><input required id="newGameInput" aria-label="BlackBear TV link or game ID" placeholder="Paste a BlackBear TV link or game ID" style="flex:1;min-width:210px">' +
-    '<button class="primary" ' + busy + '>Add game</button></div><div class="row-flex"><label class="chk"><input type="checkbox" id="prepareGame" checked> Find periods and goals after download</label>' +
-    '<label class="chk"><input type="checkbox" id="chkNewHeaded"> Show browser during download</label></div></form></details></section>' +
+    '<form class="game-entry" onsubmit="submitGame(event)">' +
+      '<div class="row-flex"><input required id="newGameInput" aria-label="BlackBear TV link or game ID" placeholder="Paste a BlackBear TV game link or ID" value="' + esc(gameLink) + '" oninput="gameLink=this.value">' +
+      '<button class="primary" ' + busy + '>Add game</button></div>' +
+      '<details class="sub"><summary>Download options</summary><div class="row-flex"><label class="chk"><input type="checkbox" id="prepareGame" checked> Find periods and goals after download</label>' +
+      '<label class="chk"><input type="checkbox" id="chkNewHeaded"> Show browser during download</label></div></details></form>' +
+    '<section class="section"><div class="section-head"><h2>Available games</h2><div class="row-flex source-controls">' +
+      '<button class="sm" onclick="refreshSiteGames()" ' + busy + '>Refresh league games</button>' +
+      '<button class="sm" onclick="syncBlackBearGames()" ' + busy + '>' + (syncBusy ? 'Syncing…' : 'Sync BlackBear TV') + '</button></div></div>' +
+    '<div class="section-head"><span class="sub">' + esc(team && !showAllGames ? team : 'All teams') + ' · ' + available.length + ' available</span>' +
+      (team || all.length > 5 ? '<button class="sm" onclick="showAllGames=!showAllGames;renderDashboard()">' + (showAllGames ? (team ? 'Show my team' : 'Show fewer') : 'Show all games') + '</button>' : '') + '</div>' +
+    (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (appState.siteGamesError && !all.length ? 'League games are unavailable. Sync BlackBear TV or paste a link above.' : 'No new games here. Try syncing BlackBear TV or paste a link above.') + '</p>') +
+    '</section>' +
     (remaining.length ? '<section><h2>My games</h2><div class="card card-flush">' + remaining.slice(0,showAllLocal ? remaining.length : 5).map(g=>localRow(g,false)).join('') + '</div>' +
       (remaining.length > 5 ? '<button class="sm more" onclick="showAllLocal=!showAllLocal;renderDashboard()">' + (showAllLocal ? 'Show fewer' : 'View all saved games') + '</button>' : '') + '</section>' : '') + '</section>';
 }
@@ -1775,20 +1806,44 @@ window.runExportV1Step = async function(id) {
   }
 };
 
+let currentLoad;
+window.retryGame = function() {
+  delete gameDetailsCache[parseRoute().id];
+  render();
+};
+
 async function renderGameWizard(id, step) {
   const view = document.getElementById('mainView');
+  const retry = '<button type="button" class="sm" onclick="retryGame()">Reload game</button>';
+  const load = {};
+  currentLoad = load;
   let detail = gameDetailsCache[id];
   if (!detail) {
     activeGameId = null;
-    view.innerHTML = '<div class="card"><div class="sub">Loading game ' + esc(id) + '...</div></div>';
-    try {
-      detail = await fetchGameDetail(id);
-    } catch (err) {
-      view.innerHTML = '<div class="notice err">Could not load game ' + esc(id) + ': ' + esc(err.message) + ' <a href="#/">Back to dashboard</a></div>';
-      return;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      load.controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = setTimeout(() => load.controller?.abort(), 5000);
+      view.innerHTML = '<div class="card row-flex" role="status">' +
+        (attempt ? 'Still loading. Trying again…' : 'Loading game…') + retry + '</div>';
+      try {
+        detail = await fetchGameDetail(id, load.controller?.signal);
+        break;
+      } catch {
+        if (load !== currentLoad) return;
+      } finally { clearTimeout(timer); }
     }
   }
+  if (load !== currentLoad) return;
+  try {
+    if (!detail) throw new Error('No game data');
+    displayGame(id, step, detail, view);
+  } catch (err) {
+    console.warn('Game view failed', err);
+    view.innerHTML = '<div class="notice err">Could not load this game. ' + retry + ' <a href="#/">All games</a></div>';
+  }
+}
 
+function displayGame(id, step, detail, view) {
   const g = detail.summary;
   const activeStep = ['download', 'process', 'upload', 'analytics', 'export'].includes(step) ? step : stepToTab(g.nextStep);
   activeGameId = id;
@@ -2045,6 +2100,8 @@ window.startYtAuth = async function() {
 };
 
 function render() {
+  currentLoad?.controller?.abort();
+  currentLoad = null;
   snapshotCurrentStepForm();
   updateTopBar();
   renderUpdateBanner();

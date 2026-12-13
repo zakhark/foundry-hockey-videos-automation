@@ -24,12 +24,16 @@ class DemoJobs extends JobManager {
 }
 
 const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-ui-'));
+process.env.FOUNDRY_DATA_DIR = rootDir;
 const jobs = new DemoJobs();
 const games = ['Reapers', 'Whalers', 'Flamingos', 'Kodiaks', 'Yellow Jackets', 'Sk8Balls'].map((away, i) => ({
   away, home: i === 1 ? 'Reapers' : 'UnDucks', num: 60 - i, date: '2026-12-0' + (9 - i), blackbearId: 700 + i,
 }));
+let revealed;
 const studio = await startStudioServer({
-  port: 0, rootDir, openInBrowser: false, jobManager: jobs,
+  port: 0, rootDir, downloadsDir: path.join(rootDir, "downloads"),
+  revealFileImpl: async file => { revealed = file; },
+  syncBlackBearImpl: async () => [games[1], { away: 'Black Squadron', home: 'Reapers', date: '2026-12-07', blackbearId: 800, watchUrl: 'https://blackbearsports.tv/watch/800' }], openInBrowser: false, jobManager: jobs,
   fetchImpl: async () => Response.json({ schema: 'games-v1', season: 1, games }),
 });
 let browser;
@@ -75,6 +79,12 @@ try {
   await click('Show my games');
   await page.waitForSelector('[data-watch]');
   assert.match(await page.locator('.game-row').first().innerText(), /Whalers/);
+  assert.equal(await page.locator('[data-watch]').count(), 1);
+  await click('Sync BlackBear TV');
+  await page.getByText(/BlackBear TV found/).waitFor();
+  await click('Show all games');
+  assert.equal(await page.locator('[data-watch]').count(), 7);
+  await click('Show my team');
   await page.locator('[data-watch]').first().click();
   await page.waitForURL('**/#/game/701/download');
   await page.waitForSelector('#wizardJobHost .progress-wrap');
@@ -102,13 +112,26 @@ try {
   await page.getByText('Your game is ready').waitFor();
   assert.equal(jobs.active, null);
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('foundry-edit')).transitionSec), '0.75');
+  const response = page.waitForResponse(r => r.url().endsWith('/reveal-video'));
+  await click('Show in folder');
+  assert.equal((await response).status(), 200);
+  assert.equal(revealed, base + '.edited.mp4');
   await click('Goal analytics');
   await page.waitForURL('**/#/game/701/analytics');
   await click('Export game data');
   await page.waitForSelector('#expTeam');
   await click('All games');
   await page.waitForSelector('.featured');
-  await page.locator('.manual summary').click();
+  assert.equal(await page.locator('.featured .game-progress .complete').count(), 2);
+  let calls = 0;
+  await page.route('**/api/games/701', route => ++calls === 1 ? undefined : route.continue());
+  await page.reload();
+  await page.locator('.featured h2 a').click();
+  await page.waitForURL('**/#/game/701/download');
+  await page.waitForSelector('#dlUrlInput', { timeout: 11000 });
+  assert.equal(calls, 2);
+  await click('All games');
+  await click('Show all games');
   if (process.argv.includes('--screenshots')) await page.setViewportSize({ width: 1200, height: 1080 });
   await screen('library');
   await page.setViewportSize({ width: 390, height: 844 });

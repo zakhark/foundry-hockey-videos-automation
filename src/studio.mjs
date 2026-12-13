@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { syncBlackBear } from './blackbear-games.mjs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -271,6 +272,7 @@ export async function startStudioServer({
   revealFileImpl = revealFileInFolder,
   openFolderImpl = openFolderInOs,
   pickFolderImpl = pickFolderInOs,
+  syncBlackBearImpl = syncBlackBear,
   jobManager = new JobManager(),
   runtimeFilePath = getRuntimeFilePath(),
   emitReadyLine = false,
@@ -297,6 +299,16 @@ export async function startStudioServer({
   const initialSetup = collectSetupStatus(rootDir);
   let currentSiteUrl = normalizeSiteUrl(siteUrl || initialSetup.envFile?.siteUrl || getSiteUrl());
   let siteGamesData = null;
+  let blackBearGames = [];
+  let syncingBlackBear = false;
+  // Only the library needs the combined listing. Stats still use the original league IDs.
+  const libraryCatalog = () => {
+    if (!blackBearGames.length) return siteGamesData;
+    const league = siteGamesData?.games || [];
+    const known = new Set(league.map(g => Number(g?.blackbearId)));
+    const extra = blackBearGames.filter(g => !known.has(g.blackbearId));
+    return { schema: 'games-v1', season: siteGamesData?.season ?? 0, games: [...league, ...extra] };
+  };
   let siteGamesError = '';
   const updateState = {
     status: 'idle',
@@ -362,6 +374,7 @@ export async function startStudioServer({
   };
 
   const getBusyState = () => {
+    if (syncingBlackBear) return { busy: true, kind: 'sync', label: 'Syncing BlackBear TV' };
     if (isUpdateInProgress()) {
       return {
         busy: true,
@@ -405,6 +418,10 @@ export async function startStudioServer({
   };
 
   const ensureJobIdle = (res) => {
+    if (syncingBlackBear) {
+      sendJson(res, 409, { error: 'Wait for BlackBear TV to finish syncing.' });
+      return false;
+    }
     if (isUpdateInProgress()) {
       sendJson(res, 409, { error: 'An update is currently downloading or installing.' });
       return false;
@@ -450,7 +467,7 @@ export async function startStudioServer({
   const buildAppState = () => {
     const { games, availableFromSite } = scanGames({
       downloadsDir: currentDownloadsDir,
-      siteGames: siteGamesData,
+      siteGames: libraryCatalog(),
     });
     const setup = collectSetupStatus(rootDir);
     const { activeJob, recentJobs } = jobManager.getSnapshot();
@@ -461,7 +478,7 @@ export async function startStudioServer({
       freeGB: freeSpace(currentDownloadsDir),
       downloadsDir: currentDownloadsDir,
       games,
-      availableFromSite,
+      availableFromSite: blackBearGames.length ? availableFromSite.sort((a,b) => String(b.date).localeCompare(String(a.date))) : availableFromSite,
       siteGamesError,
       siteUrl: currentSiteUrl,
       teams: LEAGUE_TEAMS,
@@ -915,9 +932,10 @@ export async function startStudioServer({
         sendJson(res, 400, { error: 'Invalid game id' });
         return;
       }
-      let summary = scanSingleGame({ id, downloadsDir: currentDownloadsDir, siteGames: siteGamesData });
+      const catalog = libraryCatalog();
+      let summary = scanSingleGame({ id, downloadsDir: currentDownloadsDir, siteGames: catalog });
       if (!summary) {
-        const siteList = Array.isArray(siteGamesData?.games) ? siteGamesData.games : [];
+        const siteList = catalog?.games || [];
         const siteMatch = siteList.find((sg) => sg && String(sg.blackbearId) === id);
         const stubTeams = siteMatch ? `${siteMatch.away} vs ${siteMatch.home}` : `Game ${id}`;
         summary = {
@@ -1383,7 +1401,7 @@ export async function startStudioServer({
           return;
         }
         try {
-          revealFileImpl(videoPath);
+          await revealFileImpl(videoPath);
           sendJson(res, 200, { ok: true, path: videoPath });
         } catch (err) {
           sendJson(res, 500, { error: err.message || 'Could not reveal video file.' });
@@ -1555,6 +1573,24 @@ export async function startStudioServer({
         const jobId = decodeURIComponent(stdinMatch[1]);
         const ok = jobManager.sendInput(jobId, body.data ?? '\n');
         sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'Job stdin is not available' });
+        return;
+      }
+
+      if (pathname === '/api/sync-blackbear') {
+        if (!ensureJobIdle(res)) return;
+        syncingBlackBear = true;
+        syncStatusAndIdle();
+        broadcastSse('state', buildAppState());
+        try {
+          blackBearGames = await syncBlackBearImpl();
+          sendJson(res, 200, { ok: true, count: blackBearGames.length });
+        } catch {
+          sendJson(res, 502, { error: 'Could not sync BlackBear TV. Check your connection and browser, or paste a game link.' });
+        } finally {
+          syncingBlackBear = false;
+          syncStatusAndIdle();
+          broadcastSse('state', buildAppState());
+        }
         return;
       }
 

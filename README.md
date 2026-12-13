@@ -149,7 +149,9 @@ npm start
 ```
 *(Alias: `npm run studio`. Optional flags: `-- --port 3470`, `-- --no-open`, `-- --site-url https://...`)*
 
-**Games** puts unfinished work and your team’s games first. Use **Add a game manually** for a BlackBear URL or numeric game ID. Uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
+**Games** shows available games for your team by default. Choose **Show all games** to see other teams. **Sync BlackBear TV** checks Jersey Shore and Howell directly for this session. **Refresh league games** updates the league IDs used by advanced stats. You can download without a league ID.
+
+Select a saved game’s name to open step 1 or use its action button to resume. To add a game, paste a BlackBear link or ID above **Available games**. Under **Download options**, uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
 
 **Edit game** shows the timeline and review link. Expand **Customize editing options** to adjust timing, use audio when the scoreboard is missing, or remember timing and resolution in this browser. **Share** lets you preview chapters and publish manually or through a configured YouTube account. **Goal analytics** and **Export game data** remain available as optional tools.
 

@@ -76,6 +76,7 @@ export function buildRevealCommand(filePath, platform = process.platform) {
 }
 
 export function revealFileInFolder(filePath) {
+  if (process.platform === 'win32') return openFolderInOs(path.dirname(filePath), path.basename(filePath));
   const { cmd, args } = buildRevealCommand(filePath, process.platform);
   const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
   child.on('error', () => {});
@@ -202,7 +203,14 @@ export function buildWindowsOpenFolderScript() {
     '          $loc = norm(([System.Uri]$url).LocalPath)',
     '          if ($loc.Equals($targetNorm, [System.StringComparison]::OrdinalIgnoreCase)) {',
     '            $h = [IntPtr]([int64]$w.HWND)',
-    '            if ([FoundryWin32]::IsWindowVisible($h)) { return $h }',
+    '            if ([FoundryWin32]::IsWindowVisible($h)) {',
+    '              if ($env:FOUNDRY_SELECT_FILE) {',
+    '                $item = $w.Document.Folder.ParseName($env:FOUNDRY_SELECT_FILE)',
+    '                if (!$item) { continue }',
+    '                $w.Document.SelectItem($item, 29)',
+    '              }',
+    '              return $h',
+    '            }',
     '          }',
     '        } catch {}',
     '      }',
@@ -222,7 +230,7 @@ export function buildWindowsOpenFolderScript() {
     '}',
     'if ($hwnd -ne [IntPtr]::Zero) {',
     '  [FoundryWin32]::BringToFront($hwnd)',
-    '}',
+    '} elseif ($env:FOUNDRY_SELECT_FILE) { exit 1 }',
   ].join('\n');
 }
 
@@ -252,16 +260,23 @@ export function buildWindowsPickFolderScript() {
   ].join('\n');
 }
 
-export function openFolderInOs(dirPath) {
+export function openFolderInOs(dirPath, selectFile = '') {
   const absDir = process.platform === 'win32' ? path.win32.resolve(dirPath) : path.resolve(dirPath);
   let child;
   if (process.platform === 'win32') {
     const encoded = encodePowerShellScript(buildWindowsOpenFolderScript());
     child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
-      env: { ...process.env, FOUNDRY_OPEN_DIR: absDir },
+      env: { ...process.env, FOUNDRY_OPEN_DIR: absDir, FOUNDRY_SELECT_FILE: selectFile },
       stdio: 'ignore',
       windowsHide: true,
     });
+    if (selectFile) {
+      return new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', code => code === 0 ? resolve() :
+          reject(new Error('Could not select the video in Explorer. Use Open videos folder instead.')));
+      });
+    }
   } else if (process.platform === 'darwin') {
     child = spawn('open', [absDir], { detached: true, stdio: 'ignore' });
   } else {

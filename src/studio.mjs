@@ -552,8 +552,8 @@ export async function startStudioServer({
   };
 
   const refreshSiteGames = async () => {
+    const target = currentSiteUrl;
     try {
-      const target = currentSiteUrl;
       const res = await fetchSiteGames(target, { fetchImpl, timeoutMs: 2500 });
       if (currentSiteUrl !== target) return { ok: false };
       siteGamesData = res.data;
@@ -562,6 +562,7 @@ export async function startStudioServer({
       analyticsHandlers.clear();
       return { ok: true };
     } catch (err) {
+      if (currentSiteUrl !== target) return { ok: false };
       siteGamesError = err.message || 'Failed to fetch games.json';
       return { ok: false, error: siteGamesError };
     }
@@ -1104,6 +1105,10 @@ export async function startStudioServer({
         }
         if (!ensureJobIdle(res)) return;
         fs.mkdirSync(currentDownloadsDir, { recursive: true });
+        if (reviewState(gamePaths(watchId)).draft) {
+          sendJson(res, 409, { error: 'Save or discard your review draft before downloading this game again.' });
+          return;
+        }
         const outPath = path.join(currentDownloadsDir, `${watchId}.mp4`);
         const cliTarget = /^\d+$/.test(rawTarget) ? `https://blackbearsports.tv/watch/${watchId}` : rawTarget;
         const args = [cliTarget, '--out', outPath];
@@ -1180,6 +1185,11 @@ export async function startStudioServer({
         const existingPlan = readJsonSafe(p.planPath, null);
         if (!existingPlan) {
           sendJson(res, 404, { error: `Plan file ${id}.plan.json not found.` });
+          return;
+        }
+        const active = jobManager.getSnapshot().activeJob;
+        if (active?.gameId === id && ['download', 'analyze', 'render'].includes(active.type)) {
+          sendJson(res, 409, { error: 'This game is being processed. Wait for the job to finish before saving edits.' });
           return;
         }
         const { base, draft } = reviewState(p);
@@ -1293,6 +1303,7 @@ export async function startStudioServer({
             : null;
         const updatedPlan = {
           ...plan,
+          input: p.rawPath,
           transitionSec: nextTransition,
           ...(nextEndBlur !== undefined ? { endBlurSec: nextEndBlur } : {}),
           chapterLeadSec: nextChapLead,
@@ -1306,7 +1317,9 @@ export async function startStudioServer({
           (sum, seg) => sum + Math.max(0, Number(seg.end) - Number(seg.start)),
           0
         );
-        const args = [p.rawPath, '--plan', p.planPath, '--out', p.editedPath, '--yes'];
+        // Keep the last playable video visible until the encoder exits successfully.
+        const staging = path.join(currentDownloadsDir, `.tmp-render-${id}-${crypto.randomUUID()}.mp4`);
+        const args = [p.rawPath, '--plan', p.planPath, '--out', staging, '--chapter-lead', String(nextChapLead), '--yes'];
         if (upscale) {
           args.push('--upscale', upscale);
         }
@@ -1319,6 +1332,20 @@ export async function startStudioServer({
             args,
             cwd: rootDir,
             progressContext: { expectedDurationSec },
+            onComplete(job) {
+              if (job.status !== 'succeeded') {
+                fs.rmSync(staging, { force: true });
+                return;
+              }
+              try {
+                fs.renameSync(staging, p.editedPath);
+              } catch (err) {
+                job.status = 'failed';
+                job.pct = 99;
+                job.phase = 'Could not save final video';
+                job.error = err.message;
+              }
+            },
           });
           sendJson(res, 200, { ok: true, job, plan: updatedPlan });
         } catch (err) {
@@ -1714,14 +1741,7 @@ export async function startStudioServer({
           } else {
             nextSiteUrl = normalizeSiteUrl(rawSite);
           }
-          const resolvedNewUrl = nextSiteUrl || DEFAULT_SITE_URL;
-          if (resolvedNewUrl !== currentSiteUrl) {
-            siteUrlChanged = true;
-            currentSiteUrl = resolvedNewUrl;
-            siteGamesData = null;
-            library = openLibraryCache(rootDir, currentSiteUrl);
-            lastAutoAttempt = 0;
-          }
+          siteUrlChanged = (nextSiteUrl || DEFAULT_SITE_URL) !== currentSiteUrl;
         }
 
         let nextVideosDir = undefined;
@@ -1777,6 +1797,13 @@ export async function startStudioServer({
           }
         }
 
+        // Apply settings only after all fields have passed validation and the file was saved.
+        if (siteUrlChanged) {
+          currentSiteUrl = nextSiteUrl || DEFAULT_SITE_URL;
+          siteGamesData = null;
+          library = openLibraryCache(rootDir, currentSiteUrl);
+          lastAutoAttempt = 0;
+        }
         const videosDirChanged = Boolean(resolvedNextDownloadsDir && resolvedNextDownloadsDir !== currentDownloadsDir);
         if (videosDirChanged) {
           currentDownloadsDir = resolvedNextDownloadsDir;

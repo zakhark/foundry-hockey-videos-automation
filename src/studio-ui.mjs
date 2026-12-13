@@ -1155,7 +1155,24 @@ function finishJob(finished) {
   else if (finished.status === 'cancelled') showGlobalAlert(finished.label + ' cancelled', 'warn');
 }
 
+function clearGameViews() {
+  currentLoad?.controller?.abort();
+  currentLoad = null;
+  activeGameId = null;
+  previousChapters.clear();
+  Object.keys(gameDetailsCache).forEach(k => delete gameDetailsCache[k]);
+  Object.keys(gameFormState).forEach(k => delete gameFormState[k]);
+}
+
 function applyState(data, force = false) {
+  if (data.downloadsDir && data.downloadsDir !== appState.downloadsDir) {
+    clearGameViews();
+    force = true;
+  }
+  if (data.siteUrl && data.siteUrl !== appState.siteUrl) {
+    Object.keys(gameDetailsCache).forEach(k => delete gameDetailsCache[k]);
+    force = true;
+  }
   const wasBusy = isStudioBusy();
   const oldJob = appState.activeJob?.id;
   const missed = (data.recentJobs || []).filter(job => !finishedIds.has(job.id)).reverse();
@@ -1488,8 +1505,9 @@ function renderGameStepBody(detail, step) {
       '<div class="row-flex" style="margin-bottom:16px">' +
         '<input id="dlUrlInput" type="text" value="' + esc(meta.watchUrl || ('https://blackbearsports.tv/watch/' + id)) + '" style="flex:1;min-width:260px" />' +
         '<label class="chk"><input type="checkbox" id="chkDlHeaded" /> Show browser</label>' +
-        '<button type="button" class="' + (g.files.raw.exists ? '' : 'primary') + '" onclick="runDownloadStep(\\'' + esc(id) + '\\')" ' + (busy ? 'disabled' : '') + '>' + ICONS.download + '<span>' + (g.files.raw.exists ? 'Re-download raw video' : 'Start download') + '</span></button>' +
+        '<button type="button" class="' + (g.files.raw.exists ? '' : 'primary') + '" onclick="runDownloadStep(\\'' + esc(id) + '\\')" ' + (busy || detail.hasReviewDraft ? 'disabled' : '') + '>' + ICONS.download + '<span>' + (g.files.raw.exists ? 'Re-download raw video' : 'Start download') + '</span></button>' +
       '</div>' +
+      (detail.hasReviewDraft ? '<p class="notice">Save or discard your draft in Edit game before downloading again.</p>' : '') +
       '<div class="grid-3">' +
         '<div class="stat-box"><div class="stat-k">Raw video</div><div class="stat-v">' + (g.files.raw.exists ? (g.files.raw.sizeMb + ' MB') : 'Not downloaded') + '</div></div>' +
         '<div class="stat-box"><div class="stat-k">Game metadata</div><div class="stat-v">' + (g.files.meta ? esc(g.date || 'Detected') : 'Pending') + '</div><div class="sub" style="margin-top:4px">' + esc(meta.location || '—') + '</div></div>' +
@@ -2369,9 +2387,7 @@ function connectSse() {
 }
 
 document.getElementById('btnRefreshAll').addEventListener('click', () => {
-  activeGameId = null;
-  Object.keys(gameDetailsCache).forEach((k) => delete gameDetailsCache[k]);
-  Object.keys(gameFormState).forEach((k) => delete gameFormState[k]);
+  clearGameViews();
   fetchState().catch((err) => showGlobalAlert(err.message, 'err'));
 });
 document.getElementById('btnShutdown').addEventListener('click', async () => {

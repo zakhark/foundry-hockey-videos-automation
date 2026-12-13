@@ -35,6 +35,7 @@ test('Drafts survive restart, reject stale writers and leave the plan intact unt
   const { revision } = await (await post(edit)).json();
   assert.ok(revision);
   assert.equal((await post(edit)).status, 409);
+  assert.equal((await post({ target: '711' }, '../download')).status, 409);
   assert.equal((await post({}, 'render')).status, 409);
   assert.equal((await post({}, 'analyze')).status, 409);
   await studio.close();

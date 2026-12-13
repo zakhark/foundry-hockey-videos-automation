@@ -413,8 +413,9 @@ test('Setup API configures Videos Folder live, enforces busy/validation guards, 
   assert.equal((await pickCancelRes.json()).canceled, true);
 
   // Reject pointing VIDEOS_DIR at an existing file
-  const badFileRes = await post('/api/setup/env', { videosDir: notADirFile });
+  const badFileRes = await post('/api/setup/env', { videosDir: notADirFile, siteUrl: 'https://other.example.org/' });
   assert.equal(badFileRes.status, 400);
+  assert.equal((await (await fetch(studio.url + 'api/state')).json()).siteUrl, state.siteUrl);
 
   // Live update to custom Videos Folder updates state, .env, games scan, callback, and open-folder target
   const setCustomRes = await post('/api/setup/env', { videosDir: customDir });

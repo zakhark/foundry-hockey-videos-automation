@@ -266,6 +266,19 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
   await screen('phone');
+
+  // The same watch ID in a different folder must not reuse the previous video or edit status.
+  const other = path.join(rootDir, 'second folder');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, '701.mp4'), '');
+  await page.locator('#navSetup').click();
+  await page.fill('#setupVideosDir', other);
+  await click('Save changes');
+  await page.getByText('Settings saved', { exact: true }).waitFor();
+  await page.locator('#navGames').click();
+  await page.locator('#myGames a[href="#/game/701/download"]').click();
+  await page.waitForSelector('#dlUrlInput');
+  assert.equal(await page.locator('.step-tab.done').count(), 1);
   assert.deepEqual(errors, []);
   console.log('Guided Studio browser smoke test passed');
 } finally {

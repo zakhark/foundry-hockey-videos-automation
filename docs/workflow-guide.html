@@ -1663,8 +1663,8 @@ npx playwright install chromium</pre>
         <h3>2. Credentials, team &amp; videos folder</h3>
         <div data-mode="studio">
           <ul class="clean">
-            <li>Launch <strong>Foundry Hockey Studio</strong> via your Desktop shortcut (Windows) or <code translate="no">npm start</code> (source), then open the <strong>Setup</strong> tab to check binary health and FFmpeg <code translate="no">drawtext</code> support.</li>
-            <li>Select your default <strong>Team</strong> (<code translate="no">TEAM_NAME</code> in <code translate="no">.env</code>) and optionally set a custom <strong>Videos folder</strong> (<code translate="no">VIDEOS_DIR</code>) using <strong>Browse…</strong>, <strong>Reset</strong>, and <strong>Save .env config</strong>; click <strong>Open Videos Folder</strong> (here or in the system tray) anytime to view files.</li>
+            <li>Launch <strong>Foundry Hockey Studio</strong> via your Desktop shortcut (Windows) or <code translate="no">npm start</code> (source), then open the <strong>Settings</strong> tab to check binary health and FFmpeg <code translate="no">drawtext</code> support.</li>
+            <li>Select your default <strong>Team</strong> (<code translate="no">TEAM_NAME</code> in <code translate="no">.env</code>) and optionally set a custom <strong>Videos folder</strong> (<code translate="no">VIDEOS_DIR</code>) using <strong>Browse…</strong>, <strong>Reset</strong>, and <strong>Save changes</strong>; click <strong>Open Videos Folder</strong> (here or in the system tray) anytime to view files.</li>
             <li>Click <strong>Open BlackBear login</strong> once to sign in and store cookies in <code translate="no">.auth/browser-profile/</code>.</li>
             <li><em>Optional (for API upload only):</em> Save your Google OAuth Desktop JSON to <code translate="no">.auth/youtube-client.json</code> and click <strong>Authorize YouTube</strong> — or skip OAuth completely and use <strong>Upload in browser</strong> in Stage 4B.</li>
             <li><em>Optional:</em> Configure Gemini, OpenRouter, or Z.ai keys in <code translate="no">.auth/ai.json</code> for AI fallback and goal tagging.</li>
@@ -1689,21 +1689,21 @@ npm run yt-auth</pre>
     <div data-mode="studio">
       <figure class="shot-card" data-shot-card>
         <div class="shot-bar">
-          <span class="shot-title">Studio UI · Setup &amp; settings view (<code translate="no">#/setup</code>)</span>
+          <span class="shot-title">Studio UI · Settings (<code translate="no">#/setup</code>)</span>
           <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Setup and settings">Zoom</button>
         </div>
         <div class="shot-stage">
-          <img class="shot-img" src="screenshots/studio-setup.png" width="1280" height="1215" loading="lazy" alt="Foundry Hockey Studio Setup and settings screen showing team selection, BlackBear TV and YouTube OAuth logins, optional AI keys, and installed dependency status" />
-          <button type="button" class="shot-pin" data-callout="1" style="left:8.8%;top:17.1%" aria-label="Callout 1: Select team and save .env config">1</button>
-          <button type="button" class="shot-pin" data-callout="2" style="left:86.9%;top:15.1%" aria-label="Callout 2: Open BlackBear login">2</button>
-          <button type="button" class="shot-pin" data-callout="3" style="left:56.7%;top:24.9%" aria-label="Callout 3: Install YouTube OAuth JSON and authorize">3</button>
-          <button type="button" class="shot-pin" data-callout="4" style="left:5.2%;top:78.2%" aria-label="Callout 4: Verify installed dependencies including drawtext">4</button>
+          <img class="shot-img" src="screenshots/studio-setup.png" width="1200" height="860" loading="lazy" alt="Settings with team selection, videos folder, accounts and system health" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:19%;top:41%" aria-label="Callout 1: Select team and save changes">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:82%;top:38%" aria-label="Callout 2: Open BlackBear login">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:84%;top:44%" aria-label="Callout 3: Install YouTube OAuth JSON and authorize">3</button>
+          <button type="button" class="shot-pin" data-callout="4" style="left:25%;top:89%" aria-label="Callout 4: Verify installed dependencies including drawtext">4</button>
         </div>
         <ol class="shot-legend">
-          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Under <strong>General &amp; folders</strong>, pick your default <strong>Team</strong> (and optional custom <strong>Videos folder</strong>), then click <strong>Save .env config</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Under <strong>General preferences</strong>, pick your default <strong>Team</strong> (and optional custom <strong>Videos folder</strong>), then click <strong>Save changes</strong>.</span></li>
           <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Click <strong>Open BlackBear login</strong> once to sign in and cache cookies.</span></li>
           <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span><em>Optional (API upload only):</em> Paste your Google OAuth JSON path, click <strong>Install JSON</strong>, then <strong>Authorize YouTube</strong> (manual browser upload needs no setup).</span></li>
-          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Confirm Node.js 22+, <code translate="no">yt-dlp</code>, Chromium, and <code translate="no">ffmpeg (drawtext supported)</code> show green.</span></li>
+          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Open <strong>System health</strong> to check installation details.</span></li>
         </ol>
       </figure>
     </div>
@@ -1740,8 +1740,10 @@ npm run yt-auth</pre>
           <div data-mode="studio">
             <h3>Run in Studio UI</h3>
             <ul class="clean">
-              <li>Pick a game under <strong>Ready on league site</strong> (from <code translate="no">games.json</code>) or paste any BlackBear URL / ID into <strong>Add a game</strong>.</li>
-              <li>Click <strong>Start download</strong>. Toggle <code translate="no">Show browser (--headed)</code> if the session needs a fresh login prompt.</li>
+              <li>Select <strong>Download &amp; prepare</strong> under <strong>Available games</strong> to download a game and find periods and goals automatically.</li>
+              <li>Paste a BlackBear link or ID above the list and select <strong>Add game</strong>. For a download only, clear the checkbox under <strong>Download options</strong>.</li>
+              <li>Choose <strong>Show all games</strong> to see other teams. Use <strong>Sync BlackBear TV</strong> to list recent games for this session (up to 180 days and 300 events per rink) or <strong>Refresh league games</strong> to update the schedule and IDs for advanced stats. You can download without a league ID.</li>
+              <li>Each saved game tracks <strong>Downloaded</strong>, <strong>Edited</strong> and <strong>Uploaded</strong>. If opening a game stalls, Studio retries once after five seconds. Select <strong>Reload game</strong> to retry immediately.</li>
             </ul>
           </div>
           <div data-mode="cli">
@@ -1773,15 +1775,15 @@ npm run yt-auth</pre>
           <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Games dashboard and download">Zoom</button>
         </div>
         <div class="shot-stage">
-          <img class="shot-img" src="screenshots/studio-download.png" width="1280" height="860" loading="lazy" alt="Foundry Hockey Studio dashboard showing Add a game URL input, Your local games pipeline table, and Ready on league site cards" />
-          <button type="button" class="shot-pin" data-callout="1" style="left:85.2%;top:17.8%" aria-label="Callout 1: Paste BlackBear URL and click Download game">1</button>
-          <button type="button" class="shot-pin" data-callout="2" style="left:23.2%;top:70.5%" aria-label="Callout 2: Or click Download on a game from Ready on league site">2</button>
-          <button type="button" class="shot-pin" data-callout="3" style="left:90.5%;top:38.2%" aria-label="Callout 3: Open the next step directly from Your local games">3</button>
+          <img class="shot-img" src="screenshots/studio-download.png" width="1200" height="1080" loading="lazy" alt="Team library with an unfinished game, available games and manual entry" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:84%;top:37%" aria-label="Callout 1: Paste BlackBear URL and click Add game">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:74%;top:57%" aria-label="Callout 2: Choose Download &amp; prepare under Available games">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:76%;top:24%" aria-label="Callout 3: Open the next step directly from My games">3</button>
         </div>
         <ol class="shot-legend">
-          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Paste any BlackBear watch URL or numeric ID and click <strong>Download game</strong>.</span></li>
-          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Or pick any recent season game under <strong>Ready on league site</strong> and click <strong>Download</strong>.</span></li>
-          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Click the next-step button on any row in <strong>Your local games</strong> to resume where you left off.</span></li>
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Paste any BlackBear watch URL or numeric ID and click <strong>Add game</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Or pick any recent season game under <strong>Available games</strong> and click <strong>Download &amp; prepare</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Select the game name to open step 1 or use the action button to resume where you left off.</span></li>
         </ol>
       </figure>
     </div>
@@ -1818,9 +1820,9 @@ npm run yt-auth</pre>
       <div>
         <div class="surface-box">
           <div data-mode="studio">
-            <h3>Run in Studio → Process &amp; cut</h3>
+            <h3>Run in Studio → Edit game</h3>
             <ul class="clean">
-              <li>Adjust crossfade, end blur, handshake trim, or chapter lead if desired, then click <strong>Analyze video</strong>.</li>
+              <li>If you downloaded without preparing, choose <strong>Analyze video</strong>. Expand <strong>Customize editing options</strong> to change the defaults.</li>
               <li>Inspect detected period bounds directly in the Studio timeline bar before spending time rendering.</li>
             </ul>
           </div>
@@ -1946,21 +1948,21 @@ npm run yt-auth</pre>
     <div data-mode="studio">
       <figure class="shot-card" data-shot-card>
         <div class="shot-bar">
-          <span class="shot-title">Studio UI · Process &amp; cut workspace (<code translate="no">#/game/&lt;id&gt;/process</code>)</span>
+          <span class="shot-title">Studio UI · Edit game workspace (<code translate="no">#/game/&lt;id&gt;/process</code>)</span>
           <button type="button" class="sm shot-zoom-btn" aria-label="Expand screenshot: Process and cut workspace">Zoom</button>
         </div>
         <div class="shot-stage">
-          <img class="shot-img" src="screenshots/studio-process.png" width="1280" height="860" loading="lazy" alt="Foundry Hockey Studio Process and cut view showing crossfade and blur settings, timeline strip, period table, Open cut and goal review link, and 1440p render control" />
-          <button type="button" class="shot-pin" data-callout="1" style="left:38.2%;top:55.1%" aria-label="Callout 1: Adjust parameters and click Analyze video">1</button>
-          <button type="button" class="shot-pin" data-callout="2" style="left:8.8%;top:63.4%" aria-label="Callout 2: Inspect period cuts and goal markers on timeline strip">2</button>
-          <button type="button" class="shot-pin" data-callout="3" style="left:54.5%;top:35.6%" aria-label="Callout 3: Open interactive Cut and goal review before rendering">3</button>
-          <button type="button" class="shot-pin" data-callout="4" style="left:84.7%;top:50.3%" aria-label="Callout 4: Choose resolution and render edited video">4</button>
+          <img class="shot-img" src="screenshots/studio-process.png" width="1200" height="860" loading="lazy" alt="Edit game with timeline, review link and video resolution" />
+          <button type="button" class="shot-pin" data-callout="1" style="left:22%;top:36%" aria-label="Callout 1: Adjust parameters and click Analyze video">1</button>
+          <button type="button" class="shot-pin" data-callout="2" style="left:23%;top:48%" aria-label="Callout 2: Inspect period cuts and goal markers on timeline strip">2</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:73%;top:42%" aria-label="Callout 3: Open interactive Cut and goal review before rendering">3</button>
+          <button type="button" class="shot-pin" data-callout="4" style="left:82%;top:57%" aria-label="Callout 4: Choose resolution and render edited video">4</button>
         </div>
         <ol class="shot-legend">
-          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Set crossfade, blur, handshake tail, and chapter lead, then click <strong>Analyze video</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Expand <strong>Customize editing options</strong> to change timings. Re-analyzing can replace your edits.</span></li>
           <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Verify detected <code translate="no">P1–P3</code> intervals and goal markers in the timeline strip and table.</span></li>
-          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Open <strong>Cut &amp; goal review</strong> to scrub boundaries in the browser before encoding.</span></li>
-          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Pick <strong>Upscale 1440p</strong> (recommended on 720p streams) and click <strong>Render edited video</strong>.</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span>Open <strong>Review cuts and goals</strong> to scrub boundaries in the browser before encoding.</span></li>
+          <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Pick <strong>Upscale 1440p</strong> (recommended on 720p streams) and click <strong>Create final video</strong>.</span></li>
         </ol>
       </figure>
     </div>
@@ -2097,7 +2099,7 @@ npm run yt-auth</pre>
           <ul class="clean">
             <li>Preview the rendered video with clickable chapter chips to confirm each goal timestamp before uploading.</li>
             <li>Customize <strong>Title</strong>, <strong>Privacy</strong> (<code translate="no">unlisted</code>, <code translate="no">public</code>, <code translate="no">private</code>), optional <strong>Description note</strong>, and <strong>Chapters</strong> text.</li>
-            <li><strong>Upload in browser (no OAuth required):</strong> Switch to <strong>Upload in browser</strong> (default when OAuth is absent), click <strong>Open YouTube Upload</strong> in a new tab, reveal/copy the video file path, click <strong>Copy title</strong> and <strong>Copy description</strong>, and paste your published/unlisted link into <strong>Save URL</strong>.</li>
+            <li><strong>Upload in browser (no OAuth required):</strong> Switch to <strong>Upload in browser</strong> (default when OAuth is absent), click <strong>Open YouTube Upload</strong> in a new tab, then use <strong>Show in folder</strong> to select the video in Windows Explorer or <strong>Copy file path</strong> to paste its location into the file picker. Click <strong>Copy title</strong> and <strong>Copy description</strong>, and paste your published/unlisted link into <strong>Save URL</strong>.</li>
             <li><strong>API upload (OAuth configured):</strong> Unsaved edits stay in memory while switching Studio tabs; <strong>Save chapters</strong> saves your draft, and <strong>Upload to YouTube</strong> uploads directly and stores Title, Privacy, Note, and URL in <code translate="no">&lt;id&gt;.meta.json</code>.</li>
           </ul>
         </div>
@@ -2398,7 +2400,7 @@ npm run analytics -- --export-v1 downloads/110406.analytics.json --team Sk8Balls
         </div>
         <div class="fix-item">
           <div class="fix-symptom">Changed Videos folder (<code translate="no">VIDEOS_DIR</code>) and older games disappeared</div>
-          <p class="fix-body">Existing files remain in the previous folder and are not moved automatically. Move them into your new Videos folder if you want older games to appear there, or click <strong>Reset</strong> + <strong>Save .env config</strong>.</p>
+          <p class="fix-body">Existing files remain in the previous folder and are not moved automatically. Move them into your new Videos folder if you want older games to appear there, or click <strong>Reset</strong> + <strong>Save changes</strong>.</p>
         </div>
       </div>
     </div>

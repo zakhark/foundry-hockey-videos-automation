@@ -17,15 +17,14 @@ Automates your post-game hockey workflow from `blackbearsports.tv` to YouTube:
 1. **Download the installer:** Grab **`FoundryHockeyStudio-Setup-*.exe`** from the [Latest Release](https://github.com/zakhark/foundry-hockey-videos-automation/releases/latest).
 2. **Run it:** Double-click the `.exe` and follow the installer.
    > *If Windows SmartScreen says "Windows protected your PC", click **More info → Run anyway** (the installer is open-source and not code-signed yet).*
-3. **Launch & set up in 60 seconds:** Open **Foundry Hockey Studio** from your Desktop or Start Menu shortcut. Studio opens in your browser and sits quietly in your Windows system tray:
-   - Pick your team (and optionally change your Videos folder under **Setup → General & folders (.env)**)
-   - Click **Sign in to BlackBear TV** once
-   - Pick a recent game (or paste a BlackBear TV link) and click **Download**!
+3. **Open Studio** from the desktop or Start menu. Choose your team, sign in to BlackBear TV and pick a folder for videos. You can revisit these choices in **Settings**.
+4. **Choose a game** and click **Download & prepare**. Studio finds periods and goals after downloading. You can close the tab while this runs. Windows can notify you when the edits are ready for review.
+5. **Review cuts and goals**, save your changes and choose **Create final video**. The **Share** screen lets you preview the result and upload to YouTube. Sharing, goal analytics and data export are optional.
 
 ### Automatic Updates, Videos Folder & Tray Behavior
 - **1-click checksum-verified updates:** Studio checks GitHub Releases, verifies `SHA256SUMS.txt` before auto-installing, pauses conflicting actions while updating, exits cleanly, upgrades in place, and reopens automatically (falling back to a manual download link if checksum verification is unavailable).
 - **System tray & automatic idle shutdown:** Right-click the puck tray icon anytime for **Open Studio**, **Open Videos Folder**, or **Quit Studio**. When all Studio browser tabs are closed and no task or update is running, the Windows Desktop App automatically shuts down after **10 minutes** of inactivity.
-- **Configurable Videos Folder (`VIDEOS_DIR`):** All downloads, edits, and exports default to `%LOCALAPPDATA%\FoundryHockeyStudio\data\downloads` (separate from app files so upgrades and uninstalls preserve your data). Change it anytime in **Setup → General & folders (.env) → Videos folder** (**Browse…**, **Reset**, **Save .env config**) and open it via **Open Videos Folder** in Setup or the system tray.
+- **Configurable Videos Folder (`VIDEOS_DIR`):** All downloads, edits, and exports default to `%LOCALAPPDATA%\FoundryHockeyStudio\data\downloads` (separate from app files so upgrades and uninstalls preserve your data). Change it anytime in **Settings → General preferences → Videos folder** (**Browse…**, **Reset**, **Save changes**) and open it via **Open Videos Folder** in Settings or the system tray.
 
 ---
 
@@ -84,15 +83,15 @@ If you prefer automatic one-click API uploads via `npm run upload`:
 4. Under **Google Auth Platform → Audience → Test users**, click **+ Add users** and add the Google/YouTube email you upload with.
 5. Under **Google Auth Platform → Clients → + Create client**:
    - Application type: **Desktop app**
-   - Click **Create → Download JSON** and save the file as `.auth/youtube-client.json` (or install it from Studio's Setup tab).
-6. Authorize your YouTube account once (`npm run yt-auth` or via Studio's Setup tab).
+   - Click **Create → Download JSON** and save the file as `.auth/youtube-client.json` (or install it from Studio's Settings tab).
+6. Authorize your YouTube account once (`npm run yt-auth` or via Studio's Settings tab).
 
 </details>
 
 <details>
 <summary>Optional: AI Vision Providers (.auth/ai.json)</summary>
 
-Both scoreboard-less fallback (`src/fallback.mjs`, using local arena-horn, referee-whistle, and boxscore audio matching) and goal analytics (`--validate` manual mode in `src/analytics.mjs`) work **100% locally without AI API keys**. Configuring `.auth/ai.json` (or entering keys in Studio's Setup tab) is optional and adds multimodal AI assistance when available.
+Both scoreboard-less fallback (`src/fallback.mjs`, using local arena-horn, referee-whistle, and boxscore audio matching) and goal analytics (`--validate` manual mode in `src/analytics.mjs`) work **100% locally without AI API keys**. Configuring `.auth/ai.json` (or entering keys in Studio's Settings tab) is optional and adds multimodal AI assistance when available.
 
 Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest number runs first; if all models on a higher-priority provider fail or hit quota, it automatically falls through to the next provider):
 
@@ -150,12 +149,15 @@ npm start
 ```
 *(Alias: `npm run studio`. Optional flags: `-- --port 3470`, `-- --no-open`, `-- --site-url https://...`)*
 
-From the Studio browser UI you can:
-- **Paste a BlackBear TV URL / Watch ID** or **one-click pick recent league games** from `games.json`
-- **Track live download, scoreboard analysis, FFmpeg render, and YouTube upload progress** with real-time progress bars, logs, and cancellation
-- **Open the visual Cut & Goal Review UI and Goal Validator / Rink Calibration UI** directly inside the Studio workflow with `← Back to Studio` navigation
-- **Export schema-validated `analytics-v1` JSON (`<num>-<team>.json`)** for the league website
-- **Configure `.env` (`TEAM_NAME`, `SITE_URL`, and `VIDEOS_DIR` Videos folder), AI keys (`.auth/ai.json`), BlackBear login, YouTube OAuth, and app updates** on the **Setup** tab
+**Games** shows available games for your team by default. Choose **Show all games** to see other teams. **Sync BlackBear TV** checks the past 180 days at Jersey Shore and Howell for this session, up to 300 events per rink. **Refresh league games** updates the league IDs used by advanced stats. You can download without a league ID.
+
+The progress bar tracks **Downloaded**, **Edited** and **Uploaded** for each saved game. Select a saved game’s name to open step 1 or use its action button to resume. To add a game, paste a BlackBear link or ID above **Available games**. Under **Download options**, uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
+
+If a game stays on **Loading game**, Studio retries once after five seconds. Select **Reload game** to try again without refreshing the whole page.
+
+**Edit game** shows the timeline and review link. Expand **Customize editing options** to adjust timing, use audio when the scoreboard is missing, or remember timing and resolution in this browser. **Share** lets you preview chapters and publish manually or through a configured YouTube account. **Goal analytics** and **Export game data** remain available as optional tools.
+
+For an offline UI check with simulated jobs, install Playwright Chromium and run `node scripts/check-studio-flow.mjs`. Add `--screenshots` to save local previews.
 
 ---
 
@@ -229,7 +231,7 @@ If a video has no on-screen scoreboard overlay (or `--force-fallback` is passed)
 You can upload via your browser with zero Google Cloud setup, or automatically via the YouTube API if OAuth is configured:
 
 - **Option A — Manual browser upload (no OAuth setup needed):**
-  - **Studio UI (`npm start` → Step 3 Upload):** Pick the **Upload in browser** tab (auto-selected when OAuth isn't configured). Click **Open YouTube Upload** (opens `youtube.com/upload` in a new tab), click **Show in folder** or **Copy file path** to grab `<id>.edited.mp4`, copy the prepared **Title** and combined **Description** (note + chapters), and paste your `youtu.be/...` or `youtube.com/watch?v=...` link into **Save URL** to persist `youtubeVideoId` / `youtubeUrl` into `downloads/<id>.meta.json`.
+  - **Studio UI (`npm start` → Step 3 Share):** Pick the **Upload in browser** tab (auto-selected when OAuth isn't configured). Click **Open YouTube Upload** (opens `youtube.com/upload` in a new tab), use **Show in folder** to select the video in Windows Explorer or **Copy file path** to paste its location into the file picker, copy the prepared **Title** and combined **Description** (note + chapters), and paste your `youtu.be/...` or `youtube.com/watch?v=...` link into **Save URL** to persist `youtubeVideoId` / `youtubeUrl` into `downloads/<id>.meta.json`.
   - **CLI:**
     ```bash
     npm run upload -- downloads/110406.edited.mp4 --manual
@@ -329,7 +331,7 @@ npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --tea
 ## Troubleshooting
 
 - **Windows SmartScreen says "Windows protected your PC":** Click **More info → Run anyway** when launching the installer (the open-source Windows installer is not code-signed yet).
-- **Changed Videos folder (`VIDEOS_DIR`) and older games disappeared from the list:** Existing files remain in your previous Videos folder and are not moved automatically. Move the files manually into the new folder (or click **Reset** + **Save .env config** to switch back).
+- **Changed Videos folder (`VIDEOS_DIR`) and older games disappeared from the list:** Existing files remain in your previous Videos folder and are not moved automatically. Move the files manually into the new folder (or click **Reset** + **Save changes** to switch back).
 - **`npm run analytics` says analysis plan not found:** Generate `<id>.plan.json` first with `npm run process -- downloads/<id>.mp4 --analyze-only`.
 - **Download finds no stream / login expired:** Run `npm run login` again to refresh your `blackbearsports.tv` session, or run `npm run download -- <url> --headed` to see what the player is doing.
 - **YouTube `Error 403: access_denied`:** Make sure your Google account is listed under **Google Auth Platform → Audience → Test users** in Google Cloud Console.

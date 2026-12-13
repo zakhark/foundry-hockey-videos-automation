@@ -424,7 +424,7 @@ export function scanGames({ downloadsDir, siteGames = null }) {
 
   return {
     games,
-    availableFromSite: availableFromSite.slice(0, 20),
+    availableFromSite,
   };
 }
 

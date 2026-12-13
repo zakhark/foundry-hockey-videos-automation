@@ -135,6 +135,7 @@ static class Launcher
             if (url != null)
             {
                 string status = "Ready";
+                string notice = null;
                 Thread drain = new Thread(() =>
                 {
                     try
@@ -145,6 +146,10 @@ static class Launcher
                             if (message.StartsWith("STATUS "))
                             {
                                 Interlocked.Exchange(ref status, message.Substring(7));
+                            }
+                            else if (message.StartsWith("NOTICE "))
+                            {
+                                Interlocked.Exchange(ref notice, message.Substring(7));
                             }
                             else if (message.StartsWith("VIDEOS "))
                             {
@@ -234,6 +239,8 @@ static class Launcher
                         {
                             open(null, EventArgs.Empty);
                         }
+                        string note = Interlocked.Exchange(ref notice, null);
+                        if (note != null) tray.ShowBalloonTip(5000, "Foundry Hockey Studio", note, ToolTipIcon.Info);
                         string current = Interlocked.CompareExchange(ref status, null, null);
                         bool busy = current.StartsWith("Busy: ");
                         exitItem.Enabled = !busy;

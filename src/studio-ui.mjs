@@ -282,39 +282,13 @@ export function buildStudioHtml(initialState = {}) {
   }
   tr:last-child td { border-bottom: none; }
   tbody tr { transition: background-color 150ms var(--ease); }
-  .games-table tbody tr:hover { background: var(--raised); }
+
   .card-inner-table th, .card-inner-table td { padding: 12px 8px; }
-
-  .matchup-title { font-size: 14px; font-weight: 500; color: var(--text); }
-  .tape-wrap { display: inline-flex; align-items: center; gap: 8px; }
-  .tape { display: inline-flex; align-items: center; gap: 4px; }
-  .tape-tick {
-    width: 16px;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--hairline-strong);
-  }
-  .tape-tick.done { background: var(--ok); }
-  .tape-tick.next { background: var(--accent); }
-
-  .site-card {
-    background: var(--card);
-    border: 1px solid var(--hairline);
-    border-radius: 12px;
-    padding: 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    box-shadow: var(--card-shadow);
-    transition: border-color 150ms var(--ease);
-  }
-  .site-card:hover { border-color: var(--hairline-strong); }
-  .site-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 
   /* Stepper Rail */
   .stepper {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(3, 1fr);
     gap: 8px;
     margin-bottom: 20px;
   }
@@ -504,6 +478,65 @@ export function buildStudioHtml(initialState = {}) {
   .manual-step-head { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--text); }
   .manual-step-num { width: 20px; height: 20px; border-radius: 5px; display: inline-grid; place-items: center; font-family: var(--mono); font-size: 11px; background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent); flex-shrink: 0; }
   .done-overlay { position: fixed; inset: 0; background: var(--overlay-bg); display: none; place-items: center; text-align: center; z-index: 80; padding: 24px; }
+  .match-line { display:flex; gap:16px; align-items:center; }
+  .crest { width:38px; height:42px; flex:none; display:grid; place-items:center; color:white; font:600 14px var(--font);
+    background:linear-gradient(145deg,hsl(var(--hue) 65% 40%),hsl(var(--hue) 72% 23%));
+    clip-path:polygon(50% 0,100% 12%,100% 65%,82% 84%,50% 100%,18% 84%,0 65%,0 12%); }
+  .game-row .match-line strong { font-size:15px; }
+  .game-row.featured { position:relative; isolation:isolate; overflow:hidden; }
+  .featured .ice { position:absolute; width:400px; height:200px; right:8%; top:-28%; color:var(--accent); opacity:.09; z-index:-1; transform:rotate(-15deg); }
+  .featured video { width:138px; aspect-ratio:16/9; border-radius:8px; background:var(--deep); object-fit:cover; }
+  .welcome .brand-mark { display:block; margin:0 auto 20px; }
+  .welcome .field,.welcome .row-flex { margin:12px 0; }
+  @media(max-width:720px){
+    .topbar-inner { padding:10px 14px; gap:8px; }
+    .topbar-inner > .row-flex { justify-content:space-between; width:100%; gap:4px!important; }
+    .brand span { display:none; }
+    .nav-right { width:100%; justify-content:space-between; gap:4px; }
+    .nav-right button.sm { padding:0 8px; }
+    .nav-right .status-meta { padding:0; font-size:10px; }
+    #btnRefreshAll span { display:none; }
+    .wrap { padding:14px; }
+    .grid-2 > *, .grid-3 > * { min-width:0; overflow-wrap:anywhere; }
+    .featured .ice,.featured video { display:none; }
+    .stepper { grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; }
+    .step-tab { padding:8px 4px; gap:4px; font-size:12px; justify-content:center; }
+    .step-num { width:16px; height:16px; }
+    .card-inner-table { display:block; overflow-x:auto; }
+  }
+  .home { max-width: 1020px; margin: 12px auto; }
+  .home h1,.welcome h1 { font-size:clamp(24px,3vw,34px); letter-spacing:-.035em; line-height:1.2; }
+  .home .section { margin:32px 0; }
+  .home .section-head { margin-bottom:10px; flex-wrap:wrap; }
+  .eyebrow { color:var(--accent); letter-spacing:.13em; text-transform:uppercase; font-size:11px; font-weight:600; margin-bottom:7px; }
+  .game-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:16px 22px; gap:14px; }
+  .game-row + .game-row { border-top:1px solid var(--hairline); }
+  .game-row .sub { margin-top:4px; }
+  .game-row.featured { margin:22px 0; padding:28px; background:linear-gradient(115deg,var(--accent-soft),transparent),var(--card); border:1px solid var(--accent-border); border-radius:16px; }
+  .featured h2 { font-size:22px; }
+  .home .more,.home .card,.manual,.manual .row-flex { margin-top:12px; }
+  .manual summary,.preferences summary,.health summary { font-weight:500; cursor:pointer; padding:10px 0; }
+  .welcome { max-width:560px; padding:clamp(20px,4vw,42px); margin:6vh auto; }
+  .welcome progress { display:block; width:100%; height:6px; margin:18px 0 34px; accent-color:var(--accent-solid); }
+  .welcome p { line-height:1.6; color:var(--text-2); margin:12px 0 22px; }
+  .welcome select { display:block; width:100%; margin:8px 0 18px; }
+  .welcome button + button { margin-left:8px; }
+  .welcome-foot { margin-top:24px; padding-top:16px; border-top:1px solid var(--hairline); }
+  .preferences { margin-bottom:16px; }
+  .preferences summary { color:var(--accent); }
+  .optional-tools { display:flex; flex-wrap:wrap; gap:16px; margin:0 0 20px; align-items:center; }
+  .optional-tools a[aria-current=page] { font-weight:600; text-decoration:underline; }
+  @media(max-width:600px) { .game-row,.game-row.featured { padding:16px; } .game-row button { width:100%; } }
+  .game-progress { display:flex; gap:5px; margin-top:12px; font-size:12px; color:var(--muted); }
+  .game-progress span { padding-top:5px; min-width:76px; border-top:4px solid var(--hairline-strong); }
+  .game-progress .complete { color:var(--text-2); border-color:var(--ok); }
+  .game-row h2 a { color:inherit; }
+  .game-row h2 a:hover { color:var(--accent); text-decoration:underline; }
+  .game-entry { margin:24px 0; }
+  .game-entry input[type=url], #newGameInput { flex:1; min-width:180px; }
+  .game-entry summary { cursor:pointer; margin:10px 0; }
+  .source-controls { flex-wrap:wrap; }
+  @media(max-width:540px) { .game-entry button { width:100%; } .game-progress span { min-width:68px; } }
 </style>
 </head>
 <body>
@@ -520,7 +553,7 @@ export function buildStudioHtml(initialState = {}) {
       </div>
       <nav class="nav-links" aria-label="Primary">
         <a href="#/" class="nav-btn" id="navGames">Games</a>
-        <a href="#/setup" class="nav-btn" id="navSetup">Setup</a>
+        <a href="#/setup" class="nav-btn" id="navSetup">Settings</a>
         <a href="/guide/" target="_blank" rel="noopener" class="nav-btn" id="navGuide">Guide</a>
       </nav>
     </div>
@@ -528,7 +561,7 @@ export function buildStudioHtml(initialState = {}) {
       <span class="status-meta" id="ssePill"><span class="dot off" id="sseDot"></span> Connecting</span>
       <button type="button" class="sm accent-soft" id="activeJobPill" style="display:none"></button>
       <button type="button" class="sm" id="btnTheme" title="Switch Light / Dark theme"></button>
-      <button type="button" class="sm" id="btnRefreshAll" title="Refresh games and status">
+      <button type="button" class="sm" id="btnRefreshAll" aria-label="Refresh games" title="Refresh games and status">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
         <span>Refresh</span>
       </button>
@@ -539,7 +572,7 @@ export function buildStudioHtml(initialState = {}) {
 
 <main class="wrap">
   <div id="updateBanner"></div>
-  <div id="globalAlert"></div>
+  <div id="globalAlert" role="status" aria-live="polite"></div>
   <div id="mainView"></div>
 </main>
 
@@ -605,6 +638,7 @@ let appState = {
   appVersion: BOOT.appVersion || '',
   packaged: Boolean(BOOT.packaged),
   dataDir: BOOT.dataDir || '',
+  freeGB: BOOT.freeGB,
   downloadsDir: BOOT.downloadsDir || '',
   games: BOOT.games || [],
   availableFromSite: BOOT.availableFromSite || [],
@@ -681,10 +715,10 @@ function goHash(hash) {
   else window.location.hash = hash;
 }
 
-async function apiGet(url) {
+async function apiGet(url, signal) {
   let res;
   try {
-    res = await fetch(url);
+    res = await fetch(url, { signal });
   } catch {
     throw new Error('Cannot reach Foundry Hockey Studio (it may have stopped or restarted). Reopen Foundry Hockey Studio and refresh this page.');
   }
@@ -736,7 +770,7 @@ function updateTopBar() {
   const u = appState.update;
   if (j && j.status === 'running') {
     jobPill.style.display = 'inline-flex';
-    const pctStr = Number.isFinite(Number(j.pct)) ? (' ' + Math.round(j.pct) + '%') : '';
+    const pctStr = j.pct != null && Number.isFinite(Number(j.pct)) ? (' ' + Math.round(j.pct) + '%') : '';
     jobPill.textContent = j.label + pctStr;
     jobPill.onclick = () => {
       if (j.gameId) {
@@ -746,6 +780,10 @@ function updateTopBar() {
         goHash('#/setup');
       }
     };
+  } else if (appState.busy?.kind === 'sync') {
+    jobPill.style.display = 'inline-flex';
+    jobPill.textContent = appState.busy.label;
+    jobPill.onclick = () => goHash('#/');
   } else if (u && (u.status === 'downloading' || u.status === 'installing')) {
     jobPill.style.display = 'inline-flex';
     const pctStr = u.progress && Number.isFinite(Number(u.progress.pct)) ? (' ' + Math.round(u.progress.pct) + '%') : '';
@@ -762,20 +800,8 @@ function updateTopBar() {
   }
 }
 
-function nextStepLabel(step) {
-  switch (step) {
-    case 'download': return 'Download';
-    case 'process': return 'Process & cut';
-    case 'upload': return 'Upload';
-    case 'analytics': return 'Goal stats';
-    case 'export': return 'Export v1';
-    case 'done': return 'Open';
-    default: return 'Open';
-  }
-}
-
 function stepToTab(step) {
-  return step === 'done' ? 'export' : (step || 'download');
+  return ['done','analytics','export'].includes(step) ? 'upload' : (step || 'download');
 }
 
 function findJobForGame(gameId) {
@@ -788,10 +814,36 @@ function findJobForSetup() {
   return (appState.recentJobs || []).find((j) => j.type === 'login' || j.type === 'yt-auth') || null;
 }
 
+function jobMessage(job) {
+  if (job.status === 'failed') {
+    const reason = [job.error, ...(job.logs || [])].join(' ');
+    if (/ENOSPC|no space left|disk full/i.test(reason)) return 'Your drive is full. Free some space or choose another videos folder in Settings.';
+    if (/unauthorized|expired|sign in|login required|HTTP 401/i.test(reason)) return 'Please sign in again in Settings, then retry.';
+    if (/network|connection|timed out|ENOTFOUND/i.test(reason)) return 'Check your internet connection and try again.';
+    return ({
+      download: 'Download failed. Check your BlackBear sign-in and try again.',
+      analyze: 'Could not find the periods. Try the audio option under Customize editing options.',
+      render: 'Could not create the video. Check free space, then try again.',
+      upload: 'Could not upload. Check your connection or use browser upload.',
+    })[job.type] || 'Try again or open Technical details for more information.';
+  }
+  if (job.status === 'succeeded') return ({
+    analyze: 'Ready to review. Check the cuts and goal times before creating your video.',
+    render: 'Your video is ready. Watch it below or open your videos folder.',
+    upload: 'Your game is on YouTube.',
+  })[job.type] || '';
+  if (job.status === 'cancelled') return 'You can start this step again when you’re ready.';
+  if (job.allowStdin) return 'Complete sign-in in the browser window, then save your session.';
+  const elapsed = (Date.now() - Date.parse(job.startedAt)) / 1000;
+  const estimate = elapsed > 30 && job.pct >= 10 && job.pct < 99 && ['download','render'].includes(job.type)
+    ? 'About ' + Math.ceil(elapsed * (100 - job.pct) / job.pct / 60) + ' min left. ' : '';
+  return estimate + 'You can close this tab. Studio will keep working.';
+}
+
 function renderJobCardHtml(job) {
   if (!job) return '';
   const isRun = job.status === 'running' || job.status === 'cancelling';
-  const pct = Number.isFinite(Number(job.pct)) ? Math.max(0, Math.min(100, Number(job.pct))) : null;
+  const pct = job.pct != null && Number.isFinite(Number(job.pct)) ? Math.max(0, Math.min(100, Number(job.pct))) : null;
   const cls = job.status === 'succeeded' ? 'ok' : job.status === 'failed' ? 'err' : job.status === 'cancelled' ? 'warn' : '';
   const dotCls = job.status === 'failed' ? 'err' : (isRun || job.status === 'cancelled') ? 'off' : '';
   const statusTag = job.status === 'running'
@@ -806,13 +858,21 @@ function renderJobCardHtml(job) {
     ? '<div class="progress-track"><div class="progress-fill indet" id="jobFill_' + esc(job.id) + '"></div></div>'
     : '<div class="progress-track"><div class="progress-fill" id="jobFill_' + esc(job.id) + '" style="transform:scaleX(' + scale + ')"></div></div>';
   const actions = [];
+  if (job.status === 'failed') {
+    const reason = [job.error, ...(job.logs || [])].join(' ');
+    if (/ENOSPC|no space left|disk full|unauthorized|expired|sign in|login required|HTTP 401/i.test(reason)) {
+      actions.push('<a class="btn sm" href="#/setup">Open settings</a>');
+    } else if (job.type === 'analyze') {
+      actions.push('<a class="btn sm" href="#/game/' + encodeURIComponent(job.gameId) + '/process">Edit game</a>');
+    }
+  }
   if (isRun && job.allowStdin) {
     actions.push('<button type="button" class="sm primary" onclick="sendJobEnter(\\'' + esc(job.id) + '\\')">Signed in — save session</button>');
   }
   if (isRun) {
     actions.push('<button type="button" class="sm danger-quiet" onclick="cancelJob(\\'' + esc(job.id) + '\\')">Cancel</button>');
   }
-  const logsText = (job.logs || []).slice(-60).join('\\n');
+  const logsText = [...(job.logs || []), job.error].filter(Boolean).slice(-60).join('\\n');
   return '<div class="progress-wrap ' + cls + '" id="jobBox_' + esc(job.id) + '" data-status="' + esc(job.status) + '">' +
     '<div class="row-flex" style="justify-content:space-between">' +
       '<div class="row-flex" style="gap:8px">' +
@@ -823,8 +883,8 @@ function renderJobCardHtml(job) {
       '<div class="row-flex" style="gap:8px">' + actions.join('') + '</div>' +
     '</div>' +
     barHtml +
-    '<div class="sub" id="jobDetail_' + esc(job.id) + '">' + esc(job.error || job.detail || '') + '</div>' +
-    '<details id="jobDetails_' + esc(job.id) + '"' + (isRun || job.status === 'failed' ? ' open' : '') + ' style="margin-top:8px;' + (logsText ? '' : 'display:none') + '"><summary class="sub" style="cursor:pointer">Console output</summary><pre class="log-box" id="jobLogPre_' + esc(job.id) + '">' + esc(logsText) + '</pre></details>' +
+    '<div class="sub" id="jobDetail_' + esc(job.id) + '">' + esc(jobMessage(job)) + '</div>' +
+    '<details id="jobDetails_' + esc(job.id) + '" style="margin-top:8px;' + (logsText ? '' : 'display:none') + '"><summary class="sub" style="cursor:pointer">Technical details</summary><pre class="log-box" id="jobLogPre_' + esc(job.id) + '">' + esc(logsText) + '</pre></details>' +
   '</div>';
 }
 
@@ -834,7 +894,7 @@ function updateLiveJobDom(job) {
   let host = null;
   if (route.page === 'game' && route.id === job.gameId) {
     host = document.getElementById('wizardJobHost');
-  } else if (route.page === 'setup' && (job.type === 'login' || job.type === 'yt-auth')) {
+  } else if ((route.page === 'setup' || route.page === 'dashboard') && (job.type === 'login' || job.type === 'yt-auth')) {
     host = document.getElementById('setupJobHost');
   }
   if (!host) return;
@@ -848,7 +908,7 @@ function updateLiveJobDom(job) {
   }
 
   const isRun = job.status === 'running' || job.status === 'cancelling';
-  const pct = Number.isFinite(Number(job.pct)) ? Math.max(0, Math.min(100, Number(job.pct))) : null;
+  const pct = job.pct != null && Number.isFinite(Number(job.pct)) ? Math.max(0, Math.min(100, Number(job.pct))) : null;
   const statusTag = job.status === 'running'
     ? (pct !== null ? Math.round(pct) + '%' : 'Running')
     : job.status === 'succeeded' ? 'Complete'
@@ -861,7 +921,7 @@ function updateLiveJobDom(job) {
   }
   const detailEl = document.getElementById('jobDetail_' + job.id);
   if (detailEl) {
-    detailEl.textContent = job.error || job.detail || '';
+    detailEl.textContent = jobMessage(job);
   }
   const fillEl = document.getElementById('jobFill_' + job.id);
   if (fillEl) {
@@ -996,16 +1056,20 @@ window.openAppFolder = async function(target) {
 };
 
 window.dismissQuickStart = function() {
-  try { sessionStorage.setItem('foundry-quickstart-dismissed', '1'); } catch {}
+  welcomeStep = 0;
+  welcomeDone = true;
+  rememberChoice(welcomeKey, true);
   renderDashboard();
 };
 
 window.saveQuickStartTeam = async function() {
   try {
     const sel = document.getElementById('quickStartTeamSel');
-    await apiPost('/api/setup/env', { teamName: sel ? sel.value : '' });
+    if (!sel?.value) return showGlobalAlert('Choose a team or skip setup.', 'warn');
+    await apiPost('/api/setup/env', { teamName: sel.value });
+    welcomeStep = appState.setup?.blackbearLogin?.ok ? 3 : 2;
     await fetchState();
-    showGlobalAlert('Saved your team in .env', 'ok');
+    showGlobalAlert('Team saved', 'ok');
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
@@ -1014,7 +1078,7 @@ window.startQuickBbLogin = async function() {
     const d = await apiPost('/api/setup/login', {});
     if (d.job) appState.activeJob = d.job;
     updateTopBar();
-    goHash('#/setup');
+    renderDashboard();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
@@ -1026,155 +1090,178 @@ async function fetchState() {
   render();
 }
 
-async function fetchGameDetail(id) {
-  const d = await apiGet('/api/games/' + encodeURIComponent(id));
+async function fetchGameDetail(id, signal) {
+  const d = await apiGet('/api/games/' + encodeURIComponent(id), signal);
+  if (!d?.summary || signal?.aborted) throw new Error('Game details did not load.');
   gameDetailsCache[id] = d;
   return d;
 }
 
-window.startQuickDownload = async function(target, headed = false) {
+window.startQuickDownload = async function(target, headed = false, prepare = true) {
   try {
     showGlobalAlert('');
-    const d = await apiPost('/api/games/download', { target, headed });
+    const d = await apiPost('/api/games/download', { ...editingPreferences(readChoice('foundry-edit')), target, headed, prepare });
     if (d.job) appState.activeJob = d.job;
     updateTopBar();
+    gameLink = '';
     goHash('#/game/' + encodeURIComponent(d.watchId) + '/download');
   } catch (err) {
     showGlobalAlert(err.message, 'err');
   }
 };
 
+window.syncBlackBearGames = async function() {
+  try {
+    showGlobalAlert('');
+    const result = await apiPost('/api/sync-blackbear', {});
+    await fetchState();
+    showGlobalAlert('BlackBear TV found ' + result.count + ' games across both rinks. Saved games and duplicates are hidden.', 'ok');
+  } catch (err) { showGlobalAlert(err.message, 'err'); }
+};
+
 window.refreshSiteGames = async function() {
   try {
-    await apiPost('/api/refresh-site-games', {});
+    const result = await apiPost('/api/refresh-site-games', {});
+    if (!result.ok) throw new Error('League games unavailable. Try Sync BlackBear TV.');
     await fetchState();
-    showGlobalAlert('Refreshed games.json from league site', 'ok');
+    showGlobalAlert('Game list refreshed', 'ok');
   } catch (err) {
     showGlobalAlert('Refresh failed: ' + err.message, 'err');
   }
 };
 
-function renderDashboard() {
-  const games = appState.games || [];
-  const siteAvail = appState.availableFromSite || [];
+let welcomeStep = 0;
+let gameLink = '';
+let showAllGames = false;
+let showAllLocal = false;
+const welcomeKey = 'foundry-welcome-v1';
+let welcomeDone = Boolean(readChoice(welcomeKey));
 
-  const localListHtml = games.length === 0
-    ? '<div class="card"><div class="sub">No local games in <code>downloads/</code> yet — paste a BlackBear TV URL above or pick a recent game below</div></div>'
-    : '<div class="card card-flush"><div class="table-scroll"><table class="games-table">' +
-        '<thead><tr><th>Matchup</th><th>League</th><th>Pipeline</th><th>Output</th><th style="text-align:right">Next</th></tr></thead>' +
-        '<tbody>' +
-        games.map((g) => {
-          const stages = [
-            { ok: g.steps.download, name: 'Download' },
-            { ok: g.steps.analyze, name: 'Plan' },
-            { ok: g.steps.render, name: 'Render' },
-            { ok: g.steps.upload, name: 'YouTube' },
-            { ok: g.steps.analytics, name: 'Analytics' },
-            { ok: g.steps.export, name: 'Export v1' },
-          ];
-          let foundNext = false;
-          const ticks = stages.map((st) => {
-            let cls = '';
-            if (st.ok) cls = ' done';
-            else if (!foundNext) { cls = ' next'; foundNext = true; }
-            return '<span class="tape-tick' + cls + '" title="' + esc(st.name + (st.ok ? ': done' : '')) + '"></span>';
-          }).join('');
-          const doneCount = stages.filter((st) => st.ok).length;
-          const targetTab = stepToTab(g.nextStep);
-          const leagueMeta = g.leagueGameNum
-            ? ('#' + g.leagueGameNum + (g.season ? ' · S' + g.season : ''))
-            : 'Unmatched';
-          const outParts = [];
-          if (g.counts.planGoals) outParts.push(g.counts.planGoals + ' goals');
-          if (g.files.v1Files?.length) outParts.push(g.files.v1Files.map((f) => f.filename).join(', '));
-          return '<tr>' +
-            '<td>' +
-              '<div class="matchup-title"><a href="#/game/' + encodeURIComponent(g.id) + '/' + esc(targetTab) + '" style="color:var(--text)">' + esc(g.teams) + '</a></div>' +
-              '<div class="meta-line">' + [g.date, 'Watch ' + g.id, g.ttsGameId ? 'TTS ' + g.ttsGameId : ''].filter(Boolean).join(' · ') + '</div>' +
-            '</td>' +
-            '<td class="mono" style="white-space:nowrap;color:' + (g.leagueGameNum ? 'var(--text-2)' : 'var(--muted)') + '">' + esc(leagueMeta) + '</td>' +
-            '<td><div class="tape-wrap"><div class="tape">' + ticks + '</div><span class="meta-line">' + doneCount + '/6</span></div></td>' +
-            '<td class="meta-line">' + esc(outParts.join(' · ') || '—') + '</td>' +
-            '<td style="text-align:right"><a class="btn sm" href="#/game/' + encodeURIComponent(g.id) + '/' + esc(targetTab) + '">' + esc(nextStepLabel(g.nextStep)) + ICONS.arrowRight + '</a></td>' +
-          '</tr>';
-        }).join('') +
-        '</tbody></table></div></div>';
-
-  const quickBusy = isStudioBusy();
-
-  const siteListHtml = appState.siteGamesError
-    ? '<div class="notice warn">Could not load <code>games.json</code> (' + esc(appState.siteGamesError) + ') — offline mode still works <button type="button" class="sm" style="margin-left:8px" onclick="refreshSiteGames()">Retry</button></div>'
-    : siteAvail.length === 0
-    ? '<div class="card"><div class="sub">No additional recent games with BlackBear TV links found in <code>games.json</code></div></div>'
-    : '<div class="grid-3">' + siteAvail.slice(0, 6).map((sg) =>
-        '<div class="site-card">' +
-          '<div class="site-head">' +
-            '<div><div class="matchup-title">' + esc(sg.away) + ' @ ' + esc(sg.home) + '</div><div class="meta-line">' + esc(sg.date) + ' · Watch ' + sg.blackbearId + '</div></div>' +
-            '<span class="meta-line">#' + sg.num + '</span>' +
-          '</div>' +
-          '<div class="row-flex" style="justify-content:flex-end;margin-top:auto">' +
-            '<button type="button" class="sm" onclick="startQuickDownload(\\'' + esc(sg.watchUrl) + '\\', false)" ' + (quickBusy ? 'disabled' : '') + '>' + ICONS.download + '<span>Download</span></button>' +
-          '</div>' +
-        '</div>'
-      ).join('') + '</div>';
-
-  const setup = appState.setup || {};
-  const needsTeam = !setup.envFile?.teamName;
-  const needsBb = !setup.blackbearLogin?.ok;
-  let quickDismissed = false;
-  try { quickDismissed = sessionStorage.getItem('foundry-quickstart-dismissed') === '1'; } catch {}
-  const quickTeamOpts = ['<option value="">(choose your team)</option>'].concat(
-    (appState.teams || []).map((t) => '<option value="' + esc(t) + '"' + (t === (setup.envFile?.teamName || '') ? ' selected' : '') + '>' + esc(t) + '</option>')
-  ).join('');
-
-  const bbWarning = (setup && (needsTeam || needsBb) && !quickDismissed)
-    ? '<section class="section"><div class="card">' +
-        '<div class="section-head" style="margin-bottom:10px">' +
-          '<div><h2>Welcome — 2 quick steps to get started</h2><div class="sub">Complete once, then download and edit any game in one click</div></div>' +
-          '<button type="button" class="sm" onclick="dismissQuickStart()">Dismiss</button>' +
-        '</div>' +
-        '<div class="grid-2">' +
-          '<div class="stat-box">' +
-            '<div class="row-flex" style="justify-content:space-between;margin-bottom:8px"><strong>1. Pick your team</strong><span class="status-inline"><span class="dot ' + (needsTeam ? 'off' : '') + '"></span>' + (needsTeam ? 'Optional' : esc(setup.envFile.teamName)) + '</span></div>' +
-            '<div class="row-flex" style="gap:8px"><select id="quickStartTeamSel" style="flex:1">' + quickTeamOpts + '</select><button type="button" class="sm primary" onclick="saveQuickStartTeam()">Save</button></div>' +
-          '</div>' +
-          '<div class="stat-box">' +
-            '<div class="row-flex" style="justify-content:space-between;margin-bottom:8px"><strong>2. Sign in to BlackBear TV</strong><span class="status-inline"><span class="dot ' + (needsBb ? 'off' : '') + '"></span>' + (needsBb ? 'Required' : 'Signed in') + '</span></div>' +
-            '<div class="row-flex" style="justify-content:space-between;gap:8px"><span class="sub">Saves your session locally so Studio can fetch game streams</span><button type="button" class="sm ' + (needsBb ? 'primary' : '') + '" onclick="startQuickBbLogin()" ' + (quickBusy ? 'disabled' : '') + '>' + (needsBb ? 'Sign in now' : 'Re-login') + '</button></div>' +
-          '</div>' +
-        '</div>' +
-      '</div></section>'
-    : (setup && needsBb)
-      ? '<div class="notice warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span>BlackBear TV session not saved — sign in once before downloading</span><a class="btn sm" href="#/setup">Open setup' + ICONS.arrowRight + '</a></div>'
-      : '';
-
-  document.getElementById('mainView').innerHTML = bbWarning +
-    '<section class="section">' +
-      '<div class="card">' +
-        '<div class="section-head" style="margin-bottom:8px"><h2>Add a game</h2><span class="sub">BlackBear TV watch URL or numeric ID</span></div>' +
-        '<div class="row-flex">' +
-          '<input id="newGameInput" type="text" placeholder="BlackBear TV URL or Watch ID" style="flex:1;min-width:260px" />' +
-          '<label class="chk"><input type="checkbox" id="chkNewHeaded" /> Show browser</label>' +
-          '<button type="button" class="primary" id="btnStartNewDl" ' + (quickBusy ? 'disabled' : '') + '>' + ICONS.download + '<span>Download game</span></button>' +
-        '</div>' +
-      '</div>' +
-    '</section>' +
-    '<section class="section">' +
-      '<div class="section-head"><h2>Your local games</h2><span class="meta-line">' + games.length + ' in downloads/</span></div>' +
-      localListHtml +
-    '</section>' +
-    '<section class="section">' +
-      '<div class="section-head"><div><h2>Ready on league site</h2><div class="sub">Recent season games in <code>games.json</code> not yet downloaded</div></div><button type="button" class="sm" onclick="refreshSiteGames()">Refresh games.json</button></div>' +
-      siteListHtml +
-    '</section>';
-
-  document.getElementById('btnStartNewDl').addEventListener('click', () => {
-    const val = document.getElementById('newGameInput').value.trim();
-    const headed = document.getElementById('chkNewHeaded').checked;
-    if (!val) { showGlobalAlert('Enter a BlackBear TV URL or Watch ID', 'err'); return; }
-    startQuickDownload(val, headed);
-  });
+function rememberChoice(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
 }
+function readChoice(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+
+function welcomePage(team) {
+  const stage = welcomeStep;
+  const busy = isStudioBusy() ? 'disabled' : '';
+  const options = appState.teams.map(t => '<option ' + (team === t ? 'selected' : '') + '>' + esc(t) + '</option>').join('');
+  let body;
+  if (stage === 1) {
+    body = '<h1>Set your team</h1><p>We’ll put your team’s games first. You can change teams in Settings.</p>' +
+      '<label class="field">Your team<select id="quickStartTeamSel"><option value="">Choose a team</option>' + options + '</select></label>' +
+      '<button class="primary" onclick="saveQuickStartTeam()">Continue</button>';
+  } else if (stage === 2) {
+    body = '<h1>Connect BlackBear TV</h1><p>Sign in using the new window. Return here and save your session so Studio can download your games.</p>' +
+      '<div id="setupJobHost">' + renderJobCardHtml(findJobForSetup()) + '</div>' +
+      '<button class="primary" onclick="startQuickBbLogin()" ' + busy + '>Sign in to BlackBear TV</button>' +
+      '<button onclick="welcomeStep=3;renderDashboard()" ' + busy + '>Do this later</button>';
+  } else {
+    body = '<h1>Where should we save your games?</h1><p>Choose a folder with room for both the original and the edited video. Changing folders won’t move older games.</p>' +
+      '<label for="setupVideosDir">Videos folder</label><div class="row-flex"><input id="setupVideosDir" style="flex:1;min-width:0" value="' + esc(appState.downloadsDir) + '">' +
+      '<button id="pickVideosFolderBtn" onclick="pickVideosFolder()" ' + (busy || pickingVideosFolder ? 'disabled' : '') + '>' + (pickingVideosFolder ? 'Opening…' : 'Browse…') + '</button></div>' +
+      '<p>' + (appState.freeGB == null ? '' : appState.freeGB + ' GB free on the current drive') + '</p>' +
+      '<button class="primary" onclick="finishWelcome()" ' + busy + '>Show my games</button>';
+  }
+  return '<section class="card welcome"><div class="row-flex" style="justify-content:space-between"><strong>Welcome to Foundry</strong><span class="sub">Step ' + stage + ' of 3</span></div>' +
+    '<progress max="3" value="' + stage + '"></progress>' + body +
+    '<div class="welcome-foot"><button class="sm" onclick="dismissQuickStart()">Skip setup</button></div></section>';
+}
+
+window.finishWelcome = async function() {
+  try {
+    const videosDir = document.getElementById('setupVideosDir').value.trim();
+    if (videosDir !== appState.downloadsDir) await apiPost('/api/setup/env', { videosDir });
+    welcomeDone = true;
+    rememberChoice(welcomeKey, true);
+    welcomeStep = 0;
+    await fetchState();
+  } catch (err) { showGlobalAlert(err.message, 'err'); }
+};
+
+function teamCrest(name) {
+  const words = String(name || 'Game').trim().split(/ +/);
+  const initials = words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 2);
+  const hue = (appState.teams.indexOf(name) + 1) * 137 % 360;
+  return '<span aria-hidden="true" class="crest" style="--hue:' + hue + '">' + esc(initials.toUpperCase()) + '</span>';
+}
+
+const rinkArt = '<svg aria-hidden="true" class="ice" viewBox="0 0 400 200" stroke="currentColor" fill="none" stroke-width="3"><rect x="3" y="3" width="394" height="194" rx="55"/><path d="M130 4V196M270 4V196M200 4V196"/><circle cx="200" cy="100" r="32"/><circle cx="73" cy="56" r="28"/><circle cx="73" cy="144" r="28"/><circle cx="327" cy="56" r="28"/><circle cx="327" cy="144" r="28"/></svg>';
+
+function renderDashboard() {
+  const view = document.getElementById('mainView');
+  const team = appState.setup?.envFile?.teamName || '';
+  const signedIn = appState.setup?.blackbearLogin?.ok;
+  const games = appState.games || [];
+  if (welcomeStep || (!welcomeDone && !games.length && (!team || !signedIn))) {
+    welcomeStep ||= !team ? 1 : 2;
+    view.innerHTML = welcomePage(team);
+    return;
+  }
+  const dateLabel = text => {
+    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(text)) return text;
+    return new Date(text + 'T12:00:00').toLocaleDateString('en-US', { year:'numeric', month:'short', day:'numeric' });
+  };
+  const mine = g => Boolean(team && [g.away, g.home].includes(team));
+  const busy = isStudioBusy() ? 'disabled' : '';
+  const byTeam = (a, b) => Number(mine(b)) - Number(mine(a));
+  const local = [...games].sort((a, b) => Number(a.steps.upload) - Number(b.steps.upload) || byTeam(a, b));
+  const all = [...appState.availableFromSite].sort((a, b) => byTeam(a, b) || String(b.date || '').localeCompare(a.date || ''));
+  const available = team && !showAllGames ? all.filter(mine) : all;
+  const syncBusy = appState.busy?.kind === 'sync';
+  const active = appState.activeJob;
+  const featured = local.find(g => g.id === active?.gameId) || local.find(g => !g.steps.upload);
+  function localRow(g, hero) {
+    const stage = g.steps;
+    const tracking = active?.gameId === g.id;
+    const progress = [['Downloaded', stage.download], ['Edited', stage.render], ['Uploaded', stage.upload]]
+      .map(([label, done]) => '<span class="' + (done ? 'complete' : '') + '" aria-label="' + label + (done ? ' complete' : ' pending') + '">' + (done ? '✓ ' : '') + label + '</span>').join('');
+    const tab = tracking && active.type === 'download' ? 'download' : stage.render || stage.upload ? 'upload' : stage.download ? 'process' : 'download';
+    const action = tracking ? 'View progress' : stage.upload ? 'View game' : stage.render ? 'Share video' :
+      stage.analyze && stage.download ? 'Review edits' : stage.download ? 'Find periods' : 'Download';
+    const status = tracking ? active.label : stage.upload ? 'Shared' : stage.render ? 'Video ready' :
+      stage.analyze && stage.download ? 'Ready to review' : stage.download ? 'Downloaded' : 'Waiting for video';
+    const thumbnail = hero && !tracking && stage.download && (g.files.edited.size || g.files.raw.size)
+      ? '<video muted playsinline aria-hidden="true" preload="metadata" onerror="this.hidden=true" src="/api/games/' + encodeURIComponent(g.id) + '/video?kind=' + (stage.render ? 'edited' : 'raw') + '#t=12"></video>' : '';
+    return '<div class="game-row' + (hero ? ' featured' : '') + '">' + (hero ? rinkArt : '') +
+      '<div class="match-line">' + thumbnail + '<div>' +
+      (hero ? '<div class="eyebrow">' + (tracking ? 'In progress' : 'Continue where you left off') + '</div>' : '') +
+      '<h2><a href="#/game/' + encodeURIComponent(g.id) + '/download">' + esc(g.teams) + '</a></h2><div class="sub">' + esc([dateLabel(g.date), status, g.counts?.planGoals ? g.counts.planGoals + ' goals' : ''].filter(Boolean).join(' · ')) + '</div><div class="game-progress">' + progress + '</div></div></div>' +
+      '<a class="btn ' + (hero ? 'primary' : 'sm') + '" href="#/game/' + encodeURIComponent(g.id) + '/' + tab + '">' + action + ICONS.arrowRight + '</a></div>';
+  }
+  const remaining = local.filter(g => g !== featured);
+  const rows = (team || showAllGames ? available : available.slice(0, 5)).map(g =>
+    '<div class="game-row"><div class="match-line">' + teamCrest(g.away === team ? g.home : g.away) +
+    '<div><strong>' + esc(g.away) + ' vs. ' + esc(g.home) + '</strong><div class="sub">' +
+    esc(dateLabel(g.date)) + (mine(g) ? ' · Your team' : '') + '</div></div></div>' +
+    '<button class="sm" data-watch="' + esc(g.watchUrl) + '" onclick="startQuickDownload(this.dataset.watch)" ' + busy + '>' +
+    ICONS.download + 'Download &amp; prepare</button></div>').join('');
+  view.innerHTML = '<section class="home"><div class="section-head"><div><div class="eyebrow">Game library</div><h1>' + esc(team || 'My games') +
+    '</h1></div><button class="sm" onclick="openAppFolder()">Open videos folder</button></div>' +
+    (!signedIn ? '<div class="notice warn">Sign in to BlackBear TV to download games. <button class="sm" onclick="startBbLogin();goHash(&quot;#/setup&quot;)" ' + busy + '>Sign in</button></div>' : '') +
+    (featured ? localRow(featured,true) : '') +
+    '<form class="game-entry" onsubmit="submitGame(event)">' +
+      '<div class="row-flex"><input required id="newGameInput" aria-label="BlackBear TV link or game ID" placeholder="Paste a BlackBear TV game link or ID" value="' + esc(gameLink) + '" oninput="gameLink=this.value">' +
+      '<button class="primary" ' + busy + '>Add game</button></div>' +
+      '<details class="sub"><summary>Download options</summary><div class="row-flex"><label class="chk"><input type="checkbox" id="prepareGame" checked> Find periods and goals after download</label>' +
+      '<label class="chk"><input type="checkbox" id="chkNewHeaded"> Show browser during download</label></div></details></form>' +
+    '<section class="section"><div class="section-head"><h2>Available games</h2><div class="row-flex source-controls">' +
+      '<button class="sm" onclick="refreshSiteGames()" ' + busy + '>Refresh league games</button>' +
+      '<button class="sm" onclick="syncBlackBearGames()" ' + busy + '>' + (syncBusy ? 'Syncing…' : 'Sync BlackBear TV') + '</button></div></div>' +
+    '<div class="section-head"><span class="sub">' + esc(team && !showAllGames ? team : 'All teams') + ' · ' + available.length + ' available</span>' +
+      (team || all.length > 5 ? '<button class="sm" onclick="showAllGames=!showAllGames;renderDashboard()">' + (showAllGames ? (team ? 'Show my team' : 'Show fewer') : 'Show all games') + '</button>' : '') + '</div>' +
+    (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (appState.siteGamesError && !all.length ? 'League games are unavailable. Sync BlackBear TV or paste a link above.' : 'No new games here. Try syncing BlackBear TV or paste a link above.') + '</p>') +
+    '</section>' +
+    (remaining.length ? '<section><h2>My games</h2><div class="card card-flush">' + remaining.slice(0,showAllLocal ? remaining.length : 5).map(g=>localRow(g,false)).join('') + '</div>' +
+      (remaining.length > 5 ? '<button class="sm more" onclick="showAllLocal=!showAllLocal;renderDashboard()">' + (showAllLocal ? 'Show fewer' : 'View all saved games') + '</button>' : '') + '</section>' : '') + '</section>';
+}
+
+window.submitGame = function(event) {
+  event.preventDefault();
+  startQuickDownload(document.getElementById('newGameInput').value.trim(), document.getElementById('chkNewHeaded').checked, document.getElementById('prepareGame').checked);
+};
 
 function renderPlanTimelineStrip(plan) {
   const segs = Array.isArray(plan?.segments) ? plan.segments : [];
@@ -1213,11 +1300,11 @@ function renderGameStepBody(detail, step) {
       '<tr><td class="mono">' + (i + 1) + '</td><td class="mono">P' + esc(s.period || '?') + '</td><td>' + esc(s.team || '') + '</td><td>' + esc((s.jersey ? '#' + s.jersey + ' ' : '') + (s.scorer || 'Unknown')) + '</td></tr>'
     ).join('');
     return '<div class="card">' +
-      '<h3>Download raw game video</h3>' +
-      '<div class="sub" style="margin-bottom:16px">Sniffs the HLS stream from BlackBear TV, skips pre-roll ads, and saves <code>downloads/' + esc(id) + '.mp4</code></div>' +
+      '<h3>Download game</h3>' +
+      '<div class="sub" style="margin-bottom:16px">Save the original video from BlackBear TV to your videos folder.</div>' +
       '<div class="row-flex" style="margin-bottom:16px">' +
         '<input id="dlUrlInput" type="text" value="' + esc(meta.watchUrl || ('https://blackbearsports.tv/watch/' + id)) + '" style="flex:1;min-width:260px" />' +
-        '<label class="chk"><input type="checkbox" id="chkDlHeaded" /> Show browser (--headed)</label>' +
+        '<label class="chk"><input type="checkbox" id="chkDlHeaded" /> Show browser</label>' +
         '<button type="button" class="' + (g.files.raw.exists ? '' : 'primary') + '" onclick="runDownloadStep(\\'' + esc(id) + '\\')" ' + (busy ? 'disabled' : '') + '>' + ICONS.download + '<span>' + (g.files.raw.exists ? 'Re-download raw video' : 'Start download') + '</span></button>' +
       '</div>' +
       '<div class="grid-3">' +
@@ -1227,19 +1314,20 @@ function renderGameStepBody(detail, step) {
       '</div>' +
       (summaryRows ? '<details style="margin-top:16px"><summary class="sub" style="cursor:pointer">Official scoring summary</summary><table class="card-inner-table" style="margin-top:8px"><thead><tr><th>#</th><th>Period</th><th>Team</th><th>Scorer</th></tr></thead><tbody>' + summaryRows + '</tbody></table></details>' : '') +
       '<div class="row-flex" style="justify-content:flex-end;margin-top:20px">' +
-        (g.files.raw.exists ? '<a class="btn primary" href="#/game/' + encodeURIComponent(id) + '/process"><span>Next: Process &amp; cut</span>' + ICONS.arrowRight + '</a>' : '') +
+        (g.files.raw.exists ? '<a class="btn primary" href="#/game/' + encodeURIComponent(id) + '/process"><span>Next: Edit game</span>' + ICONS.arrowRight + '</a>' : '') +
       '</div>' +
     '</div>';
   }
 
   if (step === 'process') {
     const formProc = getGameForm(id).process;
-    const transitionVal = formProc.transitionSec ?? plan?.transitionSec ?? 1;
-    const endBlurVal = formProc.endBlurSec ?? plan?.endBlurSec ?? 1.5;
-    const postGameVal = formProc.postGameSec ?? 60;
-    const chapLeadVal = formProc.chapterLeadSec ?? plan?.chapterLeadSec ?? 5;
+    const prefs = editingPreferences(readChoice('foundry-edit'));
+    const transitionVal = formProc.transitionSec ?? plan?.transitionSec ?? prefs.transitionSec ?? 1;
+    const endBlurVal = formProc.endBlurSec ?? plan?.endBlurSec ?? prefs.endBlurSec ?? 1.5;
+    const postGameVal = formProc.postGameSec ?? prefs.postGameSec ?? 60;
+    const chapLeadVal = formProc.chapterLeadSec ?? plan?.chapterLeadSec ?? prefs.chapterLeadSec ?? 5;
     const forceFallbackChecked = Boolean(formProc.forceFallback);
-    const upscaleVal = formProc.upscale ?? plan?.upscale ?? '';
+    const upscaleVal = formProc.upscale ?? plan?.upscale ?? prefs.upscale ?? '';
     const upscaleOpts = [
       { value: '', label: 'Original resolution (fastest)' },
       { value: '1080p', label: 'Upscale 1080p' },
@@ -1251,8 +1339,9 @@ function renderGameStepBody(detail, step) {
     ).join('');
     return '<div class="grid-2">' +
       '<div class="card">' +
-        '<h3>Analyze periods and goals</h3>' +
-        '<div class="sub" style="margin-bottom:16px">Detects period cuts and goal whistles into <code>' + esc(id) + '.plan.json</code></div>' +
+        '<h3>' + (plan ? 'Periods and goals' : 'Find periods and goals') + '</h3>' +
+        (plan ? '' : '<p class="sub">Studio finds the breaks and marks likely goals. You can adjust them before making the final video.</p>') +
+        '<details class="preferences"><summary>Customize editing options</summary>' +
         '<div class="grid-2">' +
           '<div class="field"><label for="procTransition">Crossfade (sec)</label><input id="procTransition" type="number" step="0.5" min="0" value="' + esc(transitionVal) + '" /></div>' +
           '<div class="field"><label for="procEndBlur">End blur (sec)</label><input id="procEndBlur" type="number" step="0.5" min="0" value="' + esc(endBlurVal) + '" /></div>' +
@@ -1260,28 +1349,31 @@ function renderGameStepBody(detail, step) {
           '<div class="field"><label for="procChapLead">Chapter lead (sec)</label><input id="procChapLead" type="number" step="1" min="0" value="' + esc(chapLeadVal) + '" /></div>' +
         '</div>' +
         '<div class="row-flex" style="justify-content:space-between">' +
-          '<label class="chk"><input type="checkbox" id="chkForceFallback"' + (forceFallbackChecked ? ' checked' : '') + ' /> No-scoreboard fallback (audio / optional AI)</label>' +
+          '<label class="chk"><input type="checkbox" id="chkForceFallback"' + (forceFallbackChecked ? ' checked' : '') + ' /> No visible scoreboard? Use audio and optional AI</label>' +
+        '</div><label class="chk"><input id="rememberEdit" type="checkbox" ' + (readChoice('foundry-edit') ? 'checked' : '') + '> Remember timing and resolution for future games</label></details>' +
+        '<div class="row-flex">' +
           '<button type="button" class="' + (plan ? '' : 'primary') + '" onclick="runAnalyzeStep(\\'' + esc(id) + '\\')" ' + (!g.files.raw.exists || busy ? 'disabled' : '') + '>' + (plan ? 'Re-analyze video' : 'Analyze video') + '</button>' +
         '</div>' +
         renderPlanTimelineStrip(plan) +
         (segRows
           ? '<table class="card-inner-table" style="margin-top:12px"><thead><tr><th>Segment</th><th>Start</th><th>End</th><th>Length</th></tr></thead><tbody>' + segRows + '</tbody></table>'
-          : '<div class="notice" style="margin-top:16px;margin-bottom:0">Run Analyze video to detect period cut points</div>') +
+          : '<div class="notice" style="margin-top:16px;margin-bottom:0">Start analysis to see the timeline here.</div>') +
       '</div>' +
       '<div class="card">' +
-        '<h3>Review cuts and render</h3>' +
-        '<div class="sub" style="margin-bottom:16px">Inspect period boundaries in the scrubber before rendering <code>' + esc(id) + '.edited.mp4</code></div>' +
+        '<h3>Review your edits</h3>' +
+        '<div class="sub" style="margin-bottom:16px">Check the start and end of each period and confirm goal times. The original video stays intact.</div>' +
         '<div style="margin-bottom:16px">' +
-          '<a class="btn accent-soft" href="/game/' + encodeURIComponent(id) + '/review-cuts" style="' + (!g.files.raw.exists || !plan ? 'pointer-events:none;opacity:0.45' : '') + '">' + ICONS.sliders + '<span>Open cut &amp; goal review</span>' + ICONS.arrowRight + '</a>' +
+          (g.files.raw.exists && plan && !busy
+            ? '<a class="btn primary" href="/game/' + encodeURIComponent(id) + '/review-cuts">' + ICONS.sliders + '<span>Review cuts and goals</span>' + ICONS.arrowRight + '</a>'
+            : '<button disabled>Review cuts and goals</button>') +
         '</div>' +
-        '<div class="field"><label for="selUpscale">Render resolution</label><select id="selUpscale">' + upscaleOpts + '</select></div>' +
+        '<div class="field"><label for="selUpscale">Video resolution</label><select id="selUpscale">' + upscaleOpts + '</select></div>' +
         '<div class="row-flex" style="justify-content:space-between">' +
-          '<span class="meta-line">' + (g.files.edited.exists ? ('Edited ready · ' + g.files.edited.sizeMb + ' MB') : 'Not rendered yet') + '</span>' +
-          '<button type="button" class="' + (plan && !g.files.edited.exists ? 'primary' : '') + '" onclick="runRenderStep(\\'' + esc(id) + '\\')" ' + (!g.files.raw.exists || !plan || busy ? 'disabled' : '') + '>' + (g.files.edited.exists ? 'Re-render edited video' : 'Render edited video') + '</button>' +
+          '<span class="meta-line">' + (g.files.edited.exists ? ('Edited ready · ' + g.files.edited.sizeMb + ' MB') : 'Waiting for final video') + '</span>' +
+          '<button type="button" class="accent-soft" onclick="runRenderStep(\\'' + esc(id) + '\\')" ' + (!g.files.raw.exists || !plan || busy ? 'disabled' : '') + '>' + (g.files.edited.exists ? 'Create video again' : 'Create final video') + '</button>' +
         '</div>' +
-        '<div class="row-flex" style="justify-content:flex-end;gap:8px;margin-top:24px;padding-top:16px;border-top:1px solid var(--hairline)">' +
-          (plan ? '<a class="btn sm" href="#/game/' + encodeURIComponent(id) + '/analytics"><span>Skip to goal analytics</span>' + ICONS.arrowRight + '</a>' : '') +
-          (g.files.edited.exists ? '<a class="btn primary sm" href="#/game/' + encodeURIComponent(id) + '/upload"><span>Next: Upload</span>' + ICONS.arrowRight + '</a>' : '') +
+        '<div class="row-flex" style="justify-content:flex-end">' +
+          (g.files.edited.exists ? '<a class="btn primary sm" href="#/game/' + encodeURIComponent(id) + '/upload"><span>Next: Share</span>' + ICONS.arrowRight + '</a>' : '') +
         '</div>' +
       '</div>' +
     '</div>';
@@ -1302,7 +1394,7 @@ function renderGameStepBody(detail, step) {
     const extraDescVal = formUp.extraDescription ?? savedUp.extraDescription ?? '';
     const chaptersVal = formUp.chaptersText ?? detail.chaptersText ?? '';
     const manualUrlVal = formUp.manualUrl ?? g.youtubeUrl ?? '';
-    const relVideoFile = vidKind === 'edited' ? ('downloads/' + id + '.edited.mp4') : vidKind === 'raw' ? ('downloads/' + id + '.mp4') : '';
+    const relVideoFile = detail.uploadVideoPath || (vidKind ? id + (vidKind === 'edited' ? '.edited.mp4' : '.mp4') : '');
     const privacyOpts = [
       { value: 'unlisted', label: 'unlisted (recommended for review)' },
       { value: 'public', label: 'public' },
@@ -1357,14 +1449,15 @@ function renderGameStepBody(detail, step) {
 
     const apiControlsHtml =
       (!ytAuthOk
-        ? '<div class="notice warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span>YouTube OAuth not authorized — <a href="#/setup">configure in Setup</a> or upload in browser without setup.</span><button type="button" class="sm" onclick="setUploadMode(\\'' + esc(id) + '\\', \\'manual\\')">Use browser upload</button></div>'
+        ? '<div class="notice warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span>YouTube OAuth not authorized — <a href="#/setup">connect in Settings</a> or upload in browser without setup.</span><button type="button" class="sm" onclick="setUploadMode(\\'' + esc(id) + '\\', \\'manual\\')">Use browser upload</button></div>'
         : '') +
       '<div class="row-flex" style="justify-content:space-between">' +
         '<button type="button" onclick="saveChaptersOnly(\\'' + esc(id) + '\\')">Save chapters</button>' +
         '<button type="button" class="primary" onclick="runUploadStep(\\'' + esc(id) + '\\')" ' + (!vidKind || !ytAuthOk || busy ? 'disabled' : '') + '>' + (g.youtubeUrl ? 'Upload new copy' : 'Upload to YouTube') + '</button>' +
       '</div>';
 
-    return '<div class="grid-2">' +
+    return (vidKind === 'edited' ? '<div class="notice ok row-flex" style="justify-content:space-between"><strong>Your game is ready</strong><button class="sm" onclick="openAppFolder()">Open videos folder</button></div>' : '') +
+      '<div class="grid-2">' +
       '<div class="card">' +
         '<h3>Video preview (' + (vidKind === 'edited' ? 'edited' : vidKind === 'raw' ? 'raw' : 'missing') + ')</h3>' +
         (vidKind
@@ -1378,10 +1471,10 @@ function renderGameStepBody(detail, step) {
         '<div class="field"><label for="ytTitle">YouTube title</label><input id="ytTitle" type="text" value="' + esc(titleVal) + '" /></div>' +
         '<div class="field"><label for="ytPrivacy">Privacy</label><select id="ytPrivacy">' + privacyOpts + '</select></div>' +
         '<div class="field"><label for="ytExtraDesc">Description note (above chapters)</label><input id="ytExtraDesc" type="text" value="' + esc(extraDescVal) + '" placeholder="Optional note above timestamps" /></div>' +
-        '<div class="field"><label for="ytChaptersText">YouTube chapters (.chapters.txt)</label><textarea id="ytChaptersText" rows="7">' + esc(chaptersVal) + '</textarea></div>' +
+        '<div class="field"><label for="ytChaptersText">YouTube chapters</label><textarea id="ytChaptersText" rows="7">' + esc(chaptersVal) + '</textarea></div>' +
         (uploadMode === 'manual' ? manualBoxHtml : apiControlsHtml) +
         '<div class="row-flex" style="justify-content:flex-end;margin-top:20px;padding-top:16px;border-top:1px solid var(--hairline)">' +
-          '<a class="btn sm ' + (g.youtubeUrl ? 'primary' : '') + '" href="#/game/' + encodeURIComponent(id) + '/analytics"><span>Next: Goal analytics</span>' + ICONS.arrowRight + '</a>' +
+          '<a class="btn sm ' + (g.youtubeUrl ? 'primary' : '') + '" href="#/game/' + encodeURIComponent(id) + '/analytics"><span>Explore goal analytics</span>' + ICONS.arrowRight + '</a>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -1403,12 +1496,12 @@ function renderGameStepBody(detail, step) {
       '<div class="row-flex" style="gap:12px">' +
         '<a class="btn primary" href="/game/' + encodeURIComponent(id) + '/analytics/" style="' + (canOpenValidator ? '' : 'pointer-events:none;opacity:0.45') + '"><span>Open goal validator</span>' + ICONS.arrowRight + '</a>' +
         (g.files.analyticsHtml ? '<a class="btn" href="/game/' + encodeURIComponent(id) + '/report" target="_blank" rel="noopener"><span>Open heatmap report</span>' + ICONS.external + '</a>' : '') +
-        '<a class="btn sm" href="#/game/' + encodeURIComponent(id) + '/export" style="margin-left:auto"><span>Next: Export v1</span>' + ICONS.arrowRight + '</a>' +
+        '<a class="btn sm" href="#/game/' + encodeURIComponent(id) + '/export" style="margin-left:auto"><span>Export game data</span>' + ICONS.arrowRight + '</a>' +
       '</div>' +
     '</div>';
   }
 
-  // Step 5: Export analytics-v1
+  // Optional analytics export
   const awayOpt = g.away || 'Away';
   const homeOpt = g.home || 'Home';
   const defTeam = appState.setup?.envFile?.teamName || '';
@@ -1422,10 +1515,10 @@ function renderGameStepBody(detail, step) {
     : '<div class="notice warn">Unmatched in <code>games.json</code> (TTS ' + esc(g.ttsGameId || 'none') + ' / BlackBear ' + esc(g.blackbearId || 'none') + ') — enter a Game # override below</div>';
 
   return '<div class="card">' +
-    '<h3>Export analytics-v1 JSON</h3>' +
+    '<h3>Export game data</h3>' +
     '<div class="sub" style="margin-bottom:16px">Validates against <code>analytics-v1.schema.json</code> and writes <code>&lt;num&gt;-&lt;slug&gt;.json</code> for the league repository</div>' +
     matchNotice +
-    (!g.files.analyticsJson ? '<div class="notice warn">No <code>' + esc(id) + '.analytics.json</code> found — tag shot pins in <a href="#/game/' + encodeURIComponent(id) + '/analytics">Step 4</a> first</div>' : '') +
+    (!g.files.analyticsJson ? '<div class="notice warn">No <code>' + esc(id) + '.analytics.json</code> found — tag shot pins in <a href="#/game/' + encodeURIComponent(id) + '/analytics">Goal analytics</a> first</div>' : '') +
     '<div class="grid-2">' +
       '<div class="field"><label for="expGameNum">League game # override (optional)</label><input id="expGameNum" type="number" min="1" placeholder="' + (g.leagueGameNum ? ('Auto #' + g.leagueGameNum) : 'Required if unmatched') + '" /></div>' +
       '<div class="field"><label for="expTeam">Submitting team or league</label><select id="expTeam">' +
@@ -1441,7 +1534,7 @@ function renderGameStepBody(detail, step) {
       '<button type="button" class="primary" onclick="runExportV1Step(\\'' + esc(id) + '\\')" ' + (!g.files.analyticsJson ? 'disabled' : '') + '>Validate &amp; export v1 JSON</button>' +
     '</div>' +
     '<div id="exportResultHost" style="margin-top:16px"></div>' +
-    (v1Rows ? '<h3 style="margin-top:24px">Exported files in downloads/</h3><table class="card-inner-table"><thead><tr><th>File</th><th>Submitted by</th><th>Goals</th><th></th></tr></thead><tbody>' + v1Rows + '</tbody></table>' : '') +
+    (v1Rows ? '<h3 style="margin-top:24px">Saved exports</h3><table class="card-inner-table"><thead><tr><th>File</th><th>Submitted by</th><th>Goals</th><th></th></tr></thead><tbody>' + v1Rows + '</tbody></table>' : '') +
   '</div>';
 }
 
@@ -1474,20 +1567,36 @@ window.runDownloadStep = async function(id) {
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
+function editingPreferences(proc) {
+  const prefs = {};
+  for (const key of ['transitionSec', 'endBlurSec', 'postGameSec', 'chapterLeadSec', 'upscale']) {
+    const value = proc?.[key];
+    if ((typeof value === 'string' && value.trim()) || Number.isFinite(value)) prefs[key] = value;
+  }
+  return prefs;
+}
+
+function rememberEditing(proc) {
+  const prefs = editingPreferences(proc);
+  const box = document.getElementById('rememberEdit');
+  if (box) rememberChoice('foundry-edit', box.checked ? prefs : null);
+  return prefs;
+}
+
 window.runAnalyzeStep = async function(id) {
   try {
     showGlobalAlert('');
+    if (gameDetailsCache[id]?.plan && !confirm('Find periods and goals again? This may replace your saved cuts and goal times.')) return;
     const proc = getGameForm(id).process;
     proc.transitionSec = document.getElementById('procTransition').value;
     proc.endBlurSec = document.getElementById('procEndBlur').value;
     proc.postGameSec = document.getElementById('procPostGame').value;
     proc.chapterLeadSec = document.getElementById('procChapLead').value;
     proc.forceFallback = document.getElementById('chkForceFallback').checked;
+    proc.upscale = document.getElementById('selUpscale').value;
+    const prefs = rememberEditing(proc);
     const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/analyze', {
-      transitionSec: Number(proc.transitionSec),
-      endBlurSec: Number(proc.endBlurSec),
-      postGameSec: Number(proc.postGameSec),
-      chapterLeadSec: Number(proc.chapterLeadSec),
+      ...prefs,
       forceFallback: proc.forceFallback,
     });
     if (d.job) appState.activeJob = d.job;
@@ -1504,12 +1613,10 @@ window.runRenderStep = async function(id) {
     proc.transitionSec = document.getElementById('procTransition').value;
     proc.endBlurSec = document.getElementById('procEndBlur').value;
     proc.chapterLeadSec = document.getElementById('procChapLead').value;
-    const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/render', {
-      upscale: proc.upscale || null,
-      transitionSec: Number(proc.transitionSec),
-      endBlurSec: Number(proc.endBlurSec),
-      chapterLeadSec: Number(proc.chapterLeadSec),
-    });
+    proc.postGameSec = document.getElementById('procPostGame').value;
+    const prefs = rememberEditing(proc);
+    delete prefs.postGameSec; // Applies only when detecting the final period.
+    const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/render', prefs);
     delete getGameForm(id).upload.chaptersText;
     if (d.plan && gameDetailsCache[id]) {
       gameDetailsCache[id].plan = d.plan;
@@ -1581,7 +1688,8 @@ window.copyUploadVideoPath = function(id, btn) {
 window.revealUploadVideo = async function(id) {
   try {
     showGlobalAlert('');
-    await apiPost('/api/games/' + encodeURIComponent(id) + '/reveal-video', {});
+    const result = await apiPost('/api/games/' + encodeURIComponent(id) + '/reveal-video', {});
+    if (result.fallbackFile) showGlobalAlert('If Explorer did not highlight the video, look for ' + result.fallbackFile + '.', 'warn');
   } catch (err) {
     showGlobalAlert('Could not open folder: ' + err.message, 'err');
   }
@@ -1705,30 +1813,52 @@ window.runExportV1Step = async function(id) {
   }
 };
 
+let currentLoad;
+window.retryGame = function() {
+  delete gameDetailsCache[parseRoute().id];
+  render();
+};
+
 async function renderGameWizard(id, step) {
   const view = document.getElementById('mainView');
+  const retry = '<button type="button" class="sm" onclick="retryGame()">Reload game</button>';
+  const load = {};
+  currentLoad = load;
   let detail = gameDetailsCache[id];
   if (!detail) {
     activeGameId = null;
-    view.innerHTML = '<div class="card"><div class="sub">Loading game ' + esc(id) + '...</div></div>';
-    try {
-      detail = await fetchGameDetail(id);
-    } catch (err) {
-      view.innerHTML = '<div class="notice err">Could not load game ' + esc(id) + ': ' + esc(err.message) + ' <a href="#/">Back to dashboard</a></div>';
-      return;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      load.controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = setTimeout(() => load.controller?.abort(), 5000);
+      view.innerHTML = '<div class="card row-flex" role="status">' +
+        (attempt ? 'Still loading. Trying again…' : 'Loading game…') + retry + '</div>';
+      try {
+        detail = await fetchGameDetail(id, load.controller?.signal);
+        break;
+      } catch {
+        if (load !== currentLoad) return;
+      } finally { clearTimeout(timer); }
     }
   }
+  if (load !== currentLoad) return;
+  try {
+    if (!detail) throw new Error('No game data');
+    displayGame(id, step, detail, view);
+  } catch (err) {
+    console.warn('Game view failed', err);
+    view.innerHTML = '<div class="notice err">Could not load this game. ' + retry + ' <a href="#/">All games</a></div>';
+  }
+}
 
+function displayGame(id, step, detail, view) {
   const g = detail.summary;
   const activeStep = ['download', 'process', 'upload', 'analytics', 'export'].includes(step) ? step : stepToTab(g.nextStep);
   activeGameId = id;
   activeStepTab = activeStep;
   const stepDefs = [
     { key: 'download', n: 1, label: 'Download', done: g.steps.download },
-    { key: 'process', n: 2, label: 'Process & cut', done: g.steps.render },
-    { key: 'upload', n: 3, label: 'Upload', done: g.steps.upload },
-    { key: 'analytics', n: 4, label: 'Goal analytics', done: g.steps.analytics },
-    { key: 'export', n: 5, label: 'Export v1', done: g.steps.export },
+    { key: 'process', n: 2, label: 'Edit game', done: g.steps.render },
+    { key: 'upload', n: 3, label: 'Share', done: g.steps.upload },
   ];
 
   const stepperHtml = '<div class="stepper">' + stepDefs.map((s) =>
@@ -1738,16 +1868,19 @@ async function renderGameWizard(id, step) {
     '</a>'
   ).join('') + '</div>';
 
-  const jobHtml = renderJobCardHtml(findJobForGame(id));
+  const lastJob = findJobForGame(id);
+  const jobHtml = lastJob?.status === 'succeeded' ? '' : renderJobCardHtml(lastJob);
 
   view.innerHTML = '<div class="row-flex" style="justify-content:space-between;margin-bottom:16px">' +
       '<div class="row-flex" style="gap:16px">' +
         '<a class="btn sm" href="#/">' + ICONS.arrowLeft + '<span>All games</span></a>' +
-        '<div><h1 style="font-size:20px">' + esc(g.teams) + '</h1><div class="meta-line">' + [g.date, 'Watch ' + g.id, g.ttsGameId ? 'TTS ' + g.ttsGameId : ''].filter(Boolean).join(' · ') + '</div></div>' +
+        '<div><h1 style="font-size:20px">' + esc(g.teams) + '</h1><div class="meta-line">' + esc(g.date || '') + '</div></div>' +
       '</div>' +
       (g.leagueGameNum ? '<span class="meta-line">League #' + g.leagueGameNum + (g.season ? ' · S' + g.season : '') + '</span>' : '') +
     '</div>' +
     stepperHtml +
+    '<div class="optional-tools sub">Optional <a href="#/game/' + encodeURIComponent(id) + '/analytics" ' + (activeStep === 'analytics' ? 'aria-current="page"' : '') + '>Goal analytics</a>' +
+    (['analytics','export'].includes(activeStep) ? '<a href="#/game/' + encodeURIComponent(id) + '/export" ' + (activeStep === 'export' ? 'aria-current="page"' : '') + '>Export game data</a>' : '') + '</div>' +
     '<div id="wizardJobHost">' + jobHtml + '</div>' +
     renderGameStepBody(detail, activeStep);
 }
@@ -1806,7 +1939,7 @@ function renderSetup() {
   const aiConfiguredCount = (s.aiConfig?.providers || []).filter((p) => p.hasKey).length;
   const hasYtAny = Boolean(s.youtubeClient?.ok || s.youtubeToken?.ok);
   const appVer = appState.appVersion || s.appVersion || '0.2.0';
-  const modeLabel = (appState.packaged || s.packaged) ? 'Windows Desktop App' : 'Source / CLI';
+  const modeLabel = (appState.packaged || s.packaged) ? 'Windows Desktop App' : 'Local Studio';
   const dataPathDisplay = appState.dataDir || s.dataDir || s.rootDir || '';
   const videosPathDisplay = appState.downloadsDir || s.envFile?.resolvedVideosDir || '';
   const defaultVideosPlaceholder = s.envFile?.defaultVideosDir || '';
@@ -1820,7 +1953,7 @@ function renderSetup() {
         : (u.error ? ('Last check failed: ' + esc(u.error)) : 'Not checked yet');
 
   document.getElementById('mainView').innerHTML =
-    '<div class="section-head"><h1>Setup and settings</h1><span class="sub">Environment, credentials, updates, and local dependencies</span></div>' +
+    '<div class="section-head"><h1>Settings</h1><span class="sub">Team, storage and connected accounts</span></div>' +
     '<div id="setupJobHost">' + renderJobCardHtml(setupJob) + '</div>' +
     '<div class="card">' +
       '<div class="row-flex" style="justify-content:space-between;flex-wrap:wrap;gap:12px">' +
@@ -1839,10 +1972,10 @@ function renderSetup() {
     '</div>' +
     '<div class="grid-2">' +
       '<div class="card">' +
-        '<h3>General &amp; folders (.env)</h3>' +
-        '<div class="field"><label for="setupTeamSel">Your team (default for exports)</label><select id="setupTeamSel">' + teamOpts + '</select></div>' +
-        '<div class="field"><label for="setupSiteUrl">League website URL (SITE_URL)</label><input id="setupSiteUrl" type="text" value="' + esc(s.envFile?.siteUrl || appState.siteUrl || '') + '" placeholder="https://foundry-league-jsa.pages.dev/" /></div>' +
-        '<div class="field"><label for="setupVideosDir">Videos folder (VIDEOS_DIR)</label>' +
+        '<h3>General preferences</h3>' +
+        '<div class="field"><label for="setupTeamSel">Your team</label><select id="setupTeamSel">' + teamOpts + '</select></div>' +
+        '<details class="preferences"><summary>Advanced settings</summary><div class="field"><label for="setupSiteUrl">League website</label><input id="setupSiteUrl" type="text" value="' + esc(s.envFile?.siteUrl || appState.siteUrl || '') + '" placeholder="https://foundry-league-jsa.pages.dev/" /></div></details>' +
+        '<div class="field"><label for="setupVideosDir">Videos folder</label>' +
           '<div class="row-flex" style="gap:8px">' +
             '<input id="setupVideosDir" type="text" value="' + esc(configuredVideosDir) + '" placeholder="' + esc(defaultVideosPlaceholder) + '" style="flex:1" />' +
             '<button type="button" id="pickVideosFolderBtn" class="sm" onclick="pickVideosFolder()" ' + ((busy || pickingVideosFolder) ? 'disabled' : '') + '>' + (pickingVideosFolder ? 'Opening…' : 'Browse…') + '</button>' +
@@ -1850,13 +1983,13 @@ function renderSetup() {
           '</div>' +
           '<div class="sub" style="margin-top:6px">Where downloaded, edited, and exported game videos are stored. Leave blank for the default folder. Existing files are not moved automatically.</div>' +
         '</div>' +
-        '<button type="button" class="primary" onclick="saveSetupEnv()" ' + (busy ? 'disabled' : '') + '>Save .env config</button>' +
+        '<button type="button" class="primary" onclick="saveSetupEnv()" ' + (busy ? 'disabled' : '') + '>Save changes</button>' +
       '</div>' +
       '<div class="card">' +
-        '<h3>BlackBear TV &amp; YouTube logins</h3>' +
+        '<h3>Connected accounts</h3>' +
         '<div class="row-flex" style="justify-content:space-between;margin-bottom:16px">' +
           '<div class="row-flex" style="gap:8px"><span style="font-weight:500">BlackBear TV</span><span class="status-inline"><span class="dot ' + (s.blackbearLogin?.ok ? '' : 'off') + '"></span>' + (s.blackbearLogin?.ok ? 'Signed in' : 'Not logged in') + '</span></div>' +
-          '<button type="button" class="sm" onclick="startBbLogin()" ' + (busy ? 'disabled' : '') + '>' + (s.blackbearLogin?.ok ? 'Re-login BlackBear' : 'Open BlackBear login') + '</button>' +
+          '<button type="button" class="sm" onclick="startBbLogin()" ' + (busy ? 'disabled' : '') + '>' + (s.blackbearLogin?.ok ? 'Sign in again' : 'Open BlackBear login') + '</button>' +
         '</div>' +
         '<details' + (hasYtAny ? ' open' : '') + '>' +
           '<summary style="cursor:pointer;font-size:13px;font-weight:500;color:var(--text-2);margin-bottom:10px">Optional: Automatic API upload (Google Cloud OAuth)</summary>' +
@@ -1873,15 +2006,15 @@ function renderSetup() {
     '</div>' +
     '<div class="card">' +
       '<details' + (aiConfiguredCount > 0 ? ' open' : '') + '>' +
-        '<summary style="cursor:pointer;font-size:14px;font-weight:600;color:var(--text)">AI vision providers (.auth/ai.json — optional)</summary>' +
+        '<summary style="cursor:pointer;font-size:14px;font-weight:600;color:var(--text)">AI settings (optional)</summary>' +
         '<div class="sub" style="margin:8px 0 12px">Manual Goal Validator and Cut Review work completely offline without AI keys</div>' +
         '<table class="card-inner-table"><thead><tr><th>Provider</th><th>State</th><th>New API key</th></tr></thead><tbody>' + aiRows + '</tbody></table>' +
         '<div class="row-flex" style="justify-content:flex-end;margin-top:16px"><button type="button" class="primary" onclick="saveSetupAi()">Save AI keys</button></div>' +
       '</details>' +
     '</div>' +
     '<div class="card">' +
-      '<h3>Installed dependencies</h3>' +
-      '<table class="card-inner-table"><thead><tr><th>Tool</th><th>Status</th><th>Path or install command</th></tr></thead><tbody>' + depRows + '</tbody></table>' +
+      '<details class="health"><summary>System health · ' + (Object.values(deps).every(d => d.ok) ? 'All tools ready' : 'Check installation') + '</summary>' +
+      '<table class="card-inner-table"><thead><tr><th>Tool</th><th>Status</th><th>Path or install command</th></tr></thead><tbody>' + depRows + '</tbody></table></details>' +
     '</div>';
 }
 
@@ -1927,7 +2060,7 @@ window.saveSetupEnv = async function() {
     });
     await fetchState();
     renderSetup();
-    showGlobalAlert('Saved settings to .env', 'ok');
+    showGlobalAlert('Settings saved', 'ok');
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
@@ -1941,7 +2074,7 @@ window.saveSetupAi = async function() {
     }
     await apiPost('/api/setup/ai', { providers: updates });
     await fetchState();
-    showGlobalAlert('Updated AI providers in .auth/ai.json', 'ok');
+    showGlobalAlert('AI settings saved', 'ok');
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
@@ -1951,7 +2084,7 @@ window.saveYtClientPath = async function() {
     if (!p) { showGlobalAlert('Paste the path to your downloaded Google OAuth JSON', 'err'); return; }
     await apiPost('/api/setup/youtube-client', { sourcePath: p });
     await fetchState();
-    showGlobalAlert('Saved .auth/youtube-client.json — authorize YouTube next', 'ok');
+    showGlobalAlert('Account details saved. Authorize YouTube next.', 'ok');
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
@@ -1974,6 +2107,8 @@ window.startYtAuth = async function() {
 };
 
 function render() {
+  currentLoad?.controller?.abort();
+  currentLoad = null;
   snapshotCurrentStepForm();
   updateTopBar();
   renderUpdateBanner();
@@ -2047,6 +2182,13 @@ function connectSse() {
   es.addEventListener('job-finished', async (e) => {
     try {
       const finished = JSON.parse(e.data);
+      if (finished.type === 'login' && finished.status === 'succeeded' && welcomeStep === 2) welcomeStep = 3;
+      const route = parseRoute();
+      if (finished.status === 'succeeded' && route.id === finished.gameId && route.page === 'game') {
+        const base = '#/game/' + encodeURIComponent(route.id);
+        if (finished.type === 'download' && route.step === 'download') goHash(base + '/process');
+        if (finished.type === 'render' && route.step === 'process') goHash(base + '/upload');
+      }
       appState.activeJob = null;
       if (appState.busy && appState.busy.kind === 'job') {
         appState.busy = { busy: false, kind: null, label: 'Ready' };
@@ -2078,8 +2220,11 @@ function connectSse() {
           }
         }
       }
-      if (finished.status === 'succeeded') showGlobalAlert(finished.label + ' completed', 'ok');
-      else if (finished.status === 'failed') showGlobalAlert(finished.label + ' failed: ' + (finished.error || 'see logs'), 'err');
+      if (finished.status === 'succeeded') {
+        const message = { login: 'BlackBear session saved.', download: 'Download complete.', analyze: 'Ready to review your edits.', upload: 'Upload complete.', render: 'Your video is ready to share.' }[finished.type];
+        showGlobalAlert(route.id === finished.gameId && route.page === 'game' ? '' : message || 'Task complete.', 'ok');
+      }
+      else if (finished.status === 'failed') showGlobalAlert(jobMessage(finished), 'err');
       else if (finished.status === 'cancelled') showGlobalAlert(finished.label + ' cancelled', 'warn');
       await fetchState();
     } catch {}

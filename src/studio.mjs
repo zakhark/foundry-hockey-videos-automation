@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { BlackBearSyncError, syncBlackBear } from './blackbear-games.mjs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -271,12 +272,14 @@ export async function startStudioServer({
   revealFileImpl = revealFileInFolder,
   openFolderImpl = openFolderInOs,
   pickFolderImpl = pickFolderInOs,
+  syncBlackBearImpl = syncBlackBear,
   jobManager = new JobManager(),
   runtimeFilePath = getRuntimeFilePath(),
   emitReadyLine = false,
   checkUpdates = false,
   idleTimeoutMs = 0,
   onStatus = null,
+  onNotify = null,
   onVideosDir = null,
   onUpdateReady = null,
   updateChecker = checkForUpdates,
@@ -296,6 +299,16 @@ export async function startStudioServer({
   const initialSetup = collectSetupStatus(rootDir);
   let currentSiteUrl = normalizeSiteUrl(siteUrl || initialSetup.envFile?.siteUrl || getSiteUrl());
   let siteGamesData = null;
+  let blackBearGames = [];
+  let syncingBlackBear = false;
+  // Only the library needs the combined listing. Stats still use the original league IDs.
+  const libraryCatalog = () => {
+    if (!blackBearGames.length) return siteGamesData;
+    const league = siteGamesData?.games || [];
+    const known = new Set(league.map(g => Number(g?.blackbearId)));
+    const extra = blackBearGames.filter(g => !known.has(g.blackbearId));
+    return { schema: 'games-v1', season: siteGamesData?.season ?? 0, games: [...league, ...extra] };
+  };
   let siteGamesError = '';
   const updateState = {
     status: 'idle',
@@ -361,6 +374,7 @@ export async function startStudioServer({
   };
 
   const getBusyState = () => {
+    if (syncingBlackBear) return { busy: true, kind: 'sync', label: 'Syncing BlackBear TV' };
     if (isUpdateInProgress()) {
       return {
         busy: true,
@@ -404,6 +418,10 @@ export async function startStudioServer({
   };
 
   const ensureJobIdle = (res) => {
+    if (syncingBlackBear) {
+      sendJson(res, 409, { error: 'Wait for BlackBear TV to finish syncing.' });
+      return false;
+    }
     if (isUpdateInProgress()) {
       sendJson(res, 409, { error: 'An update is currently downloading or installing.' });
       return false;
@@ -438,10 +456,18 @@ export async function startStudioServer({
     }
   };
 
+  function freeSpace(dir) {
+    try {
+      while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+      const { bavail, bsize } = fs.statfsSync(dir);
+      return Math.floor(bavail * bsize / 1024 ** 3);
+    } catch { return null; }
+  }
+
   const buildAppState = () => {
     const { games, availableFromSite } = scanGames({
       downloadsDir: currentDownloadsDir,
-      siteGames: siteGamesData,
+      siteGames: libraryCatalog(),
     });
     const setup = collectSetupStatus(rootDir);
     const { activeJob, recentJobs } = jobManager.getSnapshot();
@@ -449,9 +475,10 @@ export async function startStudioServer({
       appVersion: getAppVersion(),
       packaged: isPackagedApp(),
       dataDir: rootDir,
+      freeGB: freeSpace(currentDownloadsDir),
       downloadsDir: currentDownloadsDir,
       games,
-      availableFromSite,
+      availableFromSite: blackBearGames.length ? availableFromSite.sort((a,b) => String(b.date).localeCompare(String(a.date))) : availableFromSite,
       siteGamesError,
       siteUrl: currentSiteUrl,
       teams: LEAGUE_TEAMS,
@@ -514,6 +541,30 @@ export async function startStudioServer({
     }
   };
 
+  // Keep the continuation on the server so closing the browser cannot interrupt it.
+  function hasTiming(value) {
+    return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) &&
+      Number.isFinite(Number(value));
+  }
+
+  let prepareAfterDownload = null;
+  function startAnalysis(id, options) {
+    const args = [gamePaths(id).rawPath, '--analyze-only', '--yes'];
+    for (const [key, flag] of Object.entries({
+      transitionSec: '--transition', endBlurSec: '--end-blur',
+      postGameSec: '--post-game', chapterLeadSec: '--chapter-lead',
+    })) {
+      if (!hasTiming(options[key])) continue;
+      const value = Number(options[key]);
+      if (value >= 0) args.push(flag, String(value));
+    }
+    if (options.forceFallback) args.push('--force-fallback');
+    return jobManager.start({
+      type: 'analyze', gameId: id, label: options.prepare ? 'Finding periods and goals (2 of 2)' : 'Finding periods and goals',
+      scriptPath: path.join(SRC_DIR, 'process.mjs'), args, cwd: rootDir,
+    });
+  }
+
   jobManager.subscribe((eventName, data) => {
     broadcastSse(eventName, data);
     if (eventName === 'job-started') {
@@ -521,6 +572,25 @@ export async function startStudioServer({
     }
     if (eventName === 'job-finished') {
       if (data?.gameId) invalidateAnalyticsHandler(data.gameId);
+      if (prepareAfterDownload && data.id === prepareAfterDownload.id) {
+        const { options } = prepareAfterDownload;
+        prepareAfterDownload = null;
+        if (data.status === 'succeeded' && !closing && !isUpdateInProgress() && !syncingBlackBear) {
+          const paths = gamePaths(data.gameId);
+          if (fs.existsSync(paths.rawPath) && !fs.existsSync(paths.planPath)) {
+            try {
+              startAnalysis(data.gameId, options);
+            } catch {
+              onNotify?.('Download complete. Open Edit game to retry analysis.');
+            }
+          }
+        }
+      }
+      if (data.status === 'failed') onNotify?.('A task failed. Open Studio for details and next steps.');
+      if (data.status === 'succeeded') {
+        const note = { analyze: 'Your game is ready to review.', render: 'Your final video is ready.', upload: 'Your YouTube upload is complete.' }[data.type];
+        if (note) onNotify?.(note);
+      }
       syncStatusAndIdle();
       broadcastSse('state', buildAppState());
     }
@@ -868,9 +938,10 @@ export async function startStudioServer({
         sendJson(res, 400, { error: 'Invalid game id' });
         return;
       }
-      let summary = scanSingleGame({ id, downloadsDir: currentDownloadsDir, siteGames: siteGamesData });
+      const catalog = libraryCatalog();
+      let summary = scanSingleGame({ id, downloadsDir: currentDownloadsDir, siteGames: catalog });
       if (!summary) {
-        const siteList = Array.isArray(siteGamesData?.games) ? siteGamesData.games : [];
+        const siteList = catalog?.games || [];
         const siteMatch = siteList.find((sg) => sg && String(sg.blackbearId) === id);
         const stubTeams = siteMatch ? `${siteMatch.away} vs ${siteMatch.home}` : `Game ${id}`;
         summary = {
@@ -1007,11 +1078,12 @@ export async function startStudioServer({
           const job = jobManager.start({
             type: 'download',
             gameId: watchId,
-            label: `Download Watch #${watchId}`,
+            label: body.prepare ? 'Downloading game (1 of 2)' : 'Downloading game',
             scriptPath: path.join(SRC_DIR, 'download.mjs'),
             args,
             cwd: rootDir,
           });
+          if (body.prepare === true) prepareAfterDownload = { id: job.id, options: body };
           sendJson(res, 200, { ok: true, watchId, job });
         } catch (err) {
           sendJson(res, err.statusCode || 500, { error: err.message });
@@ -1039,31 +1111,8 @@ export async function startStudioServer({
           return;
         }
         if (!ensureJobIdle(res)) return;
-        const args = [p.rawPath, '--analyze-only', '--yes'];
-        if (Number.isFinite(Number(body.transitionSec)) && Number(body.transitionSec) >= 0) {
-          args.push('--transition', String(Number(body.transitionSec)));
-        }
-        if (Number.isFinite(Number(body.endBlurSec)) && Number(body.endBlurSec) >= 0) {
-          args.push('--end-blur', String(Number(body.endBlurSec)));
-        }
-        if (Number.isFinite(Number(body.postGameSec)) && Number(body.postGameSec) >= 0) {
-          args.push('--post-game', String(Number(body.postGameSec)));
-        }
-        if (Number.isFinite(Number(body.chapterLeadSec)) && Number(body.chapterLeadSec) >= 0) {
-          args.push('--chapter-lead', String(Number(body.chapterLeadSec)));
-        }
-        if (body.forceFallback) {
-          args.push('--force-fallback');
-        }
         try {
-          const job = jobManager.start({
-            type: 'analyze',
-            gameId: id,
-            label: `Analyze Watch #${id}`,
-            scriptPath: path.join(SRC_DIR, 'process.mjs'),
-            args,
-            cwd: rootDir,
-          });
+          const job = startAnalysis(id, body);
           sendJson(res, 200, { ok: true, job });
         } catch (err) {
           sendJson(res, err.statusCode || 500, { error: err.message });
@@ -1095,7 +1144,7 @@ export async function startStudioServer({
           sendJson(res, 404, { error: `Plan file ${id}.plan.json not found.` });
           return;
         }
-        const transitionSec = Number.isFinite(Number(body.transitionSec))
+        const transitionSec = hasTiming(body.transitionSec)
           ? Math.max(0, Number(body.transitionSec))
           : Number(existingPlan.transitionSec) || 0;
         const segments = Array.isArray(body.segments) ? body.segments : existingPlan.segments;
@@ -1122,8 +1171,8 @@ export async function startStudioServer({
           ...(typeof body.date === 'string' && body.date ? { date: body.date } : {}),
           ...(typeof body.teams === 'string' && body.teams ? { teams: body.teams } : {}),
           transitionSec,
-          ...(Number.isFinite(Number(body.endBlurSec)) ? { endBlurSec: Math.max(0, Number(body.endBlurSec)) } : {}),
-          ...(Number.isFinite(Number(body.chapterLeadSec)) ? { chapterLeadSec: Math.max(0, Number(body.chapterLeadSec)) } : {}),
+          ...(hasTiming(body.endBlurSec) ? { endBlurSec: Math.max(0, Number(body.endBlurSec)) } : {}),
+          ...(hasTiming(body.chapterLeadSec) ? { chapterLeadSec: Math.max(0, Number(body.chapterLeadSec)) } : {}),
           segments,
           goals: updatedGoals,
         };
@@ -1158,15 +1207,15 @@ export async function startStudioServer({
         }
         if (!ensureJobIdle(res)) return;
 
-        const nextTransition = Number.isFinite(Number(body.transitionSec))
+        const nextTransition = hasTiming(body.transitionSec)
           ? Math.max(0, Number(body.transitionSec))
           : Number(plan.transitionSec) || 0;
-        const nextEndBlur = Number.isFinite(Number(body.endBlurSec))
+        const nextEndBlur = hasTiming(body.endBlurSec)
           ? Math.max(0, Number(body.endBlurSec))
           : plan.endBlurSec;
-        const nextChapLead = Number.isFinite(Number(body.chapterLeadSec))
+        const nextChapLead = hasTiming(body.chapterLeadSec)
           ? Math.max(0, Number(body.chapterLeadSec))
-          : Number(plan.chapterLeadSec) || 5;
+          : hasTiming(plan.chapterLeadSec) ? Number(plan.chapterLeadSec) : 5;
 
         const updatedGoals = (plan.goals || []).map((g) => ({
           ...g,
@@ -1199,7 +1248,7 @@ export async function startStudioServer({
           const job = jobManager.start({
             type: 'render',
             gameId: id,
-            label: `Render Watch #${id}`,
+            label: 'Creating final video',
             scriptPath: path.join(SRC_DIR, 'process.mjs'),
             args,
             cwd: rootDir,
@@ -1358,8 +1407,11 @@ export async function startStudioServer({
           return;
         }
         try {
-          revealFileImpl(videoPath);
-          sendJson(res, 200, { ok: true, path: videoPath });
+          const result = await revealFileImpl(videoPath);
+          sendJson(res, 200, {
+            ok: true, path: videoPath,
+            ...(result?.fallback ? { fallbackFile: path.basename(videoPath) } : {}),
+          });
         } catch (err) {
           sendJson(res, 500, { error: err.message || 'Could not reveal video file.' });
         }
@@ -1444,7 +1496,7 @@ export async function startStudioServer({
           const job = jobManager.start({
             type: 'upload',
             gameId: id,
-            label: `Upload Watch #${id}`,
+            label: 'Sharing on YouTube',
             scriptPath: path.join(SRC_DIR, 'upload.mjs'),
             args,
             cwd: rootDir,
@@ -1533,6 +1585,24 @@ export async function startStudioServer({
         return;
       }
 
+      if (pathname === '/api/sync-blackbear') {
+        if (!ensureJobIdle(res)) return;
+        syncingBlackBear = true;
+        try {
+          syncStatusAndIdle();
+          broadcastSse('state', buildAppState());
+          blackBearGames = await syncBlackBearImpl();
+          sendJson(res, 200, { ok: true, count: blackBearGames.length });
+        } catch (err) {
+          sendJson(res, 502, { error: err instanceof BlackBearSyncError ? err.message : 'Could not sync BlackBear TV. Check your connection and browser, or paste a game link.' });
+        } finally {
+          syncingBlackBear = false;
+          syncStatusAndIdle();
+          broadcastSse('state', buildAppState());
+        }
+        return;
+      }
+
       // Refresh league games.json
       if (pathname === '/api/refresh-site-games') {
         const r = await refreshSiteGames();
@@ -1579,7 +1649,7 @@ export async function startStudioServer({
         let nextVideosDir = undefined;
         let resolvedNextDownloadsDir = null;
         if (body.videosDir !== undefined) {
-          if (hasActiveJob() || isUpdateInProgress()) {
+          if (getBusyState().busy) {
             sendJson(res, 409, { error: 'Wait for the active task or update to finish before changing the Videos Folder.' });
             return;
           }

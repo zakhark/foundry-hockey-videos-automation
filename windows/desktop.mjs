@@ -17,6 +17,7 @@ const studio = await startStudioServer({
     const clean = String(label || 'Ready').replace(/[\r\n]+/g, ' ').trim();
     writeLauncherLine('STATUS ' + (busy ? 'Busy: ' : '') + clean);
   },
+  onNotify: message => writeLauncherLine('NOTICE ' + message),
   onVideosDir: (dir) => {
     if (dir) {
       writeLauncherLine('VIDEOS ' + dir);

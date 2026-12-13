@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { tryResolveBinary } from '../src/ffmpeg.mjs';
+import { BlackBearSyncError } from '../src/blackbear-games.mjs';
 import { startStudioServer } from '../src/studio.mjs';
 
 function createControlledJobManager() {
@@ -705,4 +706,91 @@ test('In-flight update check finishing or failing during install download does n
       await cleanup();
     }
   }
+});
+
+test('Prepare continues without a tab, stops at review and protects previous edits', async t => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-prepare-'));
+  const jobManager = createControlledJobManager();
+  const notices = [];
+  const studio = await startStudioServer({
+    rootDir, port: 0, openInBrowser: false, jobManager,
+    fetchImpl: async () => Response.json({ games: [] }),
+    onNotify: message => notices.push(message),
+  });
+  t.after(async () => {
+    await studio.close();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+  const start = async (id, prepare = true) => {
+    const response = await fetch(studio.url + 'api/games/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token },
+      body: JSON.stringify({ target: id, prepare, transitionSec: 0.75, endBlurSec: '0', postGameSec: '', chapterLeadSec: null }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(jobManager.started.at(-1).job.type, 'download');
+    const raw = path.join(rootDir, 'downloads', id + '.mp4');
+    fs.writeFileSync(raw, 'video fixture');
+    return raw;
+  };
+  const raw = await start('710');
+  jobManager.finishActive();
+  assert.equal(studio.isBusy(), true);
+  const analysis = jobManager.started.at(-1).opts;
+  assert.equal(analysis.gameId, '710');
+  assert.equal(analysis.type, 'analyze');
+  assert.deepEqual(analysis.args, [raw, '--analyze-only', '--yes', '--transition', '0.75', '--end-blur', '0']);
+  jobManager.finishActive();
+  assert.equal(studio.isBusy(), false);
+  assert.match(notices[0], /review/);
+  for (const status of ['failed', 'cancelled']) {
+    await start('711');
+    jobManager.finishActive(status);
+    assert.equal(studio.isBusy(), false);
+  }
+  await start('712', false);
+  jobManager.finishActive();
+  assert.equal(studio.isBusy(), false);
+  await start('713');
+  const plan = path.join(rootDir, 'downloads', '713.plan.json');
+  fs.writeFileSync(plan, '{}');
+  jobManager.finishActive();
+  assert.equal(studio.isBusy(), false);
+  assert.equal(fs.readFileSync(plan, 'utf8'), '{}');
+  assert.equal(jobManager.started.filter(({ job }) => job.type === 'analyze').length, 1);
+});
+
+test('BlackBear sync blocks folder changes and jobs, then exposes only safe errors', async t => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-sync-'));
+  let release, started;
+  const running = new Promise(resolve => { started = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  let failure = new BlackBearSyncError('Install Edge or Chrome to sync BlackBear TV.');
+  const studio = await startStudioServer({
+    rootDir, port: 0, openInBrowser: false,
+    fetchImpl: async () => Response.json({ games: [] }),
+    syncBlackBearImpl: async () => { started(); await gate; throw failure; },
+  });
+  t.after(async () => {
+    release();
+    await studio.close();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+  const post = (route, body = {}) => fetch(studio.url + 'api/' + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token },
+    body: JSON.stringify(body),
+  });
+  const pending = post('sync-blackbear');
+  await running;
+  assert.equal(studio.isBusy(), true);
+  assert.equal((await post('setup/env', { videosDir: '' })).status, 409);
+  assert.equal((await post('games/download', { target: '701' })).status, 409);
+  assert.equal((await post('sync-blackbear')).status, 409);
+  release();
+  const response = await pending;
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).error, failure.message);
+  assert.equal(studio.isBusy(), false);
+  failure = new Error('api_key=secret');
+  assert.doesNotMatch(await (await post('sync-blackbear')).text(), /secret/);
 });

@@ -76,6 +76,7 @@ export function buildRevealCommand(filePath, platform = process.platform) {
 }
 
 export function revealFileInFolder(filePath) {
+  if (process.platform === 'win32') return openFolderInOs(path.dirname(filePath), path.basename(filePath));
   const { cmd, args } = buildRevealCommand(filePath, process.platform);
   const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
   child.on('error', () => {});
@@ -202,7 +203,14 @@ export function buildWindowsOpenFolderScript() {
     '          $loc = norm(([System.Uri]$url).LocalPath)',
     '          if ($loc.Equals($targetNorm, [System.StringComparison]::OrdinalIgnoreCase)) {',
     '            $h = [IntPtr]([int64]$w.HWND)',
-    '            if ([FoundryWin32]::IsWindowVisible($h)) { return $h }',
+    '            if ([FoundryWin32]::IsWindowVisible($h)) {',
+    '              if ($env:FOUNDRY_SELECT_FILE) {',
+    '                $item = $w.Document.Folder.ParseName($env:FOUNDRY_SELECT_FILE)',
+    '                if (!$item) { continue }',
+    '                $w.Document.SelectItem($item, 29)',
+    '              }',
+    '              return $h',
+    '            }',
     '          }',
     '        } catch {}',
     '      }',
@@ -222,7 +230,7 @@ export function buildWindowsOpenFolderScript() {
     '}',
     'if ($hwnd -ne [IntPtr]::Zero) {',
     '  [FoundryWin32]::BringToFront($hwnd)',
-    '}',
+    '} elseif ($env:FOUNDRY_SELECT_FILE) { exit 1 }',
   ].join('\n');
 }
 
@@ -252,16 +260,48 @@ export function buildWindowsPickFolderScript() {
   ].join('\n');
 }
 
-export function openFolderInOs(dirPath) {
+// Explorer may open a tab that COM cannot find. Fall back to its native selection command.
+export function waitForFileSelection(child, filePath, launch = spawn, timeoutMs = 9000) {
+  return new Promise((resolve, reject) => {
+    let finished = false;
+    function finish(selected) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (selected) return resolve();
+      const { cmd, args } = buildRevealCommand(filePath, 'win32');
+      try {
+        const explorer = launch(cmd, args, { detached: true, stdio: 'ignore' });
+        explorer.once('error', () => reject(new Error('Could not launch Explorer. Use Open videos folder instead.')));
+        explorer.once('spawn', () => {
+          explorer.unref();
+          resolve({ fallback: true });
+        });
+      } catch (err) { reject(err); }
+    }
+    const timer = setTimeout(() => {
+      finish(false);
+      child.unref();
+      child.kill();
+    }, timeoutMs);
+    child.once('error', () => finish(false));
+    child.once('close', code => finish(code === 0));
+  });
+}
+
+export function openFolderInOs(dirPath, selectFile = '') {
   const absDir = process.platform === 'win32' ? path.win32.resolve(dirPath) : path.resolve(dirPath);
   let child;
   if (process.platform === 'win32') {
     const encoded = encodePowerShellScript(buildWindowsOpenFolderScript());
     child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
-      env: { ...process.env, FOUNDRY_OPEN_DIR: absDir },
+      env: { ...process.env, FOUNDRY_OPEN_DIR: absDir, FOUNDRY_SELECT_FILE: selectFile },
       stdio: 'ignore',
       windowsHide: true,
     });
+    if (selectFile) {
+      return waitForFileSelection(child, path.join(absDir, selectFile));
+    }
   } else if (process.platform === 'darwin') {
     child = spawn('open', [absDir], { detached: true, stdio: 'ignore' });
   } else {

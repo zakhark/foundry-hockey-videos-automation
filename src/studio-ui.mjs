@@ -1838,7 +1838,7 @@ function renderSetup() {
         '<div class="field"><label for="setupVideosDir">Videos folder (VIDEOS_DIR)</label>' +
           '<div class="row-flex" style="gap:8px">' +
             '<input id="setupVideosDir" type="text" value="' + esc(configuredVideosDir) + '" placeholder="' + esc(defaultVideosPlaceholder) + '" style="flex:1" />' +
-            '<button type="button" class="sm" onclick="pickVideosFolder()" ' + (busy ? 'disabled' : '') + '>Browse…</button>' +
+            '<button type="button" id="pickVideosFolderBtn" class="sm" onclick="pickVideosFolder()" ' + ((busy || pickingVideosFolder) ? 'disabled' : '') + '>' + (pickingVideosFolder ? 'Opening…' : 'Browse…') + '</button>' +
             '<button type="button" class="sm" onclick="resetVideosFolderInput()" ' + (busy ? 'disabled' : '') + '>Reset</button>' +
           '</div>' +
           '<div class="sub" style="margin-top:6px">Where downloaded, edited, and exported game videos are stored. Leave blank for the default folder. Existing files are not moved automatically.</div>' +
@@ -1878,14 +1878,32 @@ function renderSetup() {
     '</div>';
 }
 
+let pickingVideosFolder = false;
+
 window.pickVideosFolder = async function() {
+  if (pickingVideosFolder) return;
+  pickingVideosFolder = true;
+  const btn = document.getElementById('pickVideosFolderBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Opening…';
+  }
   try {
     const res = await apiPost('/api/setup/pick-folder', {});
     if (!res.canceled && res.path) {
       const el = document.getElementById('setupVideosDir');
       if (el) el.value = res.path;
     }
-  } catch (err) { showGlobalAlert(err.message, 'err'); }
+  } catch (err) {
+    showGlobalAlert(err.message, 'err');
+  } finally {
+    pickingVideosFolder = false;
+    const b = document.getElementById('pickVideosFolderBtn');
+    if (b) {
+      b.disabled = isStudioBusy();
+      b.textContent = 'Browse…';
+    }
+  }
 };
 
 window.resetVideosFolderInput = function() {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import {
   getVideosDir,
   isPackagedApp,
 } from '../src/paths.mjs';
+import { buildWindowsOpenFolderScript, buildWindowsPickFolderScript } from '../src/review-ui.mjs';
 
 test('paths helpers resolve app root, FOUNDRY_DATA_DIR, packaged.json marker, runtime file, and version', () => {
   assert.equal(getDataDir({}), APP_ROOT_DIR);
@@ -184,4 +186,30 @@ test('getVideosDir resolves default, quoted/relative .env VIDEOS_DIR, and env fa
 
   fs.writeFileSync(path.join(rootDir, '.env'), 'VIDEOS_DIR=relative-clips/sub\n', 'utf8');
   assert.equal(getVideosDir(rootDir, { env: {} }), path.resolve(rootDir, 'relative-clips/sub'));
+});
+
+test('Windows foreground folder picker and Explorer scripts parse and compile Add-Type cleanly', { skip: process.platform !== 'win32' }, () => {
+  for (const script of [buildWindowsOpenFolderScript(), buildWindowsPickFolderScript()]) {
+    const check = [
+      '$tokens = $null; $errs = $null',
+      '[System.Management.Automation.Language.Parser]::ParseInput($env:FOUNDRY_TEST_PS, [ref]$tokens, [ref]$errs) | Out-Null',
+      'if ($errs.Count -gt 0) { Write-Error ($errs[0].Message); exit 1 }',
+    ].join('\n');
+    const parseRes = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64')],
+      { env: { ...process.env, FOUNDRY_TEST_PS: script }, encoding: 'utf8' }
+    );
+    assert.equal(parseRes.status, 0, parseRes.stderr || parseRes.stdout);
+  }
+
+  // Compile the Add-Type FoundryWin32 P/Invoke block without opening UI
+  const addTypeOnly = buildWindowsOpenFolderScript().split('\nfunction norm(')[0];
+  const compileCheck = `${addTypeOnly}\nif (-not ([System.Management.Automation.PSTypeName]'FoundryWin32').Type) { exit 1 }`;
+  const compileRes = spawnSync(
+    'powershell.exe',
+    ['-NoProfile', '-EncodedCommand', Buffer.from(compileCheck, 'utf16le').toString('base64')],
+    { encoding: 'utf8' }
+  );
+  assert.equal(compileRes.status, 0, compileRes.stderr || compileRes.stdout);
 });

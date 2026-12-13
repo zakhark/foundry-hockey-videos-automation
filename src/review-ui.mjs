@@ -82,14 +82,167 @@ export function revealFileInFolder(filePath) {
   child.unref();
 }
 
+function encodePowerShellScript(script) {
+  return Buffer.from(String(script || ''), 'utf16le').toString('base64');
+}
+
+const WIN32_FOREGROUND_PS = `
+if (-not ([System.Management.Automation.PSTypeName]'FoundryWin32').Type) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class FoundryWin32 {
+  [DllImport("user32.dll")]
+  public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+  [DllImport("user32.dll")]
+  public static extern bool IsIconic(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
+
+  [DllImport("user32.dll")]
+  public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr lpdwProcessId);
+
+  [DllImport("kernel32.dll")]
+  public static extern uint GetCurrentThreadId();
+
+  [DllImport("user32.dll")]
+  public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+  [DllImport("user32.dll")]
+  public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+  [DllImport("user32.dll")]
+  public static extern bool BringWindowToTop(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+  public static void BringToFront(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return;
+    if (IsIconic(hWnd)) {
+      ShowWindow(hWnd, 9);
+    } else {
+      ShowWindow(hWnd, 5);
+    }
+    IntPtr fg = GetForegroundWindow();
+    uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, IntPtr.Zero) : 0;
+    uint curThread = GetCurrentThreadId();
+    bool attached = false;
+    if (fgThread != 0 && fgThread != curThread) {
+      attached = AttachThreadInput(curThread, fgThread, true);
+    }
+    try {
+      SetWindowPos(hWnd, new IntPtr(-1), 0, 0, 0, 0, 0x0043);
+      SetWindowPos(hWnd, new IntPtr(-2), 0, 0, 0, 0, 0x0043);
+      BringWindowToTop(hWnd);
+      SetForegroundWindow(hWnd);
+    } finally {
+      if (attached) {
+        AttachThreadInput(curThread, fgThread, false);
+      }
+    }
+  }
+}
+'@
+}
+`.trim();
+
+export function buildWindowsOpenFolderScript() {
+  return [
+    WIN32_FOREGROUND_PS,
+    'function norm([string]$p) {',
+    '  try {',
+    '    $f = [System.IO.Path]::GetFullPath($p)',
+    "    if ($f.Length -gt 3) { return $f.TrimEnd('\\') }",
+    '    return $f',
+    '  } catch { return $p }',
+    '}',
+    'function Find-ExplorerHwnd($targetNorm) {',
+    '  try {',
+    '    $shell = New-Object -ComObject Shell.Application',
+    '    foreach ($w in @($shell.Windows())) {',
+    '      $url = [string]$w.LocationURL',
+    "      if ($url -and $url.StartsWith('file://', [System.StringComparison]::OrdinalIgnoreCase)) {",
+    '        try {',
+    '          $loc = norm(([System.Uri]$url).LocalPath)',
+    '          if ($loc.Equals($targetNorm, [System.StringComparison]::OrdinalIgnoreCase)) {',
+    '            return [IntPtr]([int64]$w.HWND)',
+    '          }',
+    '        } catch {}',
+    '      }',
+    '    }',
+    '  } catch {}',
+    '  return [IntPtr]::Zero',
+    '}',
+    '$target = norm($env:FOUNDRY_OPEN_DIR)',
+    '$hwnd = Find-ExplorerHwnd $target',
+    'if ($hwnd -eq [IntPtr]::Zero) {',
+    '  Start-Process explorer.exe -ArgumentList $target | Out-Null',
+    '  for ($i = 0; $i -lt 40; $i++) {',
+    '    Start-Sleep -Milliseconds 100',
+    '    $hwnd = Find-ExplorerHwnd $target',
+    '    if ($hwnd -ne [IntPtr]::Zero) { break }',
+    '  }',
+    '}',
+    'if ($hwnd -ne [IntPtr]::Zero) {',
+    '  [FoundryWin32]::BringToFront($hwnd)',
+    '}',
+  ].join('\n');
+}
+
+export function buildWindowsPickFolderScript() {
+  return [
+    WIN32_FOREGROUND_PS,
+    '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    'Add-Type -AssemblyName System.Drawing',
+    '[System.Windows.Forms.Application]::EnableVisualStyles()',
+    '$owner = New-Object System.Windows.Forms.Form',
+    '$owner.TopMost = $true',
+    '$owner.ShowInTaskbar = $false',
+    '$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None',
+    '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+    '$owner.Size = New-Object System.Drawing.Size(1, 1)',
+    '$owner.Opacity = 0',
+    '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+    "$d.Description = 'Select Videos Folder'",
+    '$d.ShowNewFolderButton = $true',
+    '$init = $env:FOUNDRY_PICK_INIT_DIR',
+    'if ($init -and (Test-Path -LiteralPath $init)) { $d.SelectedPath = $init }',
+    'try {',
+    '  $owner.Show()',
+    '  [FoundryWin32]::BringToFront($owner.Handle)',
+    '  $owner.Activate()',
+    '  if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {',
+    '    [Console]::Out.Write($d.SelectedPath)',
+    '  }',
+    '} finally {',
+    '  $owner.Close()',
+    '  $owner.Dispose()',
+    '  $d.Dispose()',
+    '}',
+  ].join('\n');
+}
+
 export function openFolderInOs(dirPath) {
   const absDir = process.platform === 'win32' ? path.win32.resolve(dirPath) : path.resolve(dirPath);
-  const child =
-    process.platform === 'win32'
-      ? spawn('explorer.exe', [absDir], { detached: true, stdio: 'ignore' })
-      : process.platform === 'darwin'
-        ? spawn('open', [absDir], { detached: true, stdio: 'ignore' })
-        : spawn('xdg-open', [absDir], { detached: true, stdio: 'ignore' });
+  let child;
+  if (process.platform === 'win32') {
+    const encoded = encodePowerShellScript(buildWindowsOpenFolderScript());
+    child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+      env: { ...process.env, FOUNDRY_OPEN_DIR: absDir },
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+  } else if (process.platform === 'darwin') {
+    child = spawn('open', [absDir], { detached: true, stdio: 'ignore' });
+  } else {
+    child = spawn('xdg-open', [absDir], { detached: true, stdio: 'ignore' });
+  }
   child.on('error', () => {});
   child.unref();
 }
@@ -97,20 +250,9 @@ export function openFolderInOs(dirPath) {
 export async function pickFolderInOs(initialDir = '') {
   if (process.platform === 'win32') {
     const absInit = initialDir ? path.win32.resolve(initialDir) : '';
-    const script = [
-      'Add-Type -AssemblyName System.Windows.Forms',
-      '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
-      "$d.Description = 'Select Videos Folder'",
-      '$d.ShowNewFolderButton = $true',
-      '$init = $env:FOUNDRY_PICK_INIT_DIR',
-      'if ($init -and (Test-Path -LiteralPath $init)) { $d.SelectedPath = $init }',
-      'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {',
-      '  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
-      '  [Console]::Out.Write($d.SelectedPath)',
-      '}',
-    ].join('; ');
+    const encoded = encodePowerShellScript(buildWindowsPickFolderScript());
     return new Promise((resolve, reject) => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
+      const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
         env: { ...process.env, FOUNDRY_PICK_INIT_DIR: absInit },
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,

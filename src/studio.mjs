@@ -311,6 +311,7 @@ export async function startStudioServer({
   let idleTimer = null;
   let listeningPort = 0;
   let closing = false;
+  let folderPickerOpen = false;
   let server;
 
   const resolveGuideFile = (...parts) => {
@@ -1737,6 +1738,11 @@ export async function startStudioServer({
 
       // Setup: pick videos folder via OS native dialog
       if (pathname === '/api/setup/pick-folder') {
+        if (folderPickerOpen) {
+          sendJson(res, 409, { error: 'Folder picker is already open.' });
+          return;
+        }
+        folderPickerOpen = true;
         try {
           const result = await pickFolderImpl(currentDownloadsDir);
           sendJson(res, 200, {
@@ -1746,6 +1752,8 @@ export async function startStudioServer({
           });
         } catch (err) {
           sendJson(res, err?.statusCode || 500, { error: err?.message || 'Could not open folder picker' });
+        } finally {
+          folderPickerOpen = false;
         }
         return;
       }

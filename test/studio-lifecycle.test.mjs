@@ -448,3 +448,48 @@ test('Setup API configures Videos Folder live, enforces busy/validation guards, 
   assert.equal(state.downloadsDir, defaultDownloads);
   assert.equal(state.games.some((g) => g.id === '100001'), true);
 });
+
+test('POST /api/setup/pick-folder rejects concurrent requests with 409 while picker is open', async (t) => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hockey-picker-lock-'));
+  let releasePicker;
+  const studio = await startStudioServer({
+    port: 0,
+    explicitPort: true,
+    openInBrowser: false,
+    rootDir,
+    fetchImpl: async () => new Response(JSON.stringify({ games: [] }), { status: 200 }),
+    pickFolderImpl: () =>
+      new Promise((resolve) => {
+        releasePicker = resolve;
+      }),
+  });
+
+  t.after(async () => {
+    releasePicker?.({ canceled: true, path: '' });
+    await studio.close();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  const postPick = () =>
+    fetch(`${studio.url}api/setup/pick-folder`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Studio-Token': studio.token,
+      },
+      body: '{}',
+    });
+
+  const firstPromise = postPick();
+  await new Promise((r) => setTimeout(r, 40));
+
+  const secondRes = await postPick();
+  assert.equal(secondRes.status, 409);
+
+  releasePicker({ canceled: false, path: path.join(rootDir, 'Chosen') });
+  const firstRes = await firstPromise;
+  assert.equal(firstRes.status, 200);
+  const firstBody = await firstRes.json();
+  assert.equal(firstBody.canceled, false);
+  assert.equal(firstBody.path, path.join(rootDir, 'Chosen'));
+});

@@ -557,8 +557,10 @@ export class JobManager {
 
       const prog = parseProgressFromLine(type, cleaned, progressContext);
       if (prog) {
-        if (prog.pct !== undefined && prog.pct !== null) job.pct = prog.pct;
-        if (prog.phase) job.phase = prog.phase;
+        // A final log line can precede output cleanup or a non-zero exit.
+        if (prog.pct != null) job.pct = Math.min(99, prog.pct);
+        if (prog.pct === 100) job.phase = 'Finishing up';
+        else if (prog.phase) job.phase = prog.phase;
         if (prog.detail) job.detail = prog.detail;
         if (prog.youtubeUrl) job.youtubeUrl = prog.youtubeUrl;
         const now = Date.now();
@@ -612,7 +614,7 @@ export class JobManager {
         job.status = 'succeeded';
         job.pct = 100;
         if (job.type === 'login') job.phase = 'Session saved';
-        else if (!job.phase || job.phase === 'Starting...') job.phase = 'Complete';
+        else job.phase = 'Complete';
       } else {
         job.status = 'failed';
         job.phase = `Failed (exit ${code})`;

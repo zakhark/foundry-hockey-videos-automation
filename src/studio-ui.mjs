@@ -1095,7 +1095,7 @@ window.startQuickBbLogin = async function() {
   try {
     const d = await apiPost('/api/setup/login', {});
     if (d.job) {
-      appState.activeJob = d.job;
+      acceptJob(d.job);
       pendingLogin = d.job.id;
     }
     updateTopBar();
@@ -1103,17 +1103,106 @@ window.startQuickBbLogin = async function() {
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
-async function fetchState() {
-  const s = await apiGet('/api/state');
-  appState = Object.assign({}, appState, s);
-  updateTopBar();
-  renderUpdateBanner();
-  render();
+// EventSource reconnects with a snapshot, but it doesn't replay individual job events.
+// Run exactly the same transition when a snapshot or a status check recovers a finish.
+const finishedIds = new Set(appState.recentJobs.map(job => job.id));
+const previousChapters = new Map();
+let stateVersion = 0;
+let awaitingSnapshot = false;
+let checkingJob = false;
+
+function acceptJob(job) {
+  if (!job || finishedIds.has(job.id)) return;
+  if (appState.activeJob?.id === job.id) return;
+  stateVersion++;
+  appState.activeJob = job;
+}
+
+function finishJob(finished) {
+  if (finishedIds.has(finished.id)) return;
+  finishedIds.add(finished.id);
+  stateVersion++;
+  if (appState.activeJob?.id === finished.id) {
+    appState.activeJob = null;
+    if (appState.busy?.kind === 'job') appState.busy = { busy: false, kind: null, label: 'Ready' };
+  }
+  appState.recentJobs = [finished, ...appState.recentJobs.filter(j => j.id !== finished.id)].slice(0, 10);
+  const route = parseRoute();
+  const id = finished.gameId;
+  if (id) {
+    if (finished.type === 'analyze' || finished.type === 'render') {
+      const old = gameDetailsCache[id]?.chaptersText;
+      if (typeof old === 'string') previousChapters.set(id, old);
+      else if (finished.status === 'succeeded' && !previousChapters.has(id)) previousChapters.set(id, null);
+    }
+    delete gameDetailsCache[id];
+  }
+  if (finished.type === 'login' && welcomeStep === 2) {
+    pendingLogin = null;
+    if (finished.status === 'succeeded') welcomeStep = 3;
+  }
+  if (finished.status === 'succeeded') {
+    const here = route.page === 'game' && route.id === id;
+    if (here) {
+      const step = route.step || activeStepTab;
+      const base = '#/game/' + encodeURIComponent(id);
+      if (finished.type === 'download' && step === 'download') goHash(base + '/process');
+      if (finished.type === 'render' && step === 'process') goHash(base + '/upload');
+    }
+    const message = { login: 'BlackBear session saved.', download: 'Download complete.', analyze: 'Ready to review your edits.', upload: 'Upload complete.', render: 'Your video is ready to share.' }[finished.type];
+    showGlobalAlert(here ? '' : message || 'Task complete.', 'ok');
+  } else if (finished.status === 'failed') showGlobalAlert(jobMessage(finished), 'err');
+  else if (finished.status === 'cancelled') showGlobalAlert(finished.label + ' cancelled', 'warn');
+}
+
+function applyState(data, force = false) {
+  const wasBusy = isStudioBusy();
+  const oldJob = appState.activeJob?.id;
+  const missed = (data.recentJobs || []).filter(job => !finishedIds.has(job.id)).reverse();
+  for (const job of missed) finishJob(job);
+  stateVersion++;
+  appState = Object.assign({}, appState, data);
+  const refreshPage = awaitingSnapshot && parseRoute().page !== 'game';
+  awaitingSnapshot = false;
+  if (force || refreshPage || missed.length || wasBusy !== isStudioBusy() || oldJob !== appState.activeJob?.id) render();
+  else {
+    updateTopBar();
+    renderUpdateBanner();
+  }
+}
+
+async function fetchState(signal) {
+  const version = stateVersion;
+  const data = await apiGet('/api/state', signal);
+  if (version === stateVersion) applyState(data, true);
+}
+
+async function checkJob() {
+  const id = appState.activeJob?.id;
+  if (!id || checkingJob) return;
+  checkingJob = true;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const status = await apiGet('/api/jobs/status', controller.signal);
+    if (appState.activeJob?.id === id && status.id !== id) await fetchState(controller.signal);
+  } catch {
+    // A temporary disconnection is retried on the next tick.
+  } finally {
+    clearTimeout(timer);
+    checkingJob = false;
+  }
 }
 
 async function fetchGameDetail(id, signal) {
   const d = await apiGet('/api/games/' + encodeURIComponent(id), signal);
   if (!d?.summary || signal?.aborted) throw new Error('Game details did not load.');
+  if (previousChapters.has(id)) {
+    if (previousChapters.get(id) !== d.chaptersText && gameFormState[id]?.upload) {
+      delete gameFormState[id].upload.chaptersText;
+    }
+    previousChapters.delete(id);
+  }
   gameDetailsCache[id] = d;
   return d;
 }
@@ -1122,10 +1211,11 @@ window.startQuickDownload = async function(target, headed = false, prepare = tru
   try {
     showGlobalAlert('');
     const d = await apiPost('/api/games/download', { ...editingPreferences(readChoice('foundry-edit')), target, headed, prepare });
-    if (d.job) appState.activeJob = d.job;
+    acceptJob(d.job);
     updateTopBar();
     gameLink = '';
-    goHash('#/game/' + encodeURIComponent(d.watchId) + '/download');
+    const done = appState.recentJobs.some(job => job.id === d.job?.id && job.status === 'succeeded');
+    goHash('#/game/' + encodeURIComponent(d.watchId) + (done ? '/process' : '/download'));
   } catch (err) {
     showGlobalAlert(err.message, 'err');
   }
@@ -1269,7 +1359,9 @@ function renderDashboard() {
   const available = team && !showAllGames ? all.filter(mine) : all;
   const syncBusy = appState.busy?.kind === 'sync';
   const active = appState.activeJob;
-  const featured = local.find(g => g.id === active?.gameId) || local.find(g => !g.steps.upload);
+  const featured = local.find(g => g.id === active?.gameId) || local
+    .filter(g => !g.steps.upload)
+    .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))[0];
   function localRow(g, hero) {
     const stage = g.steps;
     const tracking = active?.gameId === g.id;
@@ -1289,7 +1381,6 @@ function renderDashboard() {
       (stage.upload && !tracking && g.youtubeUrl ? '<a class="btn sm" href="' + esc(g.youtubeUrl) + '" target="_blank" rel="noopener noreferrer">Watch on YouTube ↗</a>' : '') +
       '<a class="btn ' + (hero ? 'primary' : 'sm') + '" href="#/game/' + encodeURIComponent(g.id) + '/' + tab + '">' + action + ICONS.arrowRight + '</a></div>';
   }
-  const remaining = local.filter(g => g !== featured);
   const rows = groupedGames(team || showAllGames || terms.length ? available : available.slice(0, 5), g =>
     '<div class="game-row"><div class="match-line">' + matchupArt(g) +
     '<div><a class="game-title" href="#/game/' + encodeURIComponent(g.blackbearId) + '/download"><strong>' + esc(g.away) + ' vs. ' + esc(g.home) + '</strong></a>' + (g.isNew ? '<span class="new-badge">New</span>' : '') + '<div class="sub">' +
@@ -1317,8 +1408,8 @@ function renderDashboard() {
       (team || (!terms.length && all.length > 5) ? '<button class="sm" onclick="showAllGames=!showAllGames;renderDashboard()">' + (showAllGames ? (team ? 'Show my team' : 'Show fewer') : 'Show all games') + '</button>' : '') + '</div>' +
     (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (terms.length ? 'No available games match this search.' : appState.siteGamesError && !all.length ? 'League games are unavailable. Sync BlackBear TV or paste a link above.' : 'No new games here. Try syncing BlackBear TV or paste a link above.') + '</p>') +
     '</section>' +
-    (remaining.length ? '<section><h2>My games</h2><div class="card card-flush">' + groupedGames(remaining.slice(0,showAllLocal || terms.length ? remaining.length : 5),g=>localRow(g,false)) + '</div>' +
-      (!terms.length && remaining.length > 5 ? '<button class="sm more" onclick="showAllLocal=!showAllLocal;renderDashboard()">' + (showAllLocal ? 'Show fewer' : 'View all saved games') + '</button>' : '') + '</section>' : '') + '</section>';
+    (local.length ? '<section id="myGames"><h2>My games</h2><div class="card card-flush">' + groupedGames(local.slice(0,showAllLocal || terms.length ? local.length : 5),g=>localRow(g,false)) + '</div>' +
+      (!terms.length && local.length > 5 ? '<button class="sm more" onclick="showAllLocal=!showAllLocal;renderDashboard()">' + (showAllLocal ? 'Show fewer' : 'View all saved games') + '</button>' : '') + '</section>' : '') + '</section>';
   document.getElementById('prepareGame').checked = prepare;
   document.getElementById('chkNewHeaded').checked = headed;
   if (expanded) document.querySelector('.game-entry details').open = true;
@@ -1654,7 +1745,7 @@ window.runDownloadStep = async function(id) {
     const target = document.getElementById('dlUrlInput').value.trim() || id;
     const headed = document.getElementById('chkDlHeaded').checked;
     const d = await apiPost('/api/games/download', { target, headed });
-    if (d.job) appState.activeJob = d.job;
+    acceptJob(d.job);
     updateTopBar();
     updateLiveJobDom(d.job);
     render();
@@ -1693,7 +1784,7 @@ window.runAnalyzeStep = async function(id) {
       ...prefs,
       forceFallback: proc.forceFallback,
     });
-    if (d.job) appState.activeJob = d.job;
+    acceptJob(d.job);
     updateTopBar();
     render();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
@@ -1715,7 +1806,7 @@ window.runRenderStep = async function(id) {
     if (d.plan && gameDetailsCache[id]) {
       gameDetailsCache[id].plan = d.plan;
     }
-    if (d.job) appState.activeJob = d.job;
+    acceptJob(d.job);
     updateTopBar();
     render();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
@@ -1872,7 +1963,7 @@ window.runUploadStep = async function(id) {
       if (typeof d.chaptersText === 'string') gameDetailsCache[id].chaptersText = d.chaptersText;
       if (Array.isArray(d.chapters)) gameDetailsCache[id].chapters = d.chapters;
     }
-    if (d.job) appState.activeJob = d.job;
+    acceptJob(d.job);
     updateTopBar();
     render();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
@@ -2185,7 +2276,7 @@ window.saveYtClientPath = async function() {
 window.startBbLogin = async function() {
   try {
     const d = await apiPost('/api/setup/login', {});
-    if (d.job) appState.activeJob = d.job;
+    acceptJob(d.job);
     updateTopBar();
     render();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
@@ -2194,7 +2285,7 @@ window.startBbLogin = async function() {
 window.startYtAuth = async function() {
   try {
     const d = await apiPost('/api/setup/yt-auth', {});
-    if (d.job) appState.activeJob = d.job;
+    acceptJob(d.job);
     updateTopBar();
     render();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
@@ -2211,7 +2302,7 @@ function render() {
     activeGameId = null;
     renderSetup();
   } else if (route.page === 'game') {
-    renderGameWizard(route.id, route.step);
+    return renderGameWizard(route.id, route.step);
   } else {
     activeGameId = null;
     renderDashboard();
@@ -2224,15 +2315,8 @@ function connectSse() {
   es.onerror = () => { sseConnected = false; updateTopBar(); };
   es.addEventListener('state', (e) => {
     try {
-      const wasBusy = isStudioBusy();
-      const data = JSON.parse(e.data);
-      appState = Object.assign({}, appState, data);
-      updateTopBar();
-      renderUpdateBanner();
-      if (isStudioBusy() !== wasBusy || (pendingLogin && welcomeStep === 2 && !isStudioBusy())) {
-        render();
-      }
-    } catch {}
+      applyState(JSON.parse(e.data));
+    } catch (err) { console.warn('Could not apply Studio state', err); }
   });
   es.addEventListener('update-progress', (e) => {
     try {
@@ -2247,7 +2331,7 @@ function connectSse() {
   });
   es.addEventListener('job-started', (e) => {
     try {
-      appState.activeJob = JSON.parse(e.data);
+      acceptJob(JSON.parse(e.data));
       updateTopBar();
       updateLiveJobDom(appState.activeJob);
     } catch {}
@@ -2275,56 +2359,12 @@ function connectSse() {
   });
   es.addEventListener('job-finished', async (e) => {
     try {
-      const finished = JSON.parse(e.data);
-      if (finished.type === 'login' && welcomeStep === 2) {
-        pendingLogin = null;
-        if (finished.status === 'succeeded') welcomeStep = 3;
-      }
-      const route = parseRoute();
-      if (finished.status === 'succeeded' && route.id === finished.gameId && route.page === 'game') {
-        const base = '#/game/' + encodeURIComponent(route.id);
-        if (finished.type === 'download' && route.step === 'download') goHash(base + '/process');
-        if (finished.type === 'render' && route.step === 'process') goHash(base + '/upload');
-      }
-      appState.activeJob = null;
-      if (appState.busy && appState.busy.kind === 'job') {
-        appState.busy = { busy: false, kind: null, label: 'Ready' };
-      }
-      updateTopBar();
-      appState.recentJobs = [finished].concat((appState.recentJobs || []).filter((j) => j.id !== finished.id)).slice(0, 10);
-      if (finished.gameId) {
-        const isChapterProducer = finished.type === 'analyze' || finished.type === 'render';
-        const prevChaptersText = gameDetailsCache[finished.gameId]?.chaptersText;
-        delete gameDetailsCache[finished.gameId];
-        if (isChapterProducer) {
-          snapshotCurrentStepForm();
-          let chaptersChanged = false;
-          if (typeof prevChaptersText === 'string') {
-            try {
-              const fresh = await fetchGameDetail(finished.gameId);
-              chaptersChanged = fresh.chaptersText !== prevChaptersText;
-            } catch {}
-          } else {
-            chaptersChanged = finished.status === 'succeeded' || finished.type === 'render';
-          }
-          if (chaptersChanged) {
-            if (gameFormState[finished.gameId]?.upload) {
-              delete gameFormState[finished.gameId].upload.chaptersText;
-            }
-            if (activeGameId === finished.gameId && activeStepTab === 'upload') {
-              activeGameId = null;
-            }
-          }
-        }
-      }
-      if (finished.status === 'succeeded') {
-        const message = { login: 'BlackBear session saved.', download: 'Download complete.', analyze: 'Ready to review your edits.', upload: 'Upload complete.', render: 'Your video is ready to share.' }[finished.type];
-        showGlobalAlert(route.id === finished.gameId && route.page === 'game' ? '' : message || 'Task complete.', 'ok');
-      }
-      else if (finished.status === 'failed') showGlobalAlert(jobMessage(finished), 'err');
-      else if (finished.status === 'cancelled') showGlobalAlert(finished.label + ' cancelled', 'warn');
-      await fetchState();
-    } catch {}
+      const job = JSON.parse(e.data);
+      if (finishedIds.has(job.id)) return;
+      finishJob(job);
+      awaitingSnapshot = true;
+      await render();
+    } catch (err) { console.warn('Could not update the job view', err); }
   });
 }
 
@@ -2346,6 +2386,9 @@ document.getElementById('btnShutdown').addEventListener('click', async () => {
 });
 
 window.addEventListener('hashchange', render);
+window.addEventListener('focus', checkJob);
+window.addEventListener('pageshow', checkJob);
+if (typeof setInterval === 'function') setInterval(checkJob, 3000);
 connectSse();
 render();
 </script>

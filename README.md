@@ -153,7 +153,7 @@ npm start
 
 Studio keeps a local copy of both schedules. When you open Games with a saved BlackBear login, Studio checks Jersey Shore and Howell if the last successful sync was at least six hours ago. **Sync BlackBear TV** checks immediately (up to 180 days and 300 events per rink). After the initial sync, newly discovered games show **New** for seven days. **Refresh league games** updates the league IDs used by advanced stats. You can download without a league ID.
 
-The progress bar tracks **Downloaded**, **Edited** and **Uploaded** for each saved game. Select a saved game’s name to open step 1 or use its action button to resume. To add a game, paste a BlackBear link or ID above **Available games**. Under **Download options**, uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
+**Continue where you left off** is a shortcut to the active or most recently updated unfinished game. The same game stays in **My games**. The progress bar tracks **Downloaded**, **Edited** and **Uploaded** for each saved game. Select a saved game’s name to open step 1 or use its action button to resume. To add a game, paste a BlackBear link or ID above **Available games**. Under **Download options**, uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
 
 If a game stays on **Loading game**, Studio retries once after five seconds. Select **Reload game** to try again without refreshing the whole page.
 

@@ -54,6 +54,20 @@ try {
   browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1200, height: 860 } });
   page.setDefaultTimeout(5000);
+  const interruptEvents = process.argv.includes('--interrupt-events');
+  // Drop individual events or disconnect the stream to exercise completion recovery.
+  if (interruptEvents) await page.addInitScript(() => {
+    const NativeSource = window.EventSource;
+    window.EventSource = class extends NativeSource {
+      constructor(...args) { super(...args); window.testStream = this; }
+      addEventListener(type, listener, options) {
+        super.addEventListener(type, event => {
+          if (type === 'job-finished' && window.dropFinish) return;
+          listener(event);
+        }, options);
+      }
+    };
+  });
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
   await page.route('**/*', route => {
@@ -141,6 +155,7 @@ try {
   fs.writeFileSync(base + '.plan.json', JSON.stringify({
     duration: 3000, transitionSec: 1, goals: [{ rawTime: 310, team: 'Whalers' }, { rawTime: 315, team: 'Reapers' }], segments: [{ start: 80, end: 950 }, { start: 1030, end: 1850 }, { start: 2010, end: 2910 }],
   }));
+  if (interruptEvents) await page.evaluate(() => { window.dropFinish = true; });
   jobs.finish('analyze');
   await page.getByText('Re-analyze video').waitFor();
   await screen('review');
@@ -207,9 +222,12 @@ try {
   assert.equal(await page.evaluate(() => 'endBlurSec' in JSON.parse(localStorage.getItem('foundry-edit'))), false);
   await page.waitForFunction(() => document.querySelector('#btnShutdown').disabled);
   fs.writeFileSync(base + '.edited.mp4', '');
+  if (interruptEvents) await page.evaluate(() => window.testStream.close());
   jobs.finish('render');
-  await page.waitForURL('**/#/game/701/upload');
+  await page.waitForURL('**/#/game/701/upload', { timeout: 8000 });
   await page.getByText('Your game is ready').waitFor();
+  assert.equal(await page.locator('#wizardJobHost .progress-wrap').count(), 0);
+  assert.equal(await page.locator('#btnShutdown').isDisabled(), false);
   assert.equal(jobs.active, null);
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('foundry-edit')).transitionSec), '0.75');
   const response = page.waitForResponse(r => r.url().endsWith('/reveal-video'));
@@ -226,6 +244,7 @@ try {
   assert.equal(await page.locator('.featured .game-progress .complete').count(), 2);
   let calls = 0;
   await page.route('**/api/games/701', route => ++calls === 1 ? undefined : route.continue());
+  fs.writeFileSync(path.join(rootDir, 'downloads', '899.mp4'), '');
   fs.writeFileSync(path.join(rootDir, 'downloads', '899.meta.json'), JSON.stringify({
     date: '2026-11-18', leftTeam: 'Whalers', rightTeam: 'Kodiaks', youtubeVideoId: 'zYXWvuTsRqP',
   }));
@@ -233,6 +252,9 @@ try {
   assert.equal(await page.getByText('Watch on YouTube', { exact: false }).getAttribute('href'), 'https://www.youtube.com/watch?v=zYXWvuTsRqP');
   await page.getByText('November 2026', { exact: true }).waitFor();
   assert.equal(syncCount, 2);
+  assert.equal(await page.locator('#myGames .game-row').count(), 2);
+  assert.equal(await page.locator('#myGames a[href="#/game/701/download"]').count(), 1);
+  assert.equal(await page.locator('#myGames a[href="#/game/899/download"]').count(), 1);
   await page.locator('.featured h2 a').click();
   await page.waitForURL('**/#/game/701/download');
   await page.waitForSelector('#dlUrlInput', { timeout: 11000 });

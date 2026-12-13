@@ -934,6 +934,12 @@ export async function startStudioServer({
     }
 
     // State & Setup GET endpoints
+    // A lightweight check while a job is running avoids repeatedly scanning the library.
+    if (req.method === 'GET' && pathname === '/api/jobs/status') {
+      const { activeJob } = jobManager.getSnapshot();
+      sendJson(res, 200, { id: activeJob?.id ?? null });
+      return;
+    }
     if (req.method === 'GET' && pathname === '/api/state') {
       sendJson(res, 200, buildAppState());
       return;

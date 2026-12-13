@@ -87,6 +87,8 @@ function encodePowerShellScript(script) {
 }
 
 const WIN32_FOREGROUND_PS = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 if (-not ([System.Management.Automation.PSTypeName]'FoundryWin32').Type) {
   Add-Type -TypeDefinition @'
 using System;
@@ -98,6 +100,12 @@ public static class FoundryWin32 {
 
   [DllImport("user32.dll")]
   public static extern bool IsIconic(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern bool IsWindowVisible(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
   [DllImport("user32.dll")]
   public static extern IntPtr GetForegroundWindow();
@@ -120,8 +128,13 @@ public static class FoundryWin32 {
   [DllImport("user32.dll")]
   public static extern bool SetForegroundWindow(IntPtr hWnd);
 
+  [DllImport("user32.dll", CharSet = CharSet.Auto)]
+  public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
   public static void BringToFront(IntPtr hWnd) {
     if (hWnd == IntPtr.Zero) return;
+    IntPtr root = GetAncestor(hWnd, 2);
+    if (root != IntPtr.Zero) hWnd = root;
     if (IsIconic(hWnd)) {
       ShowWindow(hWnd, 9);
     } else {
@@ -139,6 +152,7 @@ public static class FoundryWin32 {
       SetWindowPos(hWnd, new IntPtr(-2), 0, 0, 0, 0, 0x0043);
       BringWindowToTop(hWnd);
       SetForegroundWindow(hWnd);
+      SwitchToThisWindow(hWnd, true);
     } finally {
       if (attached) {
         AttachThreadInput(curThread, fgThread, false);
@@ -147,6 +161,16 @@ public static class FoundryWin32 {
   }
 }
 '@
+}
+function New-FoundryOwner {
+  $o = New-Object System.Windows.Forms.Form
+  $o.TopMost = $true
+  $o.ShowInTaskbar = $false
+  $o.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+  $o.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+  $o.Size = New-Object System.Drawing.Size(1, 1)
+  $o.Opacity = 0
+  return $o
 }
 `.trim();
 
@@ -169,7 +193,8 @@ export function buildWindowsOpenFolderScript() {
     '        try {',
     '          $loc = norm(([System.Uri]$url).LocalPath)',
     '          if ($loc.Equals($targetNorm, [System.StringComparison]::OrdinalIgnoreCase)) {',
-    '            return [IntPtr]([int64]$w.HWND)',
+    '            $h = [IntPtr]([int64]$w.HWND)',
+    '            if ([FoundryWin32]::IsWindowVisible($h)) { return $h }',
     '          }',
     '        } catch {}',
     '      }',
@@ -180,7 +205,7 @@ export function buildWindowsOpenFolderScript() {
     '$target = norm($env:FOUNDRY_OPEN_DIR)',
     '$hwnd = Find-ExplorerHwnd $target',
     'if ($hwnd -eq [IntPtr]::Zero) {',
-    '  Start-Process explorer.exe -ArgumentList $target | Out-Null',
+    '  Start-Process -FilePath "explorer.exe" -ArgumentList (\'"\' + $target.Replace(\'"\', \'\') + \'"\') | Out-Null',
     '  for ($i = 0; $i -lt 40; $i++) {',
     '    Start-Sleep -Milliseconds 100',
     '    $hwnd = Find-ExplorerHwnd $target',
@@ -188,7 +213,16 @@ export function buildWindowsOpenFolderScript() {
     '  }',
     '}',
     'if ($hwnd -ne [IntPtr]::Zero) {',
-    '  [FoundryWin32]::BringToFront($hwnd)',
+    '  $owner = New-FoundryOwner',
+    '  try {',
+    '    $owner.Show()',
+    '    [FoundryWin32]::BringToFront($owner.Handle)',
+    '    $owner.Activate()',
+    '    [FoundryWin32]::BringToFront($hwnd)',
+    '  } finally {',
+    '    $owner.Close()',
+    '    $owner.Dispose()',
+    '  }',
     '}',
   ].join('\n');
 }
@@ -197,16 +231,8 @@ export function buildWindowsPickFolderScript() {
   return [
     WIN32_FOREGROUND_PS,
     '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
-    'Add-Type -AssemblyName System.Windows.Forms',
-    'Add-Type -AssemblyName System.Drawing',
     '[System.Windows.Forms.Application]::EnableVisualStyles()',
-    '$owner = New-Object System.Windows.Forms.Form',
-    '$owner.TopMost = $true',
-    '$owner.ShowInTaskbar = $false',
-    '$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None',
-    '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
-    '$owner.Size = New-Object System.Drawing.Size(1, 1)',
-    '$owner.Opacity = 0',
+    '$owner = New-FoundryOwner',
     '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
     "$d.Description = 'Select Videos Folder'",
     '$d.ShowNewFolderButton = $true',
@@ -232,7 +258,7 @@ export function openFolderInOs(dirPath) {
   let child;
   if (process.platform === 'win32') {
     const encoded = encodePowerShellScript(buildWindowsOpenFolderScript());
-    child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+    child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
       env: { ...process.env, FOUNDRY_OPEN_DIR: absDir },
       detached: true,
       stdio: 'ignore',

@@ -233,7 +233,7 @@ test('Multiple browser tabs and active jobs prevent idle shutdown, and secondary
   const jobManager = createControlledJobManager();
 
   let shutdownCount = 0;
-  const idleTimeoutMs = 180;
+  const idleTimeoutMs = 300;
 
   const studio = await startStudioServer({
     port: 0,
@@ -249,10 +249,21 @@ test('Multiple browser tabs and active jobs prevent idle shutdown, and secondary
     },
   });
 
+  const tab1Ctrl = new AbortController();
+  const tab2Ctrl = new AbortController();
+  const tab3Ctrl = new AbortController();
+
   t.after(async () => {
+    tab1Ctrl.abort();
+    tab2Ctrl.abort();
+    tab3Ctrl.abort();
     await studio.close();
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
+
+  // Connect main tab first so idle countdown cannot fire while ffprobe/session setup runs on CI
+  const tab1Res = await fetch(`${studio.url}api/events`, { signal: tab1Ctrl.signal });
+  assert.equal(tab1Res.status, 200);
 
   // Secondary HTML routes embed /api/presence tracking
   const reviewHtml = await (await fetch(`${studio.url}game/${id}/review-cuts`)).text();
@@ -264,12 +275,7 @@ test('Multiple browser tabs and active jobs prevent idle shutdown, and secondary
   const analyticsHtml = await (await fetch(`${studio.url}game/${id}/analytics/`)).text();
   assert.match(analyticsHtml, /\/api\/presence/);
 
-  // Open two tabs: main /api/events + secondary /api/presence
-  const tab1Ctrl = new AbortController();
-  const tab1Res = await fetch(`${studio.url}api/events`, { signal: tab1Ctrl.signal });
-  assert.equal(tab1Res.status, 200);
-
-  const tab2Ctrl = new AbortController();
+  // Open secondary tab (/api/presence) alongside main tab (/api/events)
   const tab2Res = await fetch(`${studio.url}api/presence`, { signal: tab2Ctrl.signal });
   assert.equal(tab2Res.status, 200);
 
@@ -278,33 +284,32 @@ test('Multiple browser tabs and active jobs prevent idle shutdown, and secondary
 
   // Close tab 1 -> tab 2 remains connected, so Studio must stay alive past idleTimeoutMs
   tab1Ctrl.abort();
-  await new Promise((r) => setTimeout(r, 240));
+  await new Promise((r) => setTimeout(r, 400));
   assert.equal(studio.getConnectedTabCount(), 1);
   assert.equal(shutdownCount, 0);
 
   // Close tab 2 -> starts countdown, then reopen tab 3 before idleTimeoutMs to cancel countdown
   tab2Ctrl.abort();
-  await new Promise((r) => setTimeout(r, 70));
-  const tab3Ctrl = new AbortController();
+  await new Promise((r) => setTimeout(r, 100));
   const tab3Res = await fetch(`${studio.url}api/presence`, { signal: tab3Ctrl.signal });
   assert.equal(tab3Res.status, 200);
-  await new Promise((r) => setTimeout(r, 180));
+  await new Promise((r) => setTimeout(r, 300));
   assert.equal(shutdownCount, 0);
 
   // Start an active job and close tab 3 -> active job must block idle shutdown
   jobManager.start({ type: 'download', gameId: id, label: 'Download Job' });
   tab3Ctrl.abort();
-  await new Promise((r) => setTimeout(r, 240));
+  await new Promise((r) => setTimeout(r, 400));
   assert.equal(studio.getConnectedTabCount(), 0);
   assert.equal(shutdownCount, 0);
 
   // Finish job -> starts a fresh full idleTimeoutMs countdown (should not shut down immediately)
   jobManager.finishActive('succeeded');
-  await new Promise((r) => setTimeout(r, 80));
+  await new Promise((r) => setTimeout(r, 100));
   assert.equal(shutdownCount, 0);
 
   // Wait past the fresh countdown -> Studio shuts down cleanly
-  await new Promise((r) => setTimeout(r, 180));
+  await new Promise((r) => setTimeout(r, 350));
   assert.equal(shutdownCount, 1);
 });
 

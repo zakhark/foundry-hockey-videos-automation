@@ -307,6 +307,17 @@ try {
   await page.locator('#myGames a[href="#/game/701/download"]').click();
   await page.waitForSelector('#dlUrlInput');
   assert.equal(await page.locator('.step-tab.done').count(), 1);
+  await page.locator('#navSetup').click();
+  await page.getByRole('heading', { name: 'YouTube OAuth (optional)' }).waitFor();
+  await page.waitForSelector('#ytAuthBtn:disabled');
+  const chooseJson = data => page.setInputFiles('#ytClientFile', {
+    name: 'client.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)),
+  });
+  await chooseJson({});
+  await page.getByText(/missing client_id/).waitFor();
+  await chooseJson({ installed: { client_id: 'demo', client_secret: 'dummy' } });
+  await page.waitForSelector('#ytAuthBtn:enabled');
+  await page.getByText(/Ready to authorize/).waitFor();
   assert.deepEqual(errors, []);
   assert.deepEqual(regressions, []);
   console.log('Guided Studio browser smoke test passed');

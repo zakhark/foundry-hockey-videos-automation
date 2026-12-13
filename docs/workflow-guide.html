@@ -1666,7 +1666,7 @@ npx playwright install chromium</pre>
             <li>Launch <strong>Foundry Hockey Studio</strong> via your Desktop shortcut (Windows) or <code translate="no">npm start</code> (source), then open the <strong>Settings</strong> tab to check binary health and FFmpeg <code translate="no">drawtext</code> support.</li>
             <li>Select your default <strong>Team</strong> (<code translate="no">TEAM_NAME</code> in <code translate="no">.env</code>) and optionally set a custom <strong>Videos folder</strong> (<code translate="no">VIDEOS_DIR</code>) using <strong>Browse…</strong>, <strong>Reset</strong>, and <strong>Save changes</strong>; click <strong>Open Videos Folder</strong> (here or in the system tray) anytime to view files.</li>
             <li>Click <strong>Open BlackBear login</strong> once to sign in and store cookies in <code translate="no">.auth/browser-profile/</code>.</li>
-            <li><em>Optional (for API upload only):</em> Save your Google OAuth Desktop JSON to <code translate="no">.auth/youtube-client.json</code> and click <strong>Authorize YouTube</strong> — or skip OAuth completely and use <strong>Upload in browser</strong> in Stage 4B.</li>
+            <li><em>Optional (for API upload only):</em> Under <strong>YouTube OAuth (optional)</strong>, select your Google OAuth Desktop client JSON file and click <strong>Authorize YouTube</strong> — or skip OAuth completely and use <strong>Upload in browser</strong> in Stage 4B.</li>
             <li><em>Optional:</em> Configure Gemini, OpenRouter, or Z.ai keys in <code translate="no">.auth/ai.json</code> for AI fallback and goal tagging.</li>
           </ul>
         </div>
@@ -1696,13 +1696,13 @@ npm run yt-auth</pre>
           <img class="shot-img" src="screenshots/studio-setup.png" width="1200" height="860" loading="lazy" alt="Settings with team selection, videos folder, accounts and system health" />
           <button type="button" class="shot-pin" data-callout="1" style="left:19%;top:41%" aria-label="Callout 1: Select team and save changes">1</button>
           <button type="button" class="shot-pin" data-callout="2" style="left:82%;top:38%" aria-label="Callout 2: Open BlackBear login">2</button>
-          <button type="button" class="shot-pin" data-callout="3" style="left:84%;top:44%" aria-label="Callout 3: Install YouTube OAuth JSON and authorize">3</button>
+          <button type="button" class="shot-pin" data-callout="3" style="left:83%;top:55%" aria-label="Callout 3: Install YouTube OAuth JSON and authorize">3</button>
           <button type="button" class="shot-pin" data-callout="4" style="left:25%;top:89%" aria-label="Callout 4: Verify installed dependencies including drawtext">4</button>
         </div>
         <ol class="shot-legend">
           <li class="shot-legend-item" data-callout="1"><span class="legend-num">1</span><span>Under <strong>General preferences</strong>, pick your default <strong>Team</strong> (and optional custom <strong>Videos folder</strong>), then click <strong>Save changes</strong>.</span></li>
           <li class="shot-legend-item" data-callout="2"><span class="legend-num">2</span><span>Click <strong>Open BlackBear login</strong> once to sign in and cache cookies.</span></li>
-          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span><em>Optional (API upload only):</em> Paste your Google OAuth JSON path, click <strong>Install JSON</strong>, then <strong>Authorize YouTube</strong> (manual browser upload needs no setup).</span></li>
+          <li class="shot-legend-item" data-callout="3"><span class="legend-num">3</span><span><em>Optional (API upload only):</em> Click <strong>Choose JSON file</strong>, select your Google OAuth Desktop client file, then click <strong>Authorize YouTube</strong> (manual browser upload needs no setup).</span></li>
           <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Open <strong>System health</strong> to check installation details.</span></li>
         </ol>
       </figure>

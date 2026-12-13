@@ -2109,14 +2109,12 @@ function renderSetup(preserveEdits = false) {
   // fields in the DOM only, including focus and selection, without persisting credentials.
   const view = document.getElementById('mainView');
   const previous = preserveEdits && document.getElementById('setupTeamSel')
-    ? Array.from(view.querySelectorAll('input[id],select[id]')) : [];
+    ? Array.from(view.querySelectorAll('input[id]:not([type=file]),select[id]')) : [];
   const focused = document.activeElement;
   const expanded = previous.filter(field => field.closest('details')?.open).map(field => field.id);
   const s = appState.setup || {};
   const deps = s.dependencies || {};
   const hints = s.installHints || {};
-  const isMac = s.platform === 'darwin';
-  const ytClientPlaceholder = isMac ? '~/Downloads/client_secret_xxx.json' : 'C:\\\\Users\\\\...\\\\client_secret_xxx.json';
   const ffmpegDetail = deps.ffmpeg?.ok
     ? deps.ffmpeg.path + ' (drawtext supported)'
     : deps.ffmpeg?.path && deps.ffmpeg?.hasDrawtext === false
@@ -2163,7 +2161,8 @@ function renderSetup(preserveEdits = false) {
   const u = appState.update || {};
   const uInfo = u.info || {};
   const aiConfiguredCount = (s.aiConfig?.providers || []).filter((p) => p.hasKey).length;
-  const hasYtAny = Boolean(s.youtubeClient?.ok || s.youtubeToken?.ok);
+  const ytReady = s.youtubeClient?.ok;
+  const ytSaved = ytReady && s.youtubeToken?.ok;
   const appVer = appState.appVersion || s.appVersion || '0.2.1';
   const modeLabel = (appState.packaged || s.packaged) ? 'Windows Desktop App' : 'Local Studio';
   const dataPathDisplay = appState.dataDir || s.dataDir || s.rootDir || '';
@@ -2217,17 +2216,17 @@ function renderSetup(preserveEdits = false) {
           '<div class="row-flex" style="gap:8px"><span style="font-weight:500">BlackBear TV</span><span class="status-inline"><span class="dot ' + (s.blackbearLogin?.ok ? '' : 'off') + '"></span>' + (s.blackbearLogin?.ok ? 'Browser profile saved' : 'No saved profile') + '</span></div>' +
           '<button type="button" class="sm" onclick="startBbLogin()" ' + (busy ? 'disabled' : '') + '>' + (s.blackbearLogin?.ok ? 'Sign in again' : 'Open BlackBear login') + '</button>' +
         '</div>' +
-        '<details' + (hasYtAny ? ' open' : '') + '>' +
-          '<summary style="cursor:pointer;font-size:13px;font-weight:500;color:var(--text-2);margin-bottom:10px">Optional: Automatic API upload (Google Cloud OAuth)</summary>' +
-          '<div class="row-flex" style="justify-content:space-between;margin-bottom:6px">' +
-            '<div class="row-flex" style="gap:12px"><span style="font-weight:500">YouTube OAuth</span><span class="meta-line">Client: ' + (s.youtubeClient?.ok ? 'OK' : 'Missing') + ' · Token: ' + (s.youtubeToken?.ok ? 'OK' : 'Missing') + '</span></div>' +
-            '<button type="button" class="sm" onclick="startYtAuth()" ' + (!s.youtubeClient?.ok || busy ? 'disabled' : '') + '>' + (s.youtubeToken?.ok ? 'Re-auth YouTube' : 'Authorize YouTube') + '</button>' +
-          '</div>' +
-          '<div class="sub" style="margin-bottom:14px">Only needed for direct API uploads. Uploading manually via browser in Step 3 works with zero Google Cloud setup.</div>' +
-          '<div class="field" style="margin-bottom:0"><label for="ytClientPath">Google Desktop OAuth JSON path (.auth/youtube-client.json)</label>' +
-            '<div class="row-flex" style="gap:8px"><input id="ytClientPath" type="text" placeholder="' + ytClientPlaceholder + '" style="flex:1" /><button type="button" class="sm" onclick="saveYtClientPath()">Install JSON</button></div>' +
-          '</div>' +
-        '</details>' +
+      '<h3 style="margin-top:24px">YouTube OAuth (optional)</h3>' +
+      '<p class="sub">Only needed to upload directly from Studio. You can always upload manually in YouTube Studio.</p>' +
+      '<div class="row-flex" style="justify-content:space-between;margin-bottom:12px">' +
+        '<span>1. Google OAuth client JSON (Desktop app)</span>' +
+        '<input hidden id="ytClientFile" type="file" accept=".json,application/json" onchange="installYtClient(this)" />' +
+        '<button type="button" class="sm" onclick="document.getElementById(&quot;ytClientFile&quot;).click()" ' + (busy ? 'disabled' : '') + '>' + (ytReady ? 'Replace JSON' : 'Choose JSON file') + '</button>' +
+      '</div>' +
+      '<div class="row-flex" style="justify-content:space-between">' +
+        '<span>2. YouTube account · ' + (ytSaved ? 'Authorization saved' : ytReady ? 'Ready to authorize' : 'Choose a file first') + '</span>' +
+        '<button id="ytAuthBtn" type="button" class="sm" onclick="startYtAuth()" ' + (!ytReady || busy ? 'disabled' : '') + '>' + (ytSaved ? 'Reauthorize YouTube' : 'Authorize YouTube') + '</button>' +
+      '</div>' +
       '</div>' +
     '</div>' +
     '<div class="card">' +
@@ -2324,13 +2323,22 @@ window.saveSetupAi = async function() {
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
-window.saveYtClientPath = async function() {
+window.installYtClient = async function(input) {
+  const file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  if (file.size > 65536) return showGlobalAlert('Choose a Google Desktop OAuth JSON file under 64 KB.', 'err');
+  let clientJson;
   try {
-    const p = document.getElementById('ytClientPath').value.trim();
-    if (!p) { showGlobalAlert('Paste the path to your downloaded Google OAuth JSON', 'err'); return; }
-    await apiPost('/api/setup/youtube-client', { sourcePath: p });
+    clientJson = JSON.parse(await file.text());
+  } catch {
+    return showGlobalAlert('Could not read the file. Choose a Google Desktop OAuth JSON file.', 'err');
+  }
+  try {
+    await apiPost('/api/setup/youtube-client', { clientJson });
     await fetchState();
-    showGlobalAlert('Account details saved. Authorize YouTube next.', 'ok');
+    if (parseRoute().page === 'setup') renderSetup(true);
+    showGlobalAlert('OAuth client saved. Authorize YouTube next.', 'ok');
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 

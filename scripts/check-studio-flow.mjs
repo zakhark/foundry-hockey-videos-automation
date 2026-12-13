@@ -14,6 +14,12 @@ class DemoJobs extends JobManager {
     this.emit('job-started', this.serializeJob(this.active));
     return this.serializeJob(this.active);
   }
+  sendInput(id, data) {
+    assert.equal(id, this.active.id);
+    assert.equal(data, '\n');
+    this.finish('login');
+    return true;
+  }
   finish(type) {
     assert.equal(this.active?.type, type);
     const job = { ...this.active, status: 'succeeded', pct: 100 };
@@ -81,7 +87,7 @@ try {
   const profile = path.join(rootDir, '.auth', 'browser-profile');
   fs.mkdirSync(profile, { recursive: true });
   fs.writeFileSync(path.join(profile, 'fixture'), '');
-  jobs.finish('login');
+  await click('Signed in — save session');
   await page.waitForSelector('#setupVideosDir');
   await click('Show my games');
   await page.waitForSelector('[data-watch]');
@@ -108,6 +114,13 @@ try {
   assert.equal(await page.locator('[data-watch]').count(), 2);
   await search.fill('');
   await click('Show my team');
+  await page.getByRole('link', { name: 'Whalers vs. Reapers' }).click();
+  await page.waitForURL('**/#/game/701/download');
+  await page.waitForSelector('#dlUrlInput');
+  assert.equal(await page.inputValue('#dlUrlInput'), 'https://blackbearsports.tv/watch/701');
+  assert.equal(jobs.active, null);
+  await click('All games');
+  await page.waitForSelector('[data-watch]');
   await page.evaluate(() => localStorage.setItem('foundry-edit', JSON.stringify({
     postGameSec: '', endBlurSec: null, transitionSec: ' ', chapterLeadSec: '0',
   })));

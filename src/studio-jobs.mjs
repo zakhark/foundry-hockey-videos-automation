@@ -132,6 +132,7 @@ export function parseProgressFromLine(jobType, rawLine, context = {}) {
       return { pct: 50, phase: 'Waiting for browser sign-in', detail: line };
     }
     if (/Session saved|authorization complete|Saved refresh token/i.test(line)) {
+      if (jobType === 'login') return { pct: 95, phase: 'Finishing sign-in', detail: line };
       return { pct: 100, phase: 'Authorization saved', detail: line };
     }
     return null;
@@ -536,6 +537,10 @@ export class JobManager {
       detached: process.platform !== 'win32',
       windowsHide: true,
     });
+    // The browser may already have closed when Studio sends the final Enter.
+    proc.stdin?.on('error', err => {
+      if (err.code !== 'EPIPE' && err.code !== 'ECONNRESET') job.error = err.message;
+    });
     this._procs.set(jobId, proc);
 
     this.emit('job-started', this.serializeJob(job));
@@ -606,7 +611,8 @@ export class JobManager {
       } else if (code === 0) {
         job.status = 'succeeded';
         job.pct = 100;
-        if (!job.phase || job.phase === 'Starting...') job.phase = 'Complete';
+        if (job.type === 'login') job.phase = 'Session saved';
+        else if (!job.phase || job.phase === 'Starting...') job.phase = 'Complete';
       } else {
         job.status = 'failed';
         job.phase = `Failed (exit ${code})`;
@@ -646,10 +652,18 @@ export class JobManager {
   sendInput(jobId, data = '\n') {
     const targetId = jobId || this.active?.id;
     const proc = targetId ? this._procs.get(targetId) : null;
-    if (!proc || !proc.stdin || proc.stdin.destroyed) {
+    if (!proc?.stdin?.writable || proc.stdin.destroyed || proc.stdin.writableEnded) {
       return false;
     }
-    proc.stdin.write(String(data));
+    if (this.active?.type === 'login') {
+      // Login has one prompt. Deliver the answer and EOF together.
+      this.active.allowStdin = false;
+      this.active.phase = 'Saving session';
+      this.emit('job-progress', { jobId: targetId, phase: this.active.phase, allowStdin: false });
+      proc.stdin.end(String(data));
+    } else {
+      proc.stdin.write(String(data));
+    }
     return true;
   }
 

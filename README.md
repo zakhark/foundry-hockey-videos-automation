@@ -18,7 +18,7 @@ Automates your post-game hockey workflow from `blackbearsports.tv` to YouTube:
 2. **Run it:** Double-click the `.exe` and follow the installer.
    > *If Windows SmartScreen says "Windows protected your PC", click **More info → Run anyway** (the installer is open-source and not code-signed yet).*
 3. **Open Studio** from the desktop or Start menu. Choose your team, sign in to BlackBear TV and pick a folder for videos. You can revisit these choices in **Settings**.
-4. **Choose a game** and click **Download & prepare**. Studio finds periods and goals after downloading. You can close the tab while this runs. Windows can notify you when the edits are ready for review.
+4. **Choose a game**. Select the game name to open the Download step, or use **Download & prepare** to start immediately. Studio finds periods and goals after downloading. You can close the tab while this runs. Windows can notify you when the edits are ready for review.
 5. **Review cuts and goals**, save your changes and choose **Create final video**. The **Share** screen lets you preview the result and upload to YouTube. Sharing, goal analytics and data export are optional.
 
 ### Automatic Updates, Videos Folder & Tray Behavior
@@ -339,6 +339,7 @@ npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --tea
 - **Windows SmartScreen says "Windows protected your PC":** Click **More info → Run anyway** when launching the installer (the open-source Windows installer is not code-signed yet).
 - **Changed Videos folder (`VIDEOS_DIR`) and older games disappeared from the list:** Existing files remain in your previous Videos folder and are not moved automatically. Move the files manually into the new folder (or click **Reset** + **Save changes** to switch back).
 - **`npm run analytics` says analysis plan not found:** Generate `<id>.plan.json` first with `npm run process -- downloads/<id>.mp4 --analyze-only`.
+- **BlackBear sign-in** — After signing in, choose **Signed in — save session** in Studio. Wait for the browser to close and Studio to continue. **Browser profile saved** means a profile exists on disk. BlackBear may still require you to sign in again if the session has expired.
 - **Download finds no stream / login expired:** Run `npm run login` again to refresh your `blackbearsports.tv` session, or run `npm run download -- <url> --headed` to see what the player is doing.
 - **YouTube `Error 403: access_denied`:** Make sure your Google account is listed under **Google Auth Platform → Audience → Test users** in Google Cloud Console.
 - **Need to adjust a cut or goal timestamp:** Edit `downloads/<id>.plan.json`, then re-run:

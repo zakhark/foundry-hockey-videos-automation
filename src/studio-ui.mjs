@@ -541,8 +541,8 @@ export function buildStudioHtml(initialState = {}) {
   .game-progress { display:flex; gap:5px; margin-top:12px; font-size:12px; color:var(--muted); }
   .game-progress span { padding-top:5px; min-width:76px; border-top:4px solid var(--hairline-strong); }
   .game-progress .complete { color:var(--text-2); border-color:var(--ok); }
-  .game-row h2 a { color:inherit; }
-  .game-row h2 a:hover { color:var(--accent); text-decoration:underline; }
+  .game-row h2 a, .game-row .game-title { color:inherit; }
+  .game-row h2 a:hover, .game-row .game-title:hover { color:var(--accent); text-decoration:underline; }
   .game-entry { margin:24px 0; }
   .game-entry input[type=url], #newGameInput { flex:1; min-width:180px; }
   .game-entry summary { cursor:pointer; margin:10px 0; }
@@ -844,6 +844,8 @@ function jobMessage(job) {
     render: 'Your video is ready. Watch it below or open your videos folder.',
     upload: 'Your game is on YouTube.',
   })[job.type] || '';
+  if (job.type === 'login' && job.status === 'cancelled') return 'Last sign-in cancelled. Any previous session may still work. Try a download or sign in again.';
+  if (job.type === 'login' && job.status === 'running' && (!job.allowStdin || job.phase === 'Finishing sign-in')) return 'Saving the browser profile. Studio will continue automatically.';
   if (job.status === 'cancelled') return 'You can start this step again when you’re ready.';
   if (job.allowStdin) return 'Complete sign-in in the browser window, then save your session.';
   const elapsed = (Date.now() - Date.parse(job.startedAt)) / 1000;
@@ -854,6 +856,9 @@ function jobMessage(job) {
 
 function renderJobCardHtml(job) {
   if (!job) return '';
+  if (job.type === 'login' && job.status === 'cancelled') {
+    return '<div class="notice warn">' + esc(jobMessage(job)) + '</div>';
+  }
   const isRun = job.status === 'running' || job.status === 'cancelling';
   const pct = job.pct != null && Number.isFinite(Number(job.pct)) ? Math.max(0, Math.min(100, Number(job.pct))) : null;
   const cls = job.status === 'succeeded' ? 'ok' : job.status === 'failed' ? 'err' : job.status === 'cancelled' ? 'warn' : '';
@@ -878,7 +883,7 @@ function renderJobCardHtml(job) {
       actions.push('<a class="btn sm" href="#/game/' + encodeURIComponent(job.gameId) + '/process">Edit game</a>');
     }
   }
-  if (isRun && job.allowStdin) {
+  if (job.status === 'running' && job.allowStdin && job.phase !== 'Finishing sign-in') {
     actions.push('<button type="button" class="sm primary" onclick="sendJobEnter(\\'' + esc(job.id) + '\\')">Signed in — save session</button>');
   }
   if (isRun) {
@@ -912,7 +917,8 @@ function updateLiveJobDom(job) {
   if (!host) return;
 
   const existing = document.getElementById('jobBox_' + job.id);
-  if (!existing || existing.getAttribute('data-status') !== job.status) {
+  if (!existing || existing.getAttribute('data-status') !== job.status ||
+      (job.type === 'login' && (!job.allowStdin || job.phase === 'Finishing sign-in') && existing.querySelector('button.primary'))) {
     host.innerHTML = renderJobCardHtml(job);
     const freshPre = document.getElementById('jobLogPre_' + job.id);
     if (freshPre) freshPre.scrollTop = freshPre.scrollHeight;
@@ -1088,7 +1094,10 @@ window.saveQuickStartTeam = async function() {
 window.startQuickBbLogin = async function() {
   try {
     const d = await apiPost('/api/setup/login', {});
-    if (d.job) appState.activeJob = d.job;
+    if (d.job) {
+      appState.activeJob = d.job;
+      pendingLogin = d.job.id;
+    }
     updateTopBar();
     renderDashboard();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
@@ -1145,7 +1154,8 @@ window.refreshSiteGames = async function() {
   }
 };
 
-let welcomeStep = 0;
+let pendingLogin = BOOT.activeJob?.type === 'login' ? BOOT.activeJob.id : null;
+let welcomeStep = pendingLogin && !BOOT.games?.length ? 2 : 0;
 let gameLink = '';
 let showAllGames = false;
 let showAllLocal = false;
@@ -1222,6 +1232,11 @@ function renderDashboard() {
   const view = document.getElementById('mainView');
   const team = appState.setup?.envFile?.teamName || '';
   const signedIn = appState.setup?.blackbearLogin?.ok;
+  if (welcomeStep === 2 && pendingLogin && appState.recentJobs?.some(job =>
+    job.id === pendingLogin && job.status === 'succeeded')) {
+    welcomeStep = 3;
+    pendingLogin = null;
+  }
   const games = appState.games || [];
   if (welcomeStep || (!welcomeDone && !games.length && (!team || !signedIn))) {
     welcomeStep ||= !team ? 1 : 2;
@@ -1277,7 +1292,7 @@ function renderDashboard() {
   const remaining = local.filter(g => g !== featured);
   const rows = groupedGames(team || showAllGames || terms.length ? available : available.slice(0, 5), g =>
     '<div class="game-row"><div class="match-line">' + matchupArt(g) +
-    '<div><strong>' + esc(g.away) + ' vs. ' + esc(g.home) + '</strong>' + (g.isNew ? '<span class="new-badge">New</span>' : '') + '<div class="sub">' +
+    '<div><a class="game-title" href="#/game/' + encodeURIComponent(g.blackbearId) + '/download"><strong>' + esc(g.away) + ' vs. ' + esc(g.home) + '</strong></a>' + (g.isNew ? '<span class="new-badge">New</span>' : '') + '<div class="sub">' +
     esc(dateLabel(g.date)) + (mine(g) ? ' · Your team' : '') + '</div></div></div>' +
     '<button class="sm" data-watch="' + esc(g.watchUrl) + '" onclick="startQuickDownload(this.dataset.watch)" ' + busy + '>' +
     ICONS.download + 'Download &amp; prepare</button></div>');
@@ -2067,7 +2082,7 @@ function renderSetup() {
       '<div class="card">' +
         '<h3>Connected accounts</h3>' +
         '<div class="row-flex" style="justify-content:space-between;margin-bottom:16px">' +
-          '<div class="row-flex" style="gap:8px"><span style="font-weight:500">BlackBear TV</span><span class="status-inline"><span class="dot ' + (s.blackbearLogin?.ok ? '' : 'off') + '"></span>' + (s.blackbearLogin?.ok ? 'Signed in' : 'Not logged in') + '</span></div>' +
+          '<div class="row-flex" style="gap:8px"><span style="font-weight:500">BlackBear TV</span><span class="status-inline"><span class="dot ' + (s.blackbearLogin?.ok ? '' : 'off') + '"></span>' + (s.blackbearLogin?.ok ? 'Browser profile saved' : 'No saved profile') + '</span></div>' +
           '<button type="button" class="sm" onclick="startBbLogin()" ' + (busy ? 'disabled' : '') + '>' + (s.blackbearLogin?.ok ? 'Sign in again' : 'Open BlackBear login') + '</button>' +
         '</div>' +
         '<details' + (hasYtAny ? ' open' : '') + '>' +
@@ -2214,7 +2229,7 @@ function connectSse() {
       appState = Object.assign({}, appState, data);
       updateTopBar();
       renderUpdateBanner();
-      if (isStudioBusy() !== wasBusy) {
+      if (isStudioBusy() !== wasBusy || (pendingLogin && welcomeStep === 2 && !isStudioBusy())) {
         render();
       }
     } catch {}
@@ -2261,7 +2276,10 @@ function connectSse() {
   es.addEventListener('job-finished', async (e) => {
     try {
       const finished = JSON.parse(e.data);
-      if (finished.type === 'login' && finished.status === 'succeeded' && welcomeStep === 2) welcomeStep = 3;
+      if (finished.type === 'login' && welcomeStep === 2) {
+        pendingLogin = null;
+        if (finished.status === 'succeeded') welcomeStep = 3;
+      }
       const route = parseRoute();
       if (finished.status === 'succeeded' && route.id === finished.gameId && route.page === 'game') {
         const base = '#/game/' + encodeURIComponent(route.id);

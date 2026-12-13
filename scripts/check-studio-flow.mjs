@@ -30,12 +30,15 @@ const games = ['Reapers', 'Whalers', 'Flamingos', 'Kodiaks', 'Yellow Jackets', '
   away, home: i === 1 ? 'Reapers' : 'UnDucks', num: 60 - i, date: '2026-12-0' + (9 - i), blackbearId: 700 + i,
 }));
 let revealed, finishSync;
+let syncCount = 0;
 const syncGate = new Promise(resolve => { finishSync = resolve; });
 const studio = await startStudioServer({
   port: 0, rootDir, downloadsDir: path.join(rootDir, "downloads"),
   revealFileImpl: async file => { revealed = file; return { fallback: true }; },
   syncBlackBearImpl: async () => {
+    syncCount++;
     await syncGate;
+    if (syncCount === 1) return [games[1]];
     return [games[1], { away: 'Black Squadron', home: 'Reapers', date: '2026-12-07', blackbearId: 800, watchUrl: 'https://blackbearsports.tv/watch/800' }];
   }, openInBrowser: false, jobManager: jobs,
   fetchImpl: async () => Response.json({ schema: 'games-v1', season: 1, games }),
@@ -84,16 +87,26 @@ try {
   await page.waitForSelector('[data-watch]');
   assert.match(await page.locator('.game-row').first().innerText(), /Whalers/);
   assert.equal(await page.locator('[data-watch]').count(), 1);
-  await click('Sync BlackBear TV');
   await page.locator('#activeJobPill').filter({ hasText: 'Syncing BlackBear TV' }).waitFor();
   await page.locator('#navSetup').click();
   await page.waitForSelector('#pickVideosFolderBtn:disabled');
   await page.locator('#activeJobPill').click();
   await page.waitForSelector('#newGameInput');
+  assert.equal(syncCount, 1);
   finishSync();
+  await page.waitForSelector('#activeJobPill', { state: 'hidden' });
+  await click('Sync BlackBear TV');
   await page.getByText(/BlackBear TV found/).waitFor();
   await click('Show all games');
   assert.equal(await page.locator('[data-watch]').count(), 7);
+  assert.equal(await page.locator('.new-badge').count(), 1);
+  const search = page.locator('#librarySearch');
+  await search.pressSequentially('squadron');
+  assert.equal(await page.locator('[data-watch]').count(), 1);
+  assert.match(await page.locator('.game-row').innerText(), /Black Squadron/);
+  await search.fill('December 07');
+  assert.equal(await page.locator('[data-watch]').count(), 2);
+  await search.fill('');
   await click('Show my team');
   await page.evaluate(() => localStorage.setItem('foundry-edit', JSON.stringify({
     postGameSec: '', endBlurSec: null, transitionSec: ' ', chapterLeadSec: '0',
@@ -120,6 +133,32 @@ try {
   await screen('review');
   await click('Review cuts and goals');
   await page.waitForSelector('#goalCount');
+  if (process.argv.includes('--screenshots')) {
+    // Use illustrative rink artwork for the sample recording, never a user's video.
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.evaluate(() => {
+      document.querySelector('#filePath').textContent = '701.mp4';
+      const sample = document.querySelector('#vid');
+      const rink = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">' +
+        '<rect width="640" height="360" fill="#142c45"/><g fill="none" stroke="#568aaa" stroke-width="3">' +
+        '<rect x="32" y="36" width="576" height="288" rx="86"/><path d="M216 36V324M424 36V324M320 36V324"/>' +
+        '<circle cx="320" cy="180" r="50"/><circle cx="136" cy="110" r="40"/><circle cx="136" cy="250" r="40"/>' +
+        '<circle cx="504" cy="110" r="40"/><circle cx="504" cy="250" r="40"/></g>' +
+        '<text x="320" y="188" text-anchor="middle" fill="white" font-family="Segoe UI" font-size="22">Demo</text></svg>';
+      sample.poster = 'data:image/svg+xml,' + encodeURIComponent(rink);
+      const strip = document.querySelector('#filmstrip');
+      strip.style.cssText = 'display:flex; gap:2px; margin-top:16px; overflow:hidden; border-radius:6px';
+      for (let i = 0; i < 10; i++) {
+        const frame = new Image();
+        frame.src = sample.poster;
+        frame.style.width = '10%';
+        strip.appendChild(frame);
+      }
+    });
+    await page.waitForFunction(() => document.querySelector('#vid').offsetHeight > 300);
+    await screen('cuts');
+    await page.setViewportSize({ width: 1200, height: 860 });
+  }
   const markers = page.locator('.tl-goal');
   assert.equal(await markers.count(), 2);
   assert.notEqual((await markers.first().boundingBox()).y, (await markers.last().boundingBox()).y);
@@ -174,14 +213,20 @@ try {
   assert.equal(await page.locator('.featured .game-progress .complete').count(), 2);
   let calls = 0;
   await page.route('**/api/games/701', route => ++calls === 1 ? undefined : route.continue());
+  fs.writeFileSync(path.join(rootDir, 'downloads', '899.meta.json'), JSON.stringify({
+    date: '2026-11-18', leftTeam: 'Whalers', rightTeam: 'Kodiaks', youtubeVideoId: 'zYXWvuTsRqP',
+  }));
   await page.reload();
+  assert.equal(await page.getByText('Watch on YouTube', { exact: false }).getAttribute('href'), 'https://www.youtube.com/watch?v=zYXWvuTsRqP');
+  await page.getByText('November 2026', { exact: true }).waitFor();
+  assert.equal(syncCount, 2);
   await page.locator('.featured h2 a').click();
   await page.waitForURL('**/#/game/701/download');
   await page.waitForSelector('#dlUrlInput', { timeout: 11000 });
   assert.equal(calls, 2);
   await click('All games');
   await click('Show all games');
-  if (process.argv.includes('--screenshots')) await page.setViewportSize({ width: 1200, height: 1080 });
+  if (process.argv.includes('--screenshots')) await page.setViewportSize({ width: 1200, height: 1160 });
   await screen('library');
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);

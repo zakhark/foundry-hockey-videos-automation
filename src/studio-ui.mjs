@@ -479,9 +479,20 @@ export function buildStudioHtml(initialState = {}) {
   .manual-step-num { width: 20px; height: 20px; border-radius: 5px; display: inline-grid; place-items: center; font-family: var(--mono); font-size: 11px; background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent); flex-shrink: 0; }
   .done-overlay { position: fixed; inset: 0; background: var(--overlay-bg); display: none; place-items: center; text-align: center; z-index: 80; padding: 24px; }
   .match-line { display:flex; gap:16px; align-items:center; }
-  .crest { width:38px; height:42px; flex:none; display:grid; place-items:center; color:white; font:600 14px var(--font);
-    background:linear-gradient(145deg,hsl(var(--hue) 65% 40%),hsl(var(--hue) 72% 23%));
-    clip-path:polygon(50% 0,100% 12%,100% 65%,82% 84%,50% 100%,18% 84%,0 65%,0 12%); }
+  .match-art,.game-row video { width:94px; aspect-ratio:16/9; flex:none; border-radius:7px; object-fit:cover; overflow:hidden; }
+  .match-art { display:grid; place-items:center; color:#fff; background:linear-gradient(115deg,hsl(var(--away) 54% 34%) 49%,hsl(var(--home) 48% 22%) 50%); }
+  .match-art svg { width:88%; opacity:.8; }
+  .month-label { margin:0; padding:9px 22px; background:var(--deep); font-size:12px; font-weight:600; color:var(--muted); }
+  .new-badge { font-size:11px; font-weight:600; color:var(--ok); background:var(--ok-soft); padding:3px 7px; margin-left:6px; border-radius:6px; }
+  .library-tools { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+  #librarySearch { width:clamp(210px,26vw,320px); }
+  @media(max-width:600px) {
+    .library-tools,#librarySearch { width:100%; }
+    .game-row .match-line { gap:10px; flex-wrap:wrap; }
+    .match-art,.game-row video { width:68px; }
+    .game-row .match-line > div { flex:1; min-width:155px; }
+    .game-row .game-progress span { min-width:0; }
+  }
   .game-row .match-line strong { font-size:15px; }
   .game-row.featured { position:relative; isolation:isolate; overflow:hidden; }
   .featured .ice { position:absolute; width:400px; height:200px; right:8%; top:-28%; color:var(--accent); opacity:.09; z-index:-1; transform:rotate(-15deg); }
@@ -641,6 +652,7 @@ let appState = {
   freeGB: BOOT.freeGB,
   downloadsDir: BOOT.downloadsDir || '',
   games: BOOT.games || [],
+  library: BOOT.library || {},
   availableFromSite: BOOT.availableFromSite || [],
   siteGamesError: BOOT.siteGamesError || '',
   siteUrl: BOOT.siteUrl || '',
@@ -1110,13 +1122,16 @@ window.startQuickDownload = async function(target, headed = false, prepare = tru
   }
 };
 
-window.syncBlackBearGames = async function() {
+window.syncBlackBearGames = async function(automatic = false) {
   try {
-    showGlobalAlert('');
-    const result = await apiPost('/api/sync-blackbear', {});
+    if (!automatic) showGlobalAlert('');
+    const result = await apiPost('/api/sync-blackbear', { automatic });
+    if (result.skipped) return;
     await fetchState();
-    showGlobalAlert('BlackBear TV found ' + result.count + ' games across both rinks. Saved games and duplicates are hidden.', 'ok');
-  } catch (err) { showGlobalAlert(err.message, 'err'); }
+    if (!automatic) showGlobalAlert('BlackBear TV found ' + result.count + ' games across both rinks. Saved games and duplicates are hidden.', 'ok');
+  } catch (err) {
+    showGlobalAlert(automatic ? 'Showing saved listings. ' + err.message : err.message, automatic ? 'warn' : 'err');
+  }
 };
 
 window.refreshSiteGames = async function() {
@@ -1134,6 +1149,8 @@ let welcomeStep = 0;
 let gameLink = '';
 let showAllGames = false;
 let showAllLocal = false;
+let libraryQuery = '';
+let checkOnOpen = true;
 const welcomeKey = 'foundry-welcome-v1';
 let welcomeDone = Boolean(readChoice(welcomeKey));
 
@@ -1181,11 +1198,22 @@ window.finishWelcome = async function() {
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
-function teamCrest(name) {
-  const words = String(name || 'Game').trim().split(/ +/);
-  const initials = words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 2);
-  const hue = (appState.teams.indexOf(name) + 1) * 137 % 360;
-  return '<span aria-hidden="true" class="crest" style="--hue:' + hue + '">' + esc(initials.toUpperCase()) + '</span>';
+function matchupArt(game) {
+  const hue = name => (appState.teams.indexOf(name) + 1) * 137 % 360;
+  return '<span aria-hidden="true" class="match-art" style="--away:' + hue(game.away) + ';--home:' + hue(game.home) + '">' + rinkArt + '</span>';
+}
+
+function groupedGames(list, row) {
+  const groups = new Map();
+  for (const game of list) {
+    const key = /^[0-9]{4}-[0-9]{2}-/.test(game.date) ? game.date.slice(0, 7) : '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(game);
+  }
+  return [...groups.keys()].sort().reverse().map(key => {
+    const label = key ? new Date(key + '-01T12:00:00').toLocaleDateString('en-US', { month:'long', year:'numeric' }) : 'Date unknown';
+    return '<h3 class="month-label">' + esc(label) + '</h3>' + groups.get(key).map(row).join('');
+  }).join('');
 }
 
 const rinkArt = '<svg aria-hidden="true" class="ice" viewBox="0 0 400 200" stroke="currentColor" fill="none" stroke-width="3"><rect x="3" y="3" width="394" height="194" rx="55"/><path d="M130 4V196M270 4V196M200 4V196"/><circle cx="200" cy="100" r="32"/><circle cx="73" cy="56" r="28"/><circle cx="73" cy="144" r="28"/><circle cx="327" cy="56" r="28"/><circle cx="327" cy="144" r="28"/></svg>';
@@ -1204,11 +1232,25 @@ function renderDashboard() {
     if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(text)) return text;
     return new Date(text + 'T12:00:00').toLocaleDateString('en-US', { year:'numeric', month:'short', day:'numeric' });
   };
+  const oldSearch = document.getElementById('librarySearch');
+  const focused = oldSearch && document.activeElement === oldSearch;
+  const selection = focused ? oldSearch.selectionStart : null;
+  const prepare = document.getElementById('prepareGame')?.checked ?? true;
+  const headed = document.getElementById('chkNewHeaded')?.checked ?? false;
+  const expanded = document.querySelector('.game-entry details')?.open;
+  const terms = libraryQuery.toLowerCase().replace(/[,./]/g, '-').split(/[ -]+/).filter(Boolean);
+  const matches = g => {
+    const month = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(g.date)
+      ? new Date(g.date + 'T12:00:00').toLocaleDateString('en-US', { month:'long' }) : '';
+    const text = [g.teams, g.home, g.away, g.date, month, dateLabel(g.date), g.id, g.blackbearId].join(' ').toLowerCase();
+    return terms.every(term => text.includes(term));
+  };
   const mine = g => Boolean(team && [g.away, g.home].includes(team));
   const busy = isStudioBusy() ? 'disabled' : '';
   const byTeam = (a, b) => Number(mine(b)) - Number(mine(a));
-  const local = [...games].sort((a, b) => Number(a.steps.upload) - Number(b.steps.upload) || byTeam(a, b));
-  const all = [...appState.availableFromSite].sort((a, b) => byTeam(a, b) || String(b.date || '').localeCompare(a.date || ''));
+  const local = games.filter(matches).sort((a, b) => Number(a.steps.upload) - Number(b.steps.upload) ||
+    byTeam(a, b) || String(b.date || '').localeCompare(a.date || ''));
+  const all = appState.availableFromSite.filter(matches).sort((a, b) => String(b.date || '').localeCompare(a.date || ''));
   const available = team && !showAllGames ? all.filter(mine) : all;
   const syncBusy = appState.busy?.kind === 'sync';
   const active = appState.activeJob;
@@ -1223,23 +1265,29 @@ function renderDashboard() {
       stage.analyze && stage.download ? 'Review edits' : stage.download ? 'Find periods' : 'Download';
     const status = tracking ? active.label : stage.upload ? 'Shared' : stage.render ? 'Video ready' :
       stage.analyze && stage.download ? 'Ready to review' : stage.download ? 'Downloaded' : 'Waiting for video';
-    const thumbnail = hero && !tracking && stage.download && (g.files.edited.size || g.files.raw.size)
-      ? '<video muted playsinline aria-hidden="true" preload="metadata" onerror="this.hidden=true" src="/api/games/' + encodeURIComponent(g.id) + '/video?kind=' + (stage.render ? 'edited' : 'raw') + '#t=12"></video>' : '';
+    const thumbnail = !tracking && (stage.download || stage.render) && (g.files.edited.size || g.files.raw.size)
+      ? '<video muted playsinline aria-hidden="true" preload="none" onerror="this.hidden=true" data-thumb="/api/games/' + encodeURIComponent(g.id) + '/video?kind=' + (stage.render ? 'edited' : 'raw') + '#t=12"></video>' : '';
     return '<div class="game-row' + (hero ? ' featured' : '') + '">' + (hero ? rinkArt : '') +
       '<div class="match-line">' + thumbnail + '<div>' +
       (hero ? '<div class="eyebrow">' + (tracking ? 'In progress' : 'Continue where you left off') + '</div>' : '') +
       '<h2><a href="#/game/' + encodeURIComponent(g.id) + '/download">' + esc(g.teams) + '</a></h2><div class="sub">' + esc([dateLabel(g.date), status, g.counts?.planGoals ? g.counts.planGoals + ' goals' : ''].filter(Boolean).join(' · ')) + '</div><div class="game-progress">' + progress + '</div></div></div>' +
+      (stage.upload && !tracking && g.youtubeUrl ? '<a class="btn sm" href="' + esc(g.youtubeUrl) + '" target="_blank" rel="noopener noreferrer">Watch on YouTube ↗</a>' : '') +
       '<a class="btn ' + (hero ? 'primary' : 'sm') + '" href="#/game/' + encodeURIComponent(g.id) + '/' + tab + '">' + action + ICONS.arrowRight + '</a></div>';
   }
   const remaining = local.filter(g => g !== featured);
-  const rows = (team || showAllGames ? available : available.slice(0, 5)).map(g =>
-    '<div class="game-row"><div class="match-line">' + teamCrest(g.away === team ? g.home : g.away) +
-    '<div><strong>' + esc(g.away) + ' vs. ' + esc(g.home) + '</strong><div class="sub">' +
+  const rows = groupedGames(team || showAllGames || terms.length ? available : available.slice(0, 5), g =>
+    '<div class="game-row"><div class="match-line">' + matchupArt(g) +
+    '<div><strong>' + esc(g.away) + ' vs. ' + esc(g.home) + '</strong>' + (g.isNew ? '<span class="new-badge">New</span>' : '') + '<div class="sub">' +
     esc(dateLabel(g.date)) + (mine(g) ? ' · Your team' : '') + '</div></div></div>' +
     '<button class="sm" data-watch="' + esc(g.watchUrl) + '" onclick="startQuickDownload(this.dataset.watch)" ' + busy + '>' +
-    ICONS.download + 'Download &amp; prepare</button></div>').join('');
+    ICONS.download + 'Download &amp; prepare</button></div>');
+  const lastSync = appState.library?.blackbearAt;
+  const syncLabel = lastSync ? ' · BlackBear updated ' + new Date(lastSync).toLocaleString('en-US', { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' }) : '';
   view.innerHTML = '<section class="home"><div class="section-head"><div><div class="eyebrow">Game library</div><h1>' + esc(team || 'My games') +
-    '</h1></div><button class="sm" onclick="openAppFolder()">Open videos folder</button></div>' +
+    '</h1></div><div class="library-tools"><input id="librarySearch" type="search" aria-label="Search by team, date or game ID" placeholder="Search by team, date or game ID" value="' + esc(libraryQuery) + '" oninput="libraryQuery=this.value;renderDashboard()">' +
+    '<button class="sm" onclick="openAppFolder()">Open videos folder</button></div></div>' +
+    (appState.library?.warning ? '<div class="notice warn">' + esc(appState.library.warning) + '</div>' : '') +
+    (appState.siteGamesError && appState.library?.leagueAt ? '<div class="notice warn">League offline. Showing the last saved schedule.</div>' : '') +
     (!signedIn ? '<div class="notice warn">Sign in to BlackBear TV to download games. <button class="sm" onclick="startBbLogin();goHash(&quot;#/setup&quot;)" ' + busy + '>Sign in</button></div>' : '') +
     (featured ? localRow(featured,true) : '') +
     '<form class="game-entry" onsubmit="submitGame(event)">' +
@@ -1250,12 +1298,41 @@ function renderDashboard() {
     '<section class="section"><div class="section-head"><h2>Available games</h2><div class="row-flex source-controls">' +
       '<button class="sm" onclick="refreshSiteGames()" ' + busy + '>Refresh league games</button>' +
       '<button class="sm" onclick="syncBlackBearGames()" ' + busy + '>' + (syncBusy ? 'Syncing…' : 'Sync BlackBear TV') + '</button></div></div>' +
-    '<div class="section-head"><span class="sub">' + esc(team && !showAllGames ? team : 'All teams') + ' · ' + available.length + ' available</span>' +
-      (team || all.length > 5 ? '<button class="sm" onclick="showAllGames=!showAllGames;renderDashboard()">' + (showAllGames ? (team ? 'Show my team' : 'Show fewer') : 'Show all games') + '</button>' : '') + '</div>' +
-    (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (appState.siteGamesError && !all.length ? 'League games are unavailable. Sync BlackBear TV or paste a link above.' : 'No new games here. Try syncing BlackBear TV or paste a link above.') + '</p>') +
+    '<div class="section-head"><span class="sub">' + esc(team && !showAllGames ? team : 'All teams') + ' · ' + available.length + ' available' + esc(syncLabel) + '</span>' +
+      (team || (!terms.length && all.length > 5) ? '<button class="sm" onclick="showAllGames=!showAllGames;renderDashboard()">' + (showAllGames ? (team ? 'Show my team' : 'Show fewer') : 'Show all games') + '</button>' : '') + '</div>' +
+    (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (terms.length ? 'No available games match this search.' : appState.siteGamesError && !all.length ? 'League games are unavailable. Sync BlackBear TV or paste a link above.' : 'No new games here. Try syncing BlackBear TV or paste a link above.') + '</p>') +
     '</section>' +
-    (remaining.length ? '<section><h2>My games</h2><div class="card card-flush">' + remaining.slice(0,showAllLocal ? remaining.length : 5).map(g=>localRow(g,false)).join('') + '</div>' +
-      (remaining.length > 5 ? '<button class="sm more" onclick="showAllLocal=!showAllLocal;renderDashboard()">' + (showAllLocal ? 'Show fewer' : 'View all saved games') + '</button>' : '') + '</section>' : '') + '</section>';
+    (remaining.length ? '<section><h2>My games</h2><div class="card card-flush">' + groupedGames(remaining.slice(0,showAllLocal || terms.length ? remaining.length : 5),g=>localRow(g,false)) + '</div>' +
+      (!terms.length && remaining.length > 5 ? '<button class="sm more" onclick="showAllLocal=!showAllLocal;renderDashboard()">' + (showAllLocal ? 'Show fewer' : 'View all saved games') + '</button>' : '') + '</section>' : '') + '</section>';
+  document.getElementById('prepareGame').checked = prepare;
+  document.getElementById('chkNewHeaded').checked = headed;
+  if (expanded) document.querySelector('.game-entry details').open = true;
+  if (focused) {
+    const field = document.getElementById('librarySearch');
+    field.focus({ preventScroll:true });
+    field.setSelectionRange(selection, selection);
+  }
+  loadThumbnails();
+  if (checkOnOpen && signedIn && !isStudioBusy()) {
+    checkOnOpen = false;
+    if (!lastSync || Date.now() - lastSync > 6 * 3600000) window.syncBlackBearGames(true);
+  }
+}
+
+let thumbObserver;
+function loadThumbnails() {
+  thumbObserver?.disconnect();
+  const load = video => { video.src = video.dataset.thumb; video.preload = 'metadata'; };
+  const videos = document.querySelectorAll('video[data-thumb]');
+  if (typeof IntersectionObserver !== 'function') return videos.forEach(load);
+  thumbObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      thumbObserver.unobserve(entry.target);
+      load(entry.target);
+    }
+  });
+  videos.forEach(video => thumbObserver.observe(video));
 }
 
 window.submitGame = function(event) {

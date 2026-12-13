@@ -149,7 +149,9 @@ npm start
 ```
 *(Alias: `npm run studio`. Optional flags: `-- --port 3470`, `-- --no-open`, `-- --site-url https://...`)*
 
-**Games** shows available games for your team by default. Choose **Show all games** to see other teams. **Sync BlackBear TV** checks the past 180 days at Jersey Shore and Howell for this session, up to 300 events per rink. **Refresh league games** updates the league IDs used by advanced stats. You can download without a league ID.
+**Games** groups games by month. Search by team, date (for example, `2026-12-08` or `December`) or game ID. Available games default to your team. Choose **Show all games** to search other teams. Downloaded games show a video thumbnail. For published games, choose **Watch on YouTube**.
+
+Studio keeps a local copy of both schedules. When you open Games with a saved BlackBear login, Studio checks Jersey Shore and Howell if the last successful sync was at least six hours ago. **Sync BlackBear TV** checks immediately (up to 180 days and 300 events per rink). After the initial sync, newly discovered games show **New** for seven days. **Refresh league games** updates the league IDs used by advanced stats. You can download without a league ID.
 
 The progress bar tracks **Downloaded**, **Edited** and **Uploaded** for each saved game. Select a saved game’s name to open step 1 or use its action button to resume. To add a game, paste a BlackBear link or ID above **Available games**. Under **Download options**, uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
 

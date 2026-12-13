@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { openLibraryCache } from './library-cache.mjs';
 import path from 'node:path';
 import { BlackBearSyncError, syncBlackBear } from './blackbear-games.mjs';
 import http from 'node:http';
@@ -299,15 +300,18 @@ export async function startStudioServer({
   const initialSetup = collectSetupStatus(rootDir);
   let currentSiteUrl = normalizeSiteUrl(siteUrl || initialSetup.envFile?.siteUrl || getSiteUrl());
   let siteGamesData = null;
-  let blackBearGames = [];
+  let library = openLibraryCache(rootDir, currentSiteUrl);
+  let lastAutoAttempt = 0;
   let syncingBlackBear = false;
   // Only the library needs the combined listing. Stats still use the original league IDs.
   const libraryCatalog = () => {
-    if (!blackBearGames.length) return siteGamesData;
-    const league = siteGamesData?.games || [];
+    const blackBearGames = library.blackbear?.games || [];
+    const listing = siteGamesData || library.league;
+    if (!blackBearGames.length) return listing;
+    const league = listing?.games || [];
     const known = new Set(league.map(g => Number(g?.blackbearId)));
     const extra = blackBearGames.filter(g => !known.has(g.blackbearId));
-    return { schema: 'games-v1', season: siteGamesData?.season ?? 0, games: [...league, ...extra] };
+    return { schema: 'games-v1', season: listing?.season ?? 0, games: [...league, ...extra] };
   };
   let siteGamesError = '';
   const updateState = {
@@ -481,6 +485,8 @@ export async function startStudioServer({
       downloadsDir: currentDownloadsDir,
       siteGames: libraryCatalog(),
     });
+    const freshIds = library.newIds();
+    for (const game of availableFromSite) game.isNew = freshIds.has(game.blackbearId);
     const setup = collectSetupStatus(rootDir);
     const { activeJob, recentJobs } = jobManager.getSnapshot();
     return {
@@ -490,7 +496,12 @@ export async function startStudioServer({
       freeGB: freeSpace(currentDownloadsDir),
       downloadsDir: currentDownloadsDir,
       games,
-      availableFromSite: blackBearGames.length ? availableFromSite.sort((a,b) => String(b.date).localeCompare(String(a.date))) : availableFromSite,
+      availableFromSite,
+      library: {
+        blackbearAt: library.blackbear?.at || 0,
+        leagueAt: library.league?.at || 0,
+        warning: library.warning,
+      },
       siteGamesError,
       siteUrl: currentSiteUrl,
       teams: LEAGUE_TEAMS,
@@ -542,8 +553,11 @@ export async function startStudioServer({
 
   const refreshSiteGames = async () => {
     try {
-      const res = await fetchSiteGames(currentSiteUrl, { fetchImpl, timeoutMs: 2500 });
+      const target = currentSiteUrl;
+      const res = await fetchSiteGames(target, { fetchImpl, timeoutMs: 2500 });
+      if (currentSiteUrl !== target) return { ok: false };
       siteGamesData = res.data;
+      library.update('league', res.data.games, res.data.season);
       siteGamesError = '';
       analyticsHandlers.clear();
       return { ok: true };
@@ -1633,11 +1647,20 @@ export async function startStudioServer({
 
       if (pathname === '/api/sync-blackbear') {
         if (!ensureJobIdle(res)) return;
+        if (body.automatic) {
+          const recent = Date.now() - (library.blackbear?.at || 0) < 6 * 3600000;
+          if (recent || Date.now() - lastAutoAttempt < 15 * 60000) {
+            sendJson(res, 200, { ok: true, skipped: true });
+            return;
+          }
+          lastAutoAttempt = Date.now();
+        }
         syncingBlackBear = true;
         try {
           syncStatusAndIdle();
           broadcastSse('state', buildAppState());
-          blackBearGames = await syncBlackBearImpl();
+          const blackBearGames = await syncBlackBearImpl();
+          library.update('blackbear', blackBearGames);
           sendJson(res, 200, { ok: true, count: blackBearGames.length });
         } catch (err) {
           sendJson(res, 502, { error: err instanceof BlackBearSyncError ? err.message : 'Could not sync BlackBear TV. Check your connection and browser, or paste a game link.' });
@@ -1689,6 +1712,9 @@ export async function startStudioServer({
           if (resolvedNewUrl !== currentSiteUrl) {
             siteUrlChanged = true;
             currentSiteUrl = resolvedNewUrl;
+            siteGamesData = null;
+            library = openLibraryCache(rootDir, currentSiteUrl);
+            lastAutoAttempt = 0;
           }
         }
 

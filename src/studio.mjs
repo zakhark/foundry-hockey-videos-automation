@@ -335,10 +335,22 @@ export async function startStudioServer({
     return null;
   };
 
+  // Drafts belong to one recording and analysis. Never apply edits from an older cut plan.
+  function reviewState(p) {
+    const base = crypto.createHash('sha256')
+      .update(JSON.stringify([p.rawPath, getFileSig(p.rawPath), getFileSig(p.planPath)]))
+      .digest('hex');
+    const stored = readJsonSafe(p.draftPath, null);
+    const draft = stored?.base === base && Array.isArray(stored.segments) && Array.isArray(stored.goals)
+      ? stored : null;
+    return { base, draft };
+  }
+
   const gamePaths = (id) => ({
     rawPath: path.join(currentDownloadsDir, `${id}.mp4`),
     editedPath: path.join(currentDownloadsDir, `${id}.edited.mp4`),
     metaPath: path.join(currentDownloadsDir, `${id}.meta.json`),
+    draftPath: path.join(currentDownloadsDir, `${id}.review-draft.json`),
     planPath: path.join(currentDownloadsDir, `${id}.plan.json`),
     chaptersPath: path.join(currentDownloadsDir, `${id}.chapters.txt`),
     annotationsPath: path.join(currentDownloadsDir, `${id}.annotations.json`),
@@ -773,6 +785,7 @@ export async function startStudioServer({
       }
       const html = buildReviewHtml({
         mode: 'process',
+        review: reviewState(p),
         videoPath: p.rawPath,
         duration: plan.duration,
         transitionSec: plan.transitionSec ?? 0.5,
@@ -787,7 +800,7 @@ export async function startStudioServer({
         tokenHeader: 'X-Studio-Token',
         token: studioToken,
         returnUrl: `/#/game/${encodeURIComponent(id)}/process`,
-        confirmLabel: 'Save Cuts & Return to Studio',
+        confirmLabel: 'Save edits & return',
       });
       sendText(res, 200, injectPresenceScript(html), 'text/html; charset=utf-8');
       return;
@@ -991,6 +1004,7 @@ export async function startStudioServer({
         summary,
         meta,
         plan,
+        hasReviewDraft: Boolean(plan && reviewState(p).draft),
         chaptersText,
         chapters,
         suggestedTitle: buildSuggestedTitle(summary, meta, plan),
@@ -1112,6 +1126,10 @@ export async function startStudioServer({
         }
         if (!ensureJobIdle(res)) return;
         try {
+          if (reviewState(p).draft) {
+            sendJson(res, 409, { error: 'Save or discard your review draft first.' });
+            return;
+          }
           const job = startAnalysis(id, body);
           sendJson(res, 200, { ok: true, job });
         } catch (err) {
@@ -1142,6 +1160,29 @@ export async function startStudioServer({
         const existingPlan = readJsonSafe(p.planPath, null);
         if (!existingPlan) {
           sendJson(res, 404, { error: `Plan file ${id}.plan.json not found.` });
+          return;
+        }
+        const { base, draft } = reviewState(p);
+        if ((body.base != null && body.base !== base) || (body.revision ?? null) !== (draft?.revision ?? null)) {
+          sendJson(res, 409, { error: 'Another review or analysis changed this game. Reload before editing again.' });
+          return;
+        }
+        if (body.action === 'draft') {
+          if (body.base !== base || !Array.isArray(body.segments) || !Array.isArray(body.goals) ||
+              !body.segments.every(s => Number.isFinite(s?.start) && Number.isFinite(s?.end)) ||
+              !body.goals.every(g => Number.isFinite(g?.rawTime))) {
+            sendJson(res, 400, { error: 'Invalid review draft.' });
+            return;
+          }
+          // Allow incomplete cuts while editing. Full validation runs on confirmation below.
+          const revision = body.discard ? null : crypto.randomUUID();
+          if (body.discard) fs.rmSync(p.draftPath, { force: true });
+          else {
+            const temp = p.draftPath + '.tmp';
+            fs.writeFileSync(temp, JSON.stringify({ base, revision, segments: body.segments, goals: body.goals }));
+            fs.renameSync(temp, p.draftPath);
+          }
+          sendJson(res, 200, { revision });
           return;
         }
         const transitionSec = hasTiming(body.transitionSec)
@@ -1178,6 +1219,7 @@ export async function startStudioServer({
         };
 
         fs.writeFileSync(p.planPath, JSON.stringify(updatedPlan, null, 2) + '\n', 'utf8');
+        if (draft) fs.rmSync(p.draftPath, { force: true });
         const leadSec = Number.isFinite(Number(updatedPlan.chapterLeadSec)) ? Number(updatedPlan.chapterLeadSec) : 5;
         fs.writeFileSync(p.chaptersPath, generateChaptersFromPlan(updatedPlan, leadSec), 'utf8');
         invalidateAnalyticsHandler(id);
@@ -1207,6 +1249,10 @@ export async function startStudioServer({
         }
         if (!ensureJobIdle(res)) return;
 
+        if (reviewState(p).draft) {
+          sendJson(res, 409, { error: 'Save or discard your review draft first.' });
+          return;
+        }
         const nextTransition = hasTiming(body.transitionSec)
           ? Math.max(0, Number(body.transitionSec))
           : Number(plan.transitionSec) || 0;

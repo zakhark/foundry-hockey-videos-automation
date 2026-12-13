@@ -155,7 +155,11 @@ The progress bar tracks **Downloaded**, **Edited** and **Uploaded** for each sav
 
 If a game stays on **Loading game**, Studio retries once after five seconds. Select **Reload game** to try again without refreshing the whole page.
 
-**Edit game** shows the timeline and review link. Expand **Customize editing options** to adjust timing, use audio when the scoreboard is missing, or remember timing and resolution in this browser. **Share** lets you preview chapters and publish manually or through a configured YouTube account. **Goal analytics** and **Export game data** remain available as optional tools.
+**Edit game** → **Review cuts and goals** opens a thumbnail timeline with period boundaries. Click a numbered marker or goal name to play from five seconds before the goal. Choose **Mark reviewed** after checking it. Use **Undo** and **Redo** to correct mistakes.
+
+Studio saves a separate `<id>.review-draft.json` next to the video. Wait for **Draft saved** before closing the tab. **Resume review** restores your work. Choose **Save edits & return** to validate the edits and update the plan and chapters, or **Discard draft** to restore the saved plan. Save or discard a draft before rendering or re-analyzing.
+
+Expand **Advanced editing options** to adjust timing, use audio when the scoreboard is missing, or remember timing and resolution in this browser. **Share** lets you preview chapters and publish manually or through a configured YouTube account. **Goal analytics** and **Export game data** remain available as optional tools.
 
 For an offline UI check with simulated jobs, install Playwright Chromium and run `node scripts/check-studio-flow.mjs`. Add `--screenshots` to save local previews.
 

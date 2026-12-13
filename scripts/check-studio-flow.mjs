@@ -113,12 +113,39 @@ try {
   assert.equal(await page.locator('.step-tab').count(), 3);
   assert.equal(await page.locator('#procTransition').isVisible(), false);
   fs.writeFileSync(base + '.plan.json', JSON.stringify({
-    duration: 3000, transitionSec: 1, goals: [], segments: [{ start: 80, end: 950 }, { start: 1030, end: 1850 }, { start: 2010, end: 2910 }],
+    duration: 3000, transitionSec: 1, goals: [{ rawTime: 310, team: 'Whalers' }, { rawTime: 315, team: 'Reapers' }], segments: [{ start: 80, end: 950 }, { start: 1030, end: 1850 }, { start: 2010, end: 2910 }],
   }));
   jobs.finish('analyze');
   await page.getByText('Re-analyze video').waitFor();
   await screen('review');
-  await click('Customize editing options');
+  await click('Review cuts and goals');
+  await page.waitForSelector('#goalCount');
+  const markers = page.locator('.tl-goal');
+  assert.equal(await markers.count(), 2);
+  assert.notEqual((await markers.first().boundingBox()).y, (await markers.last().boundingBox()).y);
+  await markers.first().click();
+  assert.equal(await page.locator('#vid').evaluate(video => video.currentTime), 305);
+  await page.locator('#check_0').click();
+  await page.fill('#seg_start_0', '01:24');
+  await page.locator('#undoEdit').click();
+  assert.equal(await page.inputValue('#seg_start_0'), '01:20');
+  await page.locator('#redoEdit').click();
+  await page.getByText('Draft saved', { exact: true }).waitFor();
+  assert.equal(JSON.parse(fs.readFileSync(base + '.plan.json')).segments[0].start, 80);
+  await page.reload();
+  await page.getByText('Draft restored', { exact: true }).waitFor();
+  assert.equal(await page.inputValue('#seg_start_0'), '01:24');
+  assert.equal(await page.locator('#goalCount').innerText(), '1 to review');
+  await click('Back to Studio');
+  await click('Resume review');
+  await page.locator('#check_1').click();
+  await click('Save edits & return');
+  await page.waitForURL('**/#/game/701/process');
+  assert.equal(fs.existsSync(base + '.review-draft.json'), false);
+  const confirmed = JSON.parse(fs.readFileSync(base + '.plan.json'));
+  assert.equal(confirmed.segments[0].start, 84);
+  assert.ok(confirmed.goals.every(goal => goal.reviewed));
+  await click('Advanced editing options');
   await page.check('#rememberEdit');
   await page.fill('#procTransition', '0.75');
   await page.fill('#procEndBlur', '');

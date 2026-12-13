@@ -822,7 +822,7 @@ function jobMessage(job) {
     if (/network|connection|timed out|ENOTFOUND/i.test(reason)) return 'Check your internet connection and try again.';
     return ({
       download: 'Download failed. Check your BlackBear sign-in and try again.',
-      analyze: 'Could not find the periods. Try the audio option under Customize editing options.',
+      analyze: 'Could not find the periods. Try the audio option under Advanced editing options.',
       render: 'Could not create the video. Check free space, then try again.',
       upload: 'Could not upload. Check your connection or use browser upload.',
     })[job.type] || 'Try again or open Technical details for more information.';
@@ -1320,6 +1320,7 @@ function renderGameStepBody(detail, step) {
   }
 
   if (step === 'process') {
+    const pendingGoals = (plan?.goals || []).filter(goal => !goal.reviewed).length;
     const formProc = getGameForm(id).process;
     const prefs = editingPreferences(readChoice('foundry-edit'));
     const transitionVal = formProc.transitionSec ?? plan?.transitionSec ?? prefs.transitionSec ?? 1;
@@ -1341,7 +1342,7 @@ function renderGameStepBody(detail, step) {
       '<div class="card">' +
         '<h3>' + (plan ? 'Periods and goals' : 'Find periods and goals') + '</h3>' +
         (plan ? '' : '<p class="sub">Studio finds the breaks and marks likely goals. You can adjust them before making the final video.</p>') +
-        '<details class="preferences"><summary>Customize editing options</summary>' +
+        '<details class="preferences"><summary>Advanced editing options</summary>' +
         '<div class="grid-2">' +
           '<div class="field"><label for="procTransition">Crossfade (sec)</label><input id="procTransition" type="number" step="0.5" min="0" value="' + esc(transitionVal) + '" /></div>' +
           '<div class="field"><label for="procEndBlur">End blur (sec)</label><input id="procEndBlur" type="number" step="0.5" min="0" value="' + esc(endBlurVal) + '" /></div>' +
@@ -1352,7 +1353,7 @@ function renderGameStepBody(detail, step) {
           '<label class="chk"><input type="checkbox" id="chkForceFallback"' + (forceFallbackChecked ? ' checked' : '') + ' /> No visible scoreboard? Use audio and optional AI</label>' +
         '</div><label class="chk"><input id="rememberEdit" type="checkbox" ' + (readChoice('foundry-edit') ? 'checked' : '') + '> Remember timing and resolution for future games</label></details>' +
         '<div class="row-flex">' +
-          '<button type="button" class="' + (plan ? '' : 'primary') + '" onclick="runAnalyzeStep(\\'' + esc(id) + '\\')" ' + (!g.files.raw.exists || busy ? 'disabled' : '') + '>' + (plan ? 'Re-analyze video' : 'Analyze video') + '</button>' +
+          '<button type="button" class="' + (plan ? '' : 'primary') + '" onclick="runAnalyzeStep(\\'' + esc(id) + '\\')" ' + (!g.files.raw.exists || busy || detail.hasReviewDraft ? 'disabled' : '') + '>' + (plan ? 'Re-analyze video' : 'Analyze video') + '</button>' +
         '</div>' +
         renderPlanTimelineStrip(plan) +
         (segRows
@@ -1361,16 +1362,17 @@ function renderGameStepBody(detail, step) {
       '</div>' +
       '<div class="card">' +
         '<h3>Review your edits</h3>' +
-        '<div class="sub" style="margin-bottom:16px">Check the start and end of each period and confirm goal times. The original video stays intact.</div>' +
+        (detail.hasReviewDraft ? '<div class="notice">Draft saved. Resume your review and save or discard it before creating a video.</div>' :
+          '<div class="sub" style="margin-bottom:16px">' + (pendingGoals ? pendingGoals + (pendingGoals === 1 ? ' goal needs review. ' : ' goals need review. ') : '') + 'Check period boundaries and preview goals. The original video stays intact.</div>') +
         '<div style="margin-bottom:16px">' +
           (g.files.raw.exists && plan && !busy
-            ? '<a class="btn primary" href="/game/' + encodeURIComponent(id) + '/review-cuts">' + ICONS.sliders + '<span>Review cuts and goals</span>' + ICONS.arrowRight + '</a>'
+            ? '<a class="btn primary" href="/game/' + encodeURIComponent(id) + '/review-cuts">' + ICONS.sliders + '<span>' + (detail.hasReviewDraft ? 'Resume review' : 'Review cuts and goals') + '</span>' + ICONS.arrowRight + '</a>'
             : '<button disabled>Review cuts and goals</button>') +
         '</div>' +
         '<div class="field"><label for="selUpscale">Video resolution</label><select id="selUpscale">' + upscaleOpts + '</select></div>' +
         '<div class="row-flex" style="justify-content:space-between">' +
           '<span class="meta-line">' + (g.files.edited.exists ? ('Edited ready · ' + g.files.edited.sizeMb + ' MB') : 'Waiting for final video') + '</span>' +
-          '<button type="button" class="accent-soft" onclick="runRenderStep(\\'' + esc(id) + '\\')" ' + (!g.files.raw.exists || !plan || busy ? 'disabled' : '') + '>' + (g.files.edited.exists ? 'Create video again' : 'Create final video') + '</button>' +
+          '<button type="button" class="accent-soft" onclick="runRenderStep(\\'' + esc(id) + '\\')" ' + (!g.files.raw.exists || !plan || busy || detail.hasReviewDraft ? 'disabled' : '') + '>' + (g.files.edited.exists ? 'Create video again' : 'Create final video') + '</button>' +
         '</div>' +
         '<div class="row-flex" style="justify-content:flex-end">' +
           (g.files.edited.exists ? '<a class="btn primary sm" href="#/game/' + encodeURIComponent(id) + '/upload"><span>Next: Share</span>' + ICONS.arrowRight + '</a>' : '') +

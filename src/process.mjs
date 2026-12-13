@@ -1168,14 +1168,8 @@ async function reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, chapt
       throw new Error(`Invalid period timestamps: ${segErr}`);
     }
     plan.segments = candidateSegments;
-    if (Array.isArray(res.goals) && plan.goals?.length) {
-      res.goals.forEach((g, i) => {
-        if (plan.goals[i] && Number.isFinite(Number(g.rawTime))) {
-          plan.goals[i].rawTime = Number(g.rawTime);
-          if (g.detectionMethod) plan.goals[i].detectionMethod = g.detectionMethod;
-        }
-      });
-    }
+    // The review server validates the complete list, including additions and removals.
+    if (Array.isArray(res.goals)) plan.goals = res.goals;
     for (const g of plan.goals || []) {
       g.editedTime = mapRawTimeToEdited(g.rawTime, plan.segments, plan.transitionSec);
       g.editedTimestamp = formatTimestamp(g.editedTime);

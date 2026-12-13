@@ -2217,7 +2217,7 @@ function renderSetup(preserveEdits = false) {
           '<button type="button" class="sm" onclick="startBbLogin()" ' + (busy ? 'disabled' : '') + '>' + (s.blackbearLogin?.ok ? 'Sign in again' : 'Open BlackBear login') + '</button>' +
         '</div>' +
       '<h3 style="margin-top:24px">YouTube OAuth (optional)</h3>' +
-      '<p class="sub">Only needed to upload directly from Studio. You can always upload manually in YouTube Studio.</p>' +
+      '<p class="sub">Only needed to upload directly from Studio. Manual uploads need no setup. <a href="/guide/#youtube-oauth" target="_blank" rel="noopener">How to set up a YouTube app</a></p>' +
       '<div class="row-flex" style="justify-content:space-between;margin-bottom:12px">' +
         '<span>1. Google OAuth client JSON (Desktop app)</span>' +
         '<input hidden id="ytClientFile" type="file" accept=".json,application/json" onchange="installYtClient(this)" />' +

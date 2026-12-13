@@ -309,6 +309,16 @@ try {
   assert.equal(await page.locator('.step-tab.done').count(), 1);
   await page.locator('#navSetup').click();
   await page.getByRole('heading', { name: 'YouTube OAuth (optional)' }).waitFor();
+  const [guide] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.getByRole('link', { name: 'How to set up a YouTube app' }).click(),
+  ]);
+  await guide.waitForSelector('#youtube-oauth:target');
+  await guide.waitForFunction(() => {
+    const top = document.querySelector('#youtube-oauth').getBoundingClientRect().top;
+    return top >= 0 && top < innerHeight / 2;
+  }, null, { timeout: 5000 });
+  await guide.close();
   await page.waitForSelector('#ytAuthBtn:disabled');
   const chooseJson = data => page.setInputFiles('#ytClientFile', {
     name: 'client.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)),

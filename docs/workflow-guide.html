@@ -1706,6 +1706,18 @@ npm run yt-auth</pre>
           <li class="shot-legend-item" data-callout="4"><span class="legend-num">4</span><span>Open <strong>System health</strong> to check installation details.</span></li>
         </ol>
       </figure>
+      <div class="surface-box" id="youtube-oauth" style="scroll-margin-top:100px">
+        <h3>Set up a YouTube app for direct uploads (optional)</h3>
+        <p>Skip this if you use <strong>Upload in browser</strong>.</p>
+        <ol class="clean">
+          <li>Open <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> and create or select a project.</li>
+          <li>In <strong>APIs &amp; Services → Library</strong>, enable <strong>YouTube Data API v3</strong>.</li>
+          <li>Open <strong>Google Auth Platform</strong>. If prompted, click <strong>Get started</strong>, enter an app name and your email, choose <strong>External</strong> for the audience, enter your contact email and finish setup.</li>
+          <li>If the app is in testing, go to <strong>Audience → Test users</strong> and add the Google account you use for YouTube uploads.</li>
+          <li>Go to <strong>Clients → Create client</strong>, choose <strong>Desktop app</strong>, name it and click <strong>Create</strong>. Download the JSON file and keep it private.</li>
+          <li>Return to <strong>Studio → Settings → YouTube OAuth</strong>. Click <strong>Choose JSON file</strong>, select the downloaded file, then click <strong>Authorize YouTube</strong> and sign in with your upload account.</li>
+        </ol>
+      </div>
     </div>
   </section>
 

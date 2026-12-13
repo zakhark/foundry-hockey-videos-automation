@@ -12,19 +12,20 @@ Automates your post-game hockey workflow from `blackbearsports.tv` to YouTube:
 
 ## Quick Start — Windows App (Recommended)
 
-**No Git, no terminal, and no manual installs required.** Everything (Node.js, FFmpeg, `yt-dlp`) is bundled, and it uses Microsoft Edge already built into Windows.
+**No Git, no terminal, and no manual installs required.** **Node.js 26 LTS**, **FFmpeg (with `drawtext`)**, **`ffprobe`**, and **`yt-dlp`** are bundled, and it uses Microsoft Edge or Chrome already installed on Windows.
 
 1. **Download the installer:** Grab **`FoundryHockeyStudio-Setup-*.exe`** from the [Latest Release](https://github.com/zakhark/foundry-hockey-videos-automation/releases/latest).
 2. **Run it:** Double-click the `.exe` and follow the installer.
    > *If Windows SmartScreen says "Windows protected your PC", click **More info → Run anyway** (the installer is open-source and not code-signed yet).*
-3. **Launch & set up in 60 seconds:** Open **Foundry Hockey Studio** from your Desktop shortcut. Studio opens in your browser and sits quietly in your Windows system tray (right-click the tray puck icon anytime for **Open Studio**, **Open Videos Folder**, or **Quit Studio**):
-   - Pick your team
+3. **Launch & set up in 60 seconds:** Open **Foundry Hockey Studio** from your Desktop or Start Menu shortcut. Studio opens in your browser and sits quietly in your Windows system tray:
+   - Pick your team (and optionally change your Videos folder under **Setup → General & folders (.env)**)
    - Click **Sign in to BlackBear TV** once
    - Pick a recent game (or paste a BlackBear TV link) and click **Download**!
 
-### Automatic Updates & Data Location
-- **1-click updates:** Whenever a new version is released, Studio shows an **Update available** banner at the top. Click **Install Update & Restart** to download, verify, and upgrade automatically.
-- **Your videos & logins stay safe:** All downloads, edits, and saved logins live in `%LOCALAPPDATA%\FoundryHockeyStudio\data` (accessible anytime via **Open Videos Folder** in the tray menu or Setup tab), separate from the app files.
+### Automatic Updates, Videos Folder & Tray Behavior
+- **1-click checksum-verified updates:** Studio checks GitHub Releases, verifies `SHA256SUMS.txt` before auto-installing, pauses conflicting actions while updating, exits cleanly, upgrades in place, and reopens automatically (falling back to a manual download link if checksum verification is unavailable).
+- **System tray & automatic idle shutdown:** Right-click the puck tray icon anytime for **Open Studio**, **Open Videos Folder**, or **Quit Studio**. When all Studio browser tabs are closed and no task or update is running, the Windows Desktop App automatically shuts down after **10 minutes** of inactivity.
+- **Configurable Videos Folder (`VIDEOS_DIR`):** All downloads, edits, and exports default to `%LOCALAPPDATA%\FoundryHockeyStudio\data\downloads` (separate from app files so upgrades and uninstalls preserve your data). Change it anytime in **Setup → General & folders (.env) → Videos folder** (**Browse…**, **Reset**, **Save .env config**) and open it via **Open Videos Folder** in Setup or the system tray.
 
 ---
 
@@ -154,7 +155,7 @@ From the Studio browser UI you can:
 - **Track live download, scoreboard analysis, FFmpeg render, and YouTube upload progress** with real-time progress bars, logs, and cancellation
 - **Open the visual Cut & Goal Review UI and Goal Validator / Rink Calibration UI** directly inside the Studio workflow with `← Back to Studio` navigation
 - **Export schema-validated `analytics-v1` JSON (`<num>-<team>.json`)** for the league website
-- **Configure `.env`, AI keys (`.auth/ai.json`), BlackBear login, YouTube OAuth, and app updates** on the **Setup** tab
+- **Configure `.env` (`TEAM_NAME`, `SITE_URL`, and `VIDEOS_DIR` Videos folder), AI keys (`.auth/ai.json`), BlackBear login, YouTube OAuth, and app updates** on the **Setup** tab
 
 ---
 
@@ -175,7 +176,7 @@ Pass the watch URL or numeric ID:
 ```bash
 npm run download -- https://blackbearsports.tv/watch/110406
 ```
-- Saves to `downloads/110406.mp4` (override with `--out <path>`) and extracts game metadata (`date`, `teams`, `leftTeam`, `rightTeam`) to `downloads/110406.meta.json`.
+- Saves to your configured Videos Folder (default `downloads/` in CLI mode or `VIDEOS_DIR` in `.env`, override per run with `--out <path>`) and extracts game metadata (`date`, `teams`, `leftTeam`, `rightTeam`) to `<id>.meta.json`.
 - Automatically waits past the 15-second pre-roll ad and downloads the main `.m3u8` stream.
 - Useful flags: `--headed` (watch the browser), `--sniff-only` (print stream URL without downloading), `--timeout 60`.
 
@@ -327,6 +328,8 @@ npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --tea
 
 ## Troubleshooting
 
+- **Windows SmartScreen says "Windows protected your PC":** Click **More info → Run anyway** when launching the installer (the open-source Windows installer is not code-signed yet).
+- **Changed Videos folder (`VIDEOS_DIR`) and older games disappeared from the list:** Existing files remain in your previous Videos folder and are not moved automatically. Move the files manually into the new folder (or click **Reset** + **Save .env config** to switch back).
 - **`npm run analytics` says analysis plan not found:** Generate `<id>.plan.json` first with `npm run process -- downloads/<id>.mp4 --analyze-only`.
 - **Download finds no stream / login expired:** Run `npm run login` again to refresh your `blackbearsports.tv` session, or run `npm run download -- <url> --headed` to see what the player is doing.
 - **YouTube `Error 403: access_denied`:** Make sure your Google account is listed under **Google Auth Platform → Audience → Test users** in Google Cloud Console.

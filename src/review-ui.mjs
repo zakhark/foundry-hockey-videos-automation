@@ -142,10 +142,15 @@ public static class FoundryWin32 {
     }
     IntPtr fg = GetForegroundWindow();
     uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, IntPtr.Zero) : 0;
+    uint tgtThread = GetWindowThreadProcessId(hWnd, IntPtr.Zero);
     uint curThread = GetCurrentThreadId();
-    bool attached = false;
+    bool attachedFg = false;
+    bool attachedTgt = false;
     if (fgThread != 0 && fgThread != curThread) {
-      attached = AttachThreadInput(curThread, fgThread, true);
+      attachedFg = AttachThreadInput(curThread, fgThread, true);
+    }
+    if (tgtThread != 0 && tgtThread != curThread && tgtThread != fgThread) {
+      attachedTgt = AttachThreadInput(curThread, tgtThread, true);
     }
     try {
       SetWindowPos(hWnd, new IntPtr(-1), 0, 0, 0, 0, 0x0043);
@@ -154,7 +159,10 @@ public static class FoundryWin32 {
       SetForegroundWindow(hWnd);
       SwitchToThisWindow(hWnd, true);
     } finally {
-      if (attached) {
+      if (attachedTgt) {
+        AttachThreadInput(curThread, tgtThread, false);
+      }
+      if (attachedFg) {
         AttachThreadInput(curThread, fgThread, false);
       }
     }
@@ -205,7 +213,7 @@ export function buildWindowsOpenFolderScript() {
     '$target = norm($env:FOUNDRY_OPEN_DIR)',
     '$hwnd = Find-ExplorerHwnd $target',
     'if ($hwnd -eq [IntPtr]::Zero) {',
-    '  Start-Process -FilePath "explorer.exe" -ArgumentList (\'"\' + $target.Replace(\'"\', \'\') + \'"\') | Out-Null',
+    '  Start-Process -FilePath "explorer.exe" -WindowStyle Normal -ArgumentList (\'"\' + $target.Replace(\'"\', \'\') + \'"\') | Out-Null',
     '  for ($i = 0; $i -lt 40; $i++) {',
     '    Start-Sleep -Milliseconds 100',
     '    $hwnd = Find-ExplorerHwnd $target',
@@ -213,16 +221,7 @@ export function buildWindowsOpenFolderScript() {
     '  }',
     '}',
     'if ($hwnd -ne [IntPtr]::Zero) {',
-    '  $owner = New-FoundryOwner',
-    '  try {',
-    '    $owner.Show()',
-    '    [FoundryWin32]::BringToFront($owner.Handle)',
-    '    $owner.Activate()',
-    '    [FoundryWin32]::BringToFront($hwnd)',
-    '  } finally {',
-    '    $owner.Close()',
-    '    $owner.Dispose()',
-    '  }',
+    '  [FoundryWin32]::BringToFront($hwnd)',
     '}',
   ].join('\n');
 }
@@ -260,7 +259,6 @@ export function openFolderInOs(dirPath) {
     const encoded = encodePowerShellScript(buildWindowsOpenFolderScript());
     child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
       env: { ...process.env, FOUNDRY_OPEN_DIR: absDir },
-      detached: true,
       stdio: 'ignore',
       windowsHide: true,
     });

@@ -250,7 +250,7 @@ test('Studio server renders local-audio hints and passes audioCues to /game/:id/
   assert.equal(studioRes.status, 200);
   const studioHtml = await studioRes.text();
   assert.doesNotThrow(() => new Function(extractInlineScript(studioHtml)));
-  assert.ok(studioHtml.includes('No-scoreboard fallback (audio / optional AI)'));
+  assert.ok(studioHtml.includes('No visible scoreboard? Use audio and optional AI'));
   assert.ok(studioHtml.includes('whistles'));
 
   const reviewRes = await fetch(new URL(`/game/${id}/review-cuts`, studio.url));

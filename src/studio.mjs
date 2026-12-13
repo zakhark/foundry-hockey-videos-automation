@@ -277,6 +277,7 @@ export async function startStudioServer({
   checkUpdates = false,
   idleTimeoutMs = 0,
   onStatus = null,
+  onNotify = null,
   onVideosDir = null,
   onUpdateReady = null,
   updateChecker = checkForUpdates,
@@ -438,6 +439,14 @@ export async function startStudioServer({
     }
   };
 
+  function freeSpace(dir) {
+    try {
+      while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+      const { bavail, bsize } = fs.statfsSync(dir);
+      return Math.floor(bavail * bsize / 1024 ** 3);
+    } catch { return null; }
+  }
+
   const buildAppState = () => {
     const { games, availableFromSite } = scanGames({
       downloadsDir: currentDownloadsDir,
@@ -449,6 +458,7 @@ export async function startStudioServer({
       appVersion: getAppVersion(),
       packaged: isPackagedApp(),
       dataDir: rootDir,
+      freeGB: freeSpace(currentDownloadsDir),
       downloadsDir: currentDownloadsDir,
       games,
       availableFromSite,
@@ -514,6 +524,24 @@ export async function startStudioServer({
     }
   };
 
+  // Keep the continuation on the server so closing the browser cannot interrupt it.
+  let prepareAfterDownload = null;
+  function startAnalysis(id, options) {
+    const args = [gamePaths(id).rawPath, '--analyze-only', '--yes'];
+    for (const [key, flag] of Object.entries({
+      transitionSec: '--transition', endBlurSec: '--end-blur',
+      postGameSec: '--post-game', chapterLeadSec: '--chapter-lead',
+    })) {
+      const value = Number(options[key]);
+      if (Number.isFinite(value) && value >= 0) args.push(flag, String(value));
+    }
+    if (options.forceFallback) args.push('--force-fallback');
+    return jobManager.start({
+      type: 'analyze', gameId: id, label: options.prepare ? 'Finding periods and goals (2 of 2)' : 'Finding periods and goals',
+      scriptPath: path.join(SRC_DIR, 'process.mjs'), args, cwd: rootDir,
+    });
+  }
+
   jobManager.subscribe((eventName, data) => {
     broadcastSse(eventName, data);
     if (eventName === 'job-started') {
@@ -521,6 +549,25 @@ export async function startStudioServer({
     }
     if (eventName === 'job-finished') {
       if (data?.gameId) invalidateAnalyticsHandler(data.gameId);
+      if (prepareAfterDownload && data.id === prepareAfterDownload.id) {
+        const { options } = prepareAfterDownload;
+        prepareAfterDownload = null;
+        if (data.status === 'succeeded' && !closing) {
+          const paths = gamePaths(data.gameId);
+          if (fs.existsSync(paths.rawPath) && !fs.existsSync(paths.planPath)) {
+            try {
+              startAnalysis(data.gameId, options);
+            } catch {
+              onNotify?.('Download complete. Open Edit game to retry analysis.');
+            }
+          }
+        }
+      }
+      if (data.status === 'failed') onNotify?.('A task failed. Open Studio for details and next steps.');
+      if (data.status === 'succeeded') {
+        const note = { analyze: 'Your game is ready to review.', render: 'Your final video is ready.', upload: 'Your YouTube upload is complete.' }[data.type];
+        if (note) onNotify?.(note);
+      }
       syncStatusAndIdle();
       broadcastSse('state', buildAppState());
     }
@@ -1007,11 +1054,12 @@ export async function startStudioServer({
           const job = jobManager.start({
             type: 'download',
             gameId: watchId,
-            label: `Download Watch #${watchId}`,
+            label: body.prepare ? 'Downloading game (1 of 2)' : 'Downloading game',
             scriptPath: path.join(SRC_DIR, 'download.mjs'),
             args,
             cwd: rootDir,
           });
+          if (body.prepare === true) prepareAfterDownload = { id: job.id, options: body };
           sendJson(res, 200, { ok: true, watchId, job });
         } catch (err) {
           sendJson(res, err.statusCode || 500, { error: err.message });
@@ -1039,31 +1087,8 @@ export async function startStudioServer({
           return;
         }
         if (!ensureJobIdle(res)) return;
-        const args = [p.rawPath, '--analyze-only', '--yes'];
-        if (Number.isFinite(Number(body.transitionSec)) && Number(body.transitionSec) >= 0) {
-          args.push('--transition', String(Number(body.transitionSec)));
-        }
-        if (Number.isFinite(Number(body.endBlurSec)) && Number(body.endBlurSec) >= 0) {
-          args.push('--end-blur', String(Number(body.endBlurSec)));
-        }
-        if (Number.isFinite(Number(body.postGameSec)) && Number(body.postGameSec) >= 0) {
-          args.push('--post-game', String(Number(body.postGameSec)));
-        }
-        if (Number.isFinite(Number(body.chapterLeadSec)) && Number(body.chapterLeadSec) >= 0) {
-          args.push('--chapter-lead', String(Number(body.chapterLeadSec)));
-        }
-        if (body.forceFallback) {
-          args.push('--force-fallback');
-        }
         try {
-          const job = jobManager.start({
-            type: 'analyze',
-            gameId: id,
-            label: `Analyze Watch #${id}`,
-            scriptPath: path.join(SRC_DIR, 'process.mjs'),
-            args,
-            cwd: rootDir,
-          });
+          const job = startAnalysis(id, body);
           sendJson(res, 200, { ok: true, job });
         } catch (err) {
           sendJson(res, err.statusCode || 500, { error: err.message });
@@ -1199,7 +1224,7 @@ export async function startStudioServer({
           const job = jobManager.start({
             type: 'render',
             gameId: id,
-            label: `Render Watch #${id}`,
+            label: 'Creating final video',
             scriptPath: path.join(SRC_DIR, 'process.mjs'),
             args,
             cwd: rootDir,
@@ -1444,7 +1469,7 @@ export async function startStudioServer({
           const job = jobManager.start({
             type: 'upload',
             gameId: id,
-            label: `Upload Watch #${id}`,
+            label: 'Sharing on YouTube',
             scriptPath: path.join(SRC_DIR, 'upload.mjs'),
             args,
             cwd: rootDir,

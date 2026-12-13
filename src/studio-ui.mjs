@@ -614,6 +614,7 @@ let appState = {
   setup: BOOT.setup || null,
   activeJob: BOOT.activeJob || null,
   recentJobs: BOOT.recentJobs || [],
+  busy: BOOT.busy || null,
   update: BOOT.update || { status: 'idle', info: null, progress: null, error: '' },
 };
 const gameDetailsCache = {};
@@ -752,6 +753,12 @@ function updateTopBar() {
     jobPill.onclick = () => goHash('#/setup');
   } else {
     jobPill.style.display = 'none';
+  }
+  const shutdownBtn = document.getElementById('btnShutdown');
+  if (shutdownBtn) {
+    const busy = isStudioBusy();
+    shutdownBtn.disabled = busy;
+    shutdownBtn.title = busy ? 'Wait for the current task or update to finish before closing Studio' : '';
   }
 }
 
@@ -2041,6 +2048,10 @@ function connectSse() {
     try {
       const finished = JSON.parse(e.data);
       appState.activeJob = null;
+      if (appState.busy && appState.busy.kind === 'job') {
+        appState.busy = { busy: false, kind: null, label: 'Ready' };
+      }
+      updateTopBar();
       appState.recentJobs = [finished].concat((appState.recentJobs || []).filter((j) => j.id !== finished.id)).slice(0, 10);
       if (finished.gameId) {
         const isChapterProducer = finished.type === 'analyze' || finished.type === 'render';
@@ -2082,8 +2093,14 @@ document.getElementById('btnRefreshAll').addEventListener('click', () => {
   fetchState().catch((err) => showGlobalAlert(err.message, 'err'));
 });
 document.getElementById('btnShutdown').addEventListener('click', async () => {
-  try { await apiPost('/api/shutdown', {}); } catch {}
-  document.getElementById('doneOverlay').style.display = 'grid';
+  if (isStudioBusy()) return;
+  try {
+    await apiPost('/api/shutdown', {});
+    document.getElementById('doneOverlay').style.display = 'grid';
+  } catch (err) {
+    showGlobalAlert(err.message || 'Could not close Studio right now.', 'err');
+    fetchState().catch(() => {});
+  }
 });
 
 window.addEventListener('hashchange', render);

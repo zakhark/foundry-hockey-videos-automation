@@ -185,6 +185,9 @@ function createDomSandbox(studioUrl, initialHash) {
     'btnTheme',
     'btnRefreshAll',
     'btnShutdown',
+    'updateBanner',
+    'updateOverlay',
+    'updateOverlayMsg',
     'globalAlert',
     'mainView',
     'doneOverlay',
@@ -581,4 +584,79 @@ test('Open Upload page preserves unsaved chapter edits when Analyze fails or is 
   );
   assert.equal(sandbox.document.getElementById('ytPrivacy').value, 'public');
   assert.equal(sandbox.document.getElementById('ytExtraDesc').value, 'Draft note');
+});
+
+test('Close Studio button disables while busy and keeps overlay hidden when shutdown returns 409', async (t) => {
+  const { studio, id, jobManager } = await createStudioTestHarness(t);
+  const res = await fetch(studio.url);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/);
+  assert.ok(scriptMatch, 'Expected inline <script> in Studio HTML');
+
+  const { sandbox, getEventSource } = createDomSandbox(studio.url, `#/game/${id}/upload`);
+  vm.runInNewContext(scriptMatch[1], sandbox);
+
+  const btnShutdown = sandbox.document.getElementById('btnShutdown');
+  const doneOverlay = sandbox.document.getElementById('doneOverlay');
+  const globalAlert = sandbox.document.getElementById('globalAlert');
+
+  await waitForCondition(() => Boolean(getEventSource()) && Boolean(sandbox.document.getElementById('ytChaptersText')));
+  assert.equal(btnShutdown.disabled, false);
+
+  // Active job via SSE disables Close Studio button, and job-finished re-enables it
+  await getEventSource().emit('job-started', {
+    id: 'job-dl-1',
+    type: 'download',
+    gameId: id,
+    label: `Download Watch #${id}`,
+    status: 'running',
+  });
+  assert.equal(btnShutdown.disabled, true);
+  assert.match(btnShutdown.title, /Wait for the current task/i);
+
+  await getEventSource().emit('job-finished', {
+    id: 'job-dl-1',
+    type: 'download',
+    gameId: id,
+    label: `Download Watch #${id}`,
+    status: 'succeeded',
+  });
+  await waitForCondition(() => btnShutdown.disabled === false);
+
+  // Active update progress via SSE disables Close Studio, and idle state re-enables it
+  await getEventSource().emit('update-progress', { status: 'downloading', pct: 25 });
+  assert.equal(btnShutdown.disabled, true);
+  await getEventSource().emit('state', {
+    update: { status: 'idle', info: null, progress: null, error: '' },
+    busy: { busy: false, kind: null, label: 'Ready' },
+  });
+  assert.equal(btnShutdown.disabled, false);
+
+  // Race: server starts a job before the UI tab knows; clicking Close Studio hits 409
+  const raceJob = {
+    id: 'job-race-1',
+    type: 'download',
+    gameId: id,
+    label: 'Race Download',
+    status: 'running',
+  };
+  jobManager.setActive(raceJob);
+  const clickHandlers = btnShutdown.listeners.click || [];
+  assert.equal(clickHandlers.length, 1);
+  await clickHandlers[0]();
+
+  assert.notEqual(doneOverlay.style.display, 'grid');
+  assert.match(globalAlert.innerHTML, /Race Download/i);
+  await waitForCondition(() => btnShutdown.disabled === true);
+
+  // After job finishes, clicking Close Studio succeeds and displays doneOverlay
+  jobManager.setActive(null);
+  await getEventSource().emit('job-finished', {
+    ...raceJob,
+    status: 'succeeded',
+  });
+  await waitForCondition(() => btnShutdown.disabled === false);
+  await clickHandlers[0]();
+  assert.equal(doneOverlay.style.display, 'grid');
 });

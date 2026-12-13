@@ -48,9 +48,11 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 [Dirs]
 Name: "{localappdata}\FoundryHockeyStudio\data\downloads"
 
+[InstallDelete]
+Type: files; Name: "{group}\Videos Folder.lnk"
+
 [Icons]
 Name: "{group}\Foundry Hockey Studio"; Filename: "{app}\FoundryHockeyStudio.exe"; WorkingDir: "{app}"; IconFilename: "{app}\icon.ico"
-Name: "{group}\Videos Folder"; Filename: "{localappdata}\FoundryHockeyStudio\data\downloads"
 Name: "{group}\{cm:UninstallProgram,Foundry Hockey Studio}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Foundry Hockey Studio"; Filename: "{app}\FoundryHockeyStudio.exe"; WorkingDir: "{app}"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
 

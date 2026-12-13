@@ -498,3 +498,211 @@ test('POST /api/setup/pick-folder rejects concurrent requests with 409 while pic
   assert.equal(firstBody.canceled, false);
   assert.equal(firstBody.path, path.join(rootDir, 'Chosen'));
 });
+
+test('POST /api/shutdown returns 409 while a job or update is active, and 200 when idle', async (t) => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hockey-shutdown-guard-'));
+  const { id, downloadsDir } = createSampleGameFixture(rootDir);
+  const jobManager = createControlledJobManager();
+  const dlGate = createDeferred();
+  let shutdownCount = 0;
+
+  const studio = await startStudioServer({
+    port: 0,
+    explicitPort: true,
+    openInBrowser: false,
+    rootDir,
+    downloadsDir,
+    jobManager,
+    fetchImpl: async () => new Response(JSON.stringify({ games: [] }), { status: 200 }),
+    updateChecker: async () => ({
+      ok: true,
+      available: true,
+      canAutoInstall: true,
+      currentVersion: '0.2.0',
+      latestVersion: '0.3.0',
+      installerAsset: {
+        name: 'FoundryHockeyStudio-Setup-0.3.0.exe',
+        size: 1024,
+        url: 'https://github.com/zakhark/foundry-hockey-videos-automation/releases/download/v0.3.0/FoundryHockeyStudio-Setup-0.3.0.exe',
+      },
+      checksumAsset: {
+        name: 'SHA256SUMS.txt',
+        size: 128,
+        url: 'https://github.com/zakhark/foundry-hockey-videos-automation/releases/download/v0.3.0/SHA256SUMS.txt',
+      },
+    }),
+    updateDownloader: async ({ installerAsset }) => {
+      await dlGate.promise;
+      return {
+        installerPath: path.join(rootDir, installerAsset.name),
+        sha256: 'b'.repeat(64),
+        verified: true,
+      };
+    },
+    onShutdown: () => {
+      shutdownCount += 1;
+    },
+  });
+
+  t.after(async () => {
+    dlGate.resolve();
+    await studio.close();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  const headers = { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token };
+  const postShutdown = () => fetch(`${studio.url}api/shutdown`, { method: 'POST', headers, body: '{}' });
+
+  // Active job blocks /api/shutdown with 409
+  jobManager.start({ type: 'download', gameId: id, label: 'Downloading game' });
+  const jobBusyRes = await postShutdown();
+  assert.equal(jobBusyRes.status, 409);
+  assert.equal(shutdownCount, 0);
+  jobManager.finishActive('succeeded');
+
+  // Active update download blocks /api/shutdown with 409, then restores idle when download fails
+  await fetch(`${studio.url}api/updates/check`, { method: 'POST', headers, body: '{}' });
+  const installPromise = fetch(`${studio.url}api/updates/install`, { method: 'POST', headers, body: '{}' });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const updBusyRes = await postShutdown();
+  assert.equal(updBusyRes.status, 409);
+  assert.equal(shutdownCount, 0);
+
+  // Simulate post-download job contention so install aborts cleanly without stopping server
+  jobManager.start({ type: 'render', gameId: id, label: 'Render' });
+  dlGate.resolve();
+  const installRes = await installPromise;
+  assert.equal(installRes.status, 409);
+  jobManager.finishActive('succeeded');
+
+  // Once idle, /api/shutdown returns 200 and shuts down
+  const okRes = await postShutdown();
+  assert.equal(okRes.status, 200);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(shutdownCount, 1);
+});
+
+test('In-flight update check finishing or failing during install download does not overwrite busy state', async (t) => {
+  for (const mode of ['resolve-error', 'reject']) {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hockey-upd-race-'));
+    const { id, downloadsDir } = createSampleGameFixture(rootDir);
+    const jobManager = createControlledJobManager();
+    const check2Gate = createDeferred();
+    const dlGate = createDeferred();
+    let checkCalls = 0;
+    let launchedCount = 0;
+
+    const verifiedInfo = {
+      ok: true,
+      available: true,
+      canAutoInstall: true,
+      currentVersion: '0.2.0',
+      latestVersion: '0.3.0',
+      installerAsset: {
+        name: 'FoundryHockeyStudio-Setup-0.3.0.exe',
+        size: 2048,
+        url: 'https://github.com/zakhark/foundry-hockey-videos-automation/releases/download/v0.3.0/FoundryHockeyStudio-Setup-0.3.0.exe',
+      },
+      checksumAsset: {
+        name: 'SHA256SUMS.txt',
+        size: 128,
+        url: 'https://github.com/zakhark/foundry-hockey-videos-automation/releases/download/v0.3.0/SHA256SUMS.txt',
+      },
+    };
+
+    const studio = await startStudioServer({
+      port: 0,
+      explicitPort: true,
+      openInBrowser: false,
+      rootDir,
+      downloadsDir,
+      jobManager,
+      fetchImpl: async () => new Response(JSON.stringify({ games: [] }), { status: 200 }),
+      updateChecker: async () => {
+        checkCalls += 1;
+        if (checkCalls === 1) return verifiedInfo;
+        await check2Gate.promise;
+        if (mode === 'reject') {
+          throw new Error('stale network failure');
+        }
+        return {
+          ok: false,
+          available: false,
+          canAutoInstall: false,
+          currentVersion: '0.2.0',
+          latestVersion: '0.2.0',
+          error: 'stale check failure',
+        };
+      },
+      updateDownloader: async ({ installerAsset }) => {
+        await dlGate.promise;
+        return {
+          installerPath: path.join(rootDir, installerAsset.name),
+          sha256: 'c'.repeat(64),
+          verified: true,
+        };
+      },
+      onUpdateReady: () => {
+        launchedCount += 1;
+      },
+    });
+
+    const cleanup = async () => {
+      check2Gate.resolve();
+      dlGate.resolve();
+      await studio.close();
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    };
+
+    try {
+      const headers = { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token };
+
+      // 1. Populate initial available update
+      const c1 = await fetch(`${studio.url}api/updates/check`, { method: 'POST', headers, body: '{}' });
+      assert.equal(c1.status, 200);
+
+      // 2. Start a background check that stalls in updateChecker
+      const staleCheckPromise = fetch(`${studio.url}api/updates/check`, { method: 'POST', headers, body: '{}' });
+      await new Promise((r) => setTimeout(r, 20));
+
+      // 3. Begin update install while the earlier check is still in flight
+      const installPromise = fetch(`${studio.url}api/updates/install`, { method: 'POST', headers, body: '{}' });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(studio.isBusy(), true);
+
+      // 4. Complete/fail the earlier update check while downloading — must NOT clobber downloading state
+      check2Gate.resolve();
+      const staleCheckRes = await staleCheckPromise;
+      assert.equal(staleCheckRes.status, 200);
+
+      const stateMid = await (await fetch(`${studio.url}api/state`)).json();
+      assert.equal(stateMid.update.status, 'downloading');
+      assert.equal(stateMid.update.error, '');
+      assert.equal(stateMid.update.info.latestVersion, '0.3.0');
+      assert.equal(stateMid.busy.busy, true);
+      assert.equal(studio.isBusy(), true);
+
+      // Concurrency guards still hold while downloading
+      const blockedJob = await fetch(`${studio.url}api/games/download`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ target: id }),
+      });
+      assert.equal(blockedJob.status, 409);
+      const blockedShutdown = await fetch(`${studio.url}api/shutdown`, { method: 'POST', headers, body: '{}' });
+      assert.equal(blockedShutdown.status, 409);
+
+      // 5. Release download and verify installation proceeds cleanly
+      dlGate.resolve();
+      const instRes = await installPromise;
+      assert.equal(instRes.status, 200);
+      const instBody = await instRes.json();
+      assert.equal(instBody.installing, true);
+      assert.equal(instBody.verified, true);
+      assert.equal(launchedCount, 1);
+    } finally {
+      await cleanup();
+    }
+  }
+});

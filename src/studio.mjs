@@ -465,24 +465,36 @@ export async function startStudioServer({
 
   let activeUpdateCheckPromise = null;
   const refreshUpdates = async () => {
+    if (isUpdateInProgress()) return updateState;
     if (activeUpdateCheckPromise) return activeUpdateCheckPromise;
     updateState.status = 'checking';
     updateState.error = '';
+    let skippedForActiveInstall = false;
     activeUpdateCheckPromise = (async () => {
       try {
         const info = await updateChecker({
           currentVersion: getAppVersion(),
           fetchImpl,
         });
+        if (isUpdateInProgress()) {
+          skippedForActiveInstall = true;
+          return updateState;
+        }
         updateState.info = info;
         updateState.status = info?.ok === false ? 'error' : 'idle';
         updateState.error = info?.ok === false ? (info.error || 'Update check failed') : '';
       } catch (err) {
+        if (isUpdateInProgress()) {
+          skippedForActiveInstall = true;
+          return updateState;
+        }
         updateState.status = 'error';
         updateState.error = err?.message || 'Update check failed';
       } finally {
         activeUpdateCheckPromise = null;
-        broadcastSse('state', buildAppState());
+        if (!skippedForActiveInstall && !isUpdateInProgress()) {
+          broadcastSse('state', buildAppState());
+        }
       }
       return updateState;
     })();
@@ -1788,6 +1800,14 @@ export async function startStudioServer({
           sendJson(res, 409, { error: 'An update is already downloading or installing.' });
           return;
         }
+        if (!updateState.info && activeUpdateCheckPromise) {
+          await activeUpdateCheckPromise;
+          if (!ensureJobIdle(res)) return;
+          if (isUpdateInProgress()) {
+            sendJson(res, 409, { error: 'An update is already downloading or installing.' });
+            return;
+          }
+        }
         if (
           !updateState.info?.available ||
           !updateState.info?.canAutoInstall ||
@@ -1878,6 +1898,7 @@ export async function startStudioServer({
 
       // Graceful shutdown
       if (pathname === '/api/shutdown') {
+        if (!ensureJobIdle(res)) return;
         sendJson(res, 200, { ok: true });
         triggerPostResponseShutdown(() =>
           closeAll().then(() => {

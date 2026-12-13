@@ -1,3 +1,4 @@
+import { listenForBrowser } from './local-http.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -2064,19 +2065,13 @@ export async function startAnalyticsUiServer(options) {
   });
 
   server = http.createServer((req, res) => handleRequest(req, res, `127.0.0.1:${listeningPort}`));
+  listeningPort = await listenForBrowser(server);
   server.on('close', () => finishDone({ action: 'closed' }));
-
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      listeningPort = server.address().port;
-      const url = `http://127.0.0.1:${listeningPort}/`;
-      if (options.openInBrowser ?? true) {
-        console.log(`\nOpened Analytics Validator & Review UI: ${url}`);
-        console.log('Close via the "Close Server" button in the browser (or press Ctrl+C)...');
-        openBrowser(url);
-      }
-      resolve({ url, port: listeningPort, token, server, done });
-    });
-  });
+  const url = `http://127.0.0.1:${listeningPort}/`;
+  if (options.openInBrowser ?? true) {
+    console.log(`\nOpened Analytics Validator & Review UI: ${url}`);
+    console.log('Close via the "Close Server" button in the browser (or press Ctrl+C)...');
+    openBrowser(url);
+  }
+  return { url, port: listeningPort, token, server, done };
 }

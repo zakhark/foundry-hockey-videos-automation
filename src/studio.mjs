@@ -1,3 +1,4 @@
+import { listenForBrowser } from './local-http.mjs';
 import fs from 'node:fs';
 import { openLibraryCache } from './library-cache.mjs';
 import path from 'node:path';
@@ -2087,27 +2088,11 @@ export async function startStudioServer({
     sendJson(res, 404, { error: 'Not found' });
   });
 
-  const listenOnPort = (targetPort) =>
-    new Promise((resolve, reject) => {
-      const onError = (err) => {
-        server.off('listening', onListening);
-        reject(err);
-      };
-      const onListening = () => {
-        server.off('error', onError);
-        listeningPort = server.address().port;
-        resolve(listeningPort);
-      };
-      server.once('error', onError);
-      server.once('listening', onListening);
-      server.listen(targetPort, host);
-    });
-
   try {
-    await listenOnPort(port);
+    listeningPort = await listenForBrowser(server, port, host);
   } catch (err) {
     if (!explicitPort && port !== 0 && err?.code === 'EADDRINUSE') {
-      await listenOnPort(0);
+      listeningPort = await listenForBrowser(server, 0, host);
     } else {
       clearInterval(sseKeepalive);
       throw err;

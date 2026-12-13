@@ -1,3 +1,4 @@
+import { listenForBrowser } from '../src/local-http.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
@@ -327,7 +328,7 @@ test('Analytics Validator UI allows changing scoring team, switches rosters, upd
   });
 
   const server = http.createServer((req, res) => handleRequest(req, res, req.headers.host));
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenForBrowser(server);
   t.after(() => new Promise((resolve) => server.close(resolve)));
 
   const port = server.address().port;
@@ -447,7 +448,7 @@ async function runUiSession(t, options = {}) {
   });
 
   const server = http.createServer((req, res) => handleRequest(req, res, req.headers.host));
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenForBrowser(server);
   t.after(() => new Promise((resolve) => server.close(resolve)));
 
   const baseUrl = `http://127.0.0.1:${server.address().port}/`;

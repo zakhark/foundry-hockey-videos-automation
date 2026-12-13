@@ -1,3 +1,4 @@
+import { listenForBrowser } from './local-http.mjs';
 import { createCutEditor } from './cut-editor.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1408,13 +1409,13 @@ export async function openReviewUI(state) {
       res.end();
     });
 
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      listeningPort = server.address().port;
+    listenForBrowser(server).then(port => {
+      listeningPort = port;
+      server.on('error', reject);
       const url = `http://127.0.0.1:${listeningPort}/`;
       console.log(`\nOpened review UI in browser: ${url}`);
       console.log('Waiting for confirmation in browser (or press Ctrl+C to cancel)...');
       openBrowser(url);
-    });
+    }).catch(reject);
   });
 }

@@ -1938,7 +1938,7 @@ function renderSetup() {
   const uInfo = u.info || {};
   const aiConfiguredCount = (s.aiConfig?.providers || []).filter((p) => p.hasKey).length;
   const hasYtAny = Boolean(s.youtubeClient?.ok || s.youtubeToken?.ok);
-  const appVer = appState.appVersion || s.appVersion || '0.2.0';
+  const appVer = appState.appVersion || s.appVersion || '0.2.1';
   const modeLabel = (appState.packaged || s.packaged) ? 'Windows Desktop App' : 'Local Studio';
   const dataPathDisplay = appState.dataDir || s.dataDir || s.rootDir || '';
   const videosPathDisplay = appState.downloadsDir || s.envFile?.resolvedVideosDir || '';

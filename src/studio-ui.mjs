@@ -1230,7 +1230,7 @@ window.startQuickDownload = async function(target, headed = false, prepare = tru
     const d = await apiPost('/api/games/download', { ...editingPreferences(readChoice('foundry-edit')), target, headed, prepare });
     acceptJob(d.job);
     updateTopBar();
-    gameLink = '';
+    if (gameLink.trim() === target) gameLink = '';
     const done = appState.recentJobs.some(job => job.id === d.job?.id && job.status === 'succeeded');
     goHash('#/game/' + encodeURIComponent(d.watchId) + (done ? '/process' : '/download'));
   } catch (err) {
@@ -1264,6 +1264,7 @@ window.refreshSiteGames = async function() {
 let pendingLogin = BOOT.activeJob?.type === 'login' ? BOOT.activeJob.id : null;
 let welcomeStep = pendingLogin && !BOOT.games?.length ? 2 : 0;
 let gameLink = '';
+const manualOptions = { prepare: true, headed: false, expanded: false };
 let showAllGames = false;
 let showAllLocal = false;
 let libraryQuery = '';
@@ -1357,9 +1358,6 @@ function renderDashboard() {
   const oldSearch = document.getElementById('librarySearch');
   const focused = oldSearch && document.activeElement === oldSearch;
   const selection = focused ? oldSearch.selectionStart : null;
-  const prepare = document.getElementById('prepareGame')?.checked ?? true;
-  const headed = document.getElementById('chkNewHeaded')?.checked ?? false;
-  const expanded = document.querySelector('.game-entry details')?.open;
   const terms = libraryQuery.toLowerCase().replace(/[,./]/g, '-').split(/[ -]+/).filter(Boolean);
   const matches = g => {
     const month = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(g.date)
@@ -1416,8 +1414,8 @@ function renderDashboard() {
     '<form class="game-entry" onsubmit="submitGame(event)">' +
       '<div class="row-flex"><input required id="newGameInput" aria-label="BlackBear TV link or game ID" placeholder="Paste a BlackBear TV game link or ID" value="' + esc(gameLink) + '" oninput="gameLink=this.value">' +
       '<button class="primary" ' + busy + '>Add game</button></div>' +
-      '<details class="sub"><summary>Download options</summary><div class="row-flex"><label class="chk"><input type="checkbox" id="prepareGame" checked> Find periods and goals after download</label>' +
-      '<label class="chk"><input type="checkbox" id="chkNewHeaded"> Show browser during download</label></div></details></form>' +
+      '<details class="sub" ontoggle="manualOptions.expanded=this.open"><summary>Download options</summary><div class="row-flex"><label class="chk"><input type="checkbox" id="prepareGame" onchange="manualOptions.prepare=this.checked"> Find periods and goals after download</label>' +
+      '<label class="chk"><input type="checkbox" id="chkNewHeaded" onchange="manualOptions.headed=this.checked"> Show browser during download</label></div></details></form>' +
     '<section class="section"><div class="section-head"><h2>Available games</h2><div class="row-flex source-controls">' +
       '<button class="sm" onclick="refreshSiteGames()" ' + busy + '>Refresh league games</button>' +
       '<button class="sm" onclick="syncBlackBearGames()" ' + busy + '>' + (syncBusy ? 'Syncing…' : 'Sync BlackBear TV') + '</button></div></div>' +
@@ -1427,9 +1425,9 @@ function renderDashboard() {
     '</section>' +
     (local.length ? '<section id="myGames"><h2>My games</h2><div class="card card-flush">' + groupedGames(local.slice(0,showAllLocal || terms.length ? local.length : 5),g=>localRow(g,false)) + '</div>' +
       (!terms.length && local.length > 5 ? '<button class="sm more" onclick="showAllLocal=!showAllLocal;renderDashboard()">' + (showAllLocal ? 'Show fewer' : 'View all saved games') + '</button>' : '') + '</section>' : '') + '</section>';
-  document.getElementById('prepareGame').checked = prepare;
-  document.getElementById('chkNewHeaded').checked = headed;
-  if (expanded) document.querySelector('.game-entry details').open = true;
+  document.getElementById('prepareGame').checked = manualOptions.prepare;
+  document.getElementById('chkNewHeaded').checked = manualOptions.headed;
+  if (manualOptions.expanded) document.querySelector('.game-entry details').open = true;
   if (focused) {
     const field = document.getElementById('librarySearch');
     field.focus({ preventScroll:true });
@@ -1448,7 +1446,8 @@ function loadThumbnails() {
   const load = video => { video.src = video.dataset.thumb; video.preload = 'metadata'; };
   const videos = document.querySelectorAll('video[data-thumb]');
   if (typeof IntersectionObserver !== 'function') return videos.forEach(load);
-  thumbObserver = new IntersectionObserver(entries => {
+  thumbObserver = new IntersectionObserver((entries, observer) => {
+    if (observer !== thumbObserver) return;
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       thumbObserver.unobserve(entry.target);
@@ -2022,12 +2021,29 @@ window.retryGame = function() {
   render();
 };
 
+// Opening a library title must not depend on another network request.
+// Only later steps need the complete plan, chapters and upload settings.
+function libraryDownload(id) {
+  const saved = appState.games.find(g => g.id === id);
+  if (saved) return { summary: saved, meta: saved, hasReviewDraft: saved.hasReviewDraft };
+  const listing = appState.availableFromSite.find(g => String(g.blackbearId) === id);
+  if (!listing) return null;
+  return {
+    summary: {
+      id, teams: listing.away + ' vs ' + listing.home, date: listing.date,
+      leagueGameNum: listing.num, season: listing.season,
+      files: { raw: { exists: false } }, steps: {},
+    },
+    meta: { watchUrl: listing.watchUrl },
+  };
+}
+
 async function renderGameWizard(id, step) {
   const view = document.getElementById('mainView');
   const retry = '<button type="button" class="sm" onclick="retryGame()">Reload game</button>';
   const load = {};
   currentLoad = load;
-  let detail = gameDetailsCache[id];
+  let detail = (step === 'download' && libraryDownload(id)) || gameDetailsCache[id];
   if (!detail) {
     activeGameId = null;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -2088,7 +2104,14 @@ function displayGame(id, step, detail, view) {
     renderGameStepBody(detail, activeStep);
 }
 
-function renderSetup() {
+function renderSetup(preserveEdits = false) {
+  // Background sync can finish while Settings is open. Preserve in-progress
+  // fields in the DOM only, including focus and selection, without persisting credentials.
+  const view = document.getElementById('mainView');
+  const previous = preserveEdits && document.getElementById('setupTeamSel')
+    ? Array.from(view.querySelectorAll('input[id],select[id]')) : [];
+  const focused = document.activeElement;
+  const expanded = previous.filter(field => field.closest('details')?.open).map(field => field.id);
   const s = appState.setup || {};
   const deps = s.dependencies || {};
   const hints = s.installHints || {};
@@ -2219,6 +2242,22 @@ function renderSetup() {
       '<details class="health"><summary>System health · ' + (Object.values(deps).every(d => d.ok) ? 'All tools ready' : 'Check installation') + '</summary>' +
       '<table class="card-inner-table"><thead><tr><th>Tool</th><th>Status</th><th>Path or install command</th></tr></thead><tbody>' + depRows + '</tbody></table></details>' +
     '</div>';
+  for (const old of previous) {
+    const field = document.getElementById(old.id);
+    if (!field) continue;
+    if (expanded.includes(old.id)) field.closest('details').open = true;
+    if (old.type === 'checkbox') {
+      if (old.checked !== old.defaultChecked) field.checked = old.checked;
+    } else {
+      const initial = old.tagName === 'SELECT'
+        ? Array.from(old.options).find(option => option.defaultSelected)?.value : old.defaultValue;
+      if (old.value !== initial) field.value = old.value;
+    }
+    if (old === focused) {
+      field.focus({ preventScroll: true });
+      if (old.selectionStart != null) field.setSelectionRange(old.selectionStart, old.selectionEnd);
+    }
+  }
 }
 
 let pickingVideosFolder = false;
@@ -2276,6 +2315,10 @@ window.saveSetupAi = async function() {
       updates[key] = Object.assign({ enabled }, apiKey ? { apiKey } : {});
     }
     await apiPost('/api/setup/ai', { providers: updates });
+    for (const key of Object.keys(updates)) {
+      const field = document.getElementById('aiKey_' + key);
+      if (field && field.value.trim() === updates[key].apiKey) field.value = '';
+    }
     await fetchState();
     showGlobalAlert('AI settings saved', 'ok');
   } catch (err) { showGlobalAlert(err.message, 'err'); }
@@ -2310,6 +2353,14 @@ window.startYtAuth = async function() {
 };
 
 function render() {
+  if (thumbObserver) {
+    thumbObserver.disconnect();
+    thumbObserver = null;
+    document.querySelectorAll('video[data-thumb]').forEach(video => {
+      video.removeAttribute('src');
+      video.load();
+    });
+  }
   currentLoad?.controller?.abort();
   currentLoad = null;
   snapshotCurrentStepForm();
@@ -2318,7 +2369,7 @@ function render() {
   const route = parseRoute();
   if (route.page === 'setup') {
     activeGameId = null;
-    renderSetup();
+    renderSetup(true);
   } else if (route.page === 'game') {
     return renderGameWizard(route.id, route.step);
   } else {
@@ -2346,6 +2397,16 @@ function connectSse() {
       updateTopBar();
       renderUpdateBanner();
     } catch {}
+  });
+  es.addEventListener('review-changed', (event) => {
+    const { id, hasReviewDraft, saved } = JSON.parse(event.data);
+    const game = appState.games.find(g => g.id === id);
+    if (game) game.hasReviewDraft = hasReviewDraft;
+    if (saved && gameDetailsCache[id]) previousChapters.set(id, gameDetailsCache[id].chaptersText);
+    delete gameDetailsCache[id];
+    const route = parseRoute();
+    if (route.page === 'game' && route.id === id) render();
+    else if (saved && route.page === 'dashboard') fetchState().catch(() => {});
   });
   es.addEventListener('job-started', (e) => {
     try {

@@ -486,6 +486,10 @@ export async function startStudioServer({
       downloadsDir: currentDownloadsDir,
       siteGames: libraryCatalog(),
     });
+    for (const game of games) {
+      const paths = gamePaths(game.id);
+      game.hasReviewDraft = game.files.plan && fs.existsSync(paths.draftPath) && Boolean(reviewState(paths).draft);
+    }
     const freshIds = library.newIds();
     for (const game of availableFromSite) game.isNew = freshIds.has(game.blackbearId);
     const setup = collectSetupStatus(rootDir);
@@ -1213,6 +1217,7 @@ export async function startStudioServer({
             fs.writeFileSync(temp, JSON.stringify({ base, revision, segments: body.segments, goals: body.goals }));
             fs.renameSync(temp, p.draftPath);
           }
+          if (!draft || body.discard) broadcastSse('review-changed', { id, hasReviewDraft: !body.discard });
           sendJson(res, 200, { revision });
           return;
         }
@@ -1254,6 +1259,7 @@ export async function startStudioServer({
         const leadSec = Number.isFinite(Number(updatedPlan.chapterLeadSec)) ? Number(updatedPlan.chapterLeadSec) : 5;
         fs.writeFileSync(p.chaptersPath, generateChaptersFromPlan(updatedPlan, leadSec), 'utf8');
         invalidateAnalyticsHandler(id);
+        broadcastSse('review-changed', { id, hasReviewDraft: false, saved: true });
         sendJson(res, 200, { ok: true });
         return;
       }

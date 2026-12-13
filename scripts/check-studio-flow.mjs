@@ -52,7 +52,8 @@ const studio = await startStudioServer({
 let browser;
 try {
   browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1200, height: 860 } });
+  const context = await browser.newContext({ viewport: { width: 1200, height: 860 } });
+  const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const interruptEvents = process.argv.includes('--interrupt-events');
   // Drop individual events or disconnect the stream to exercise completion recovery.
@@ -69,6 +70,7 @@ try {
     };
   });
   const errors = [];
+  const regressions = [];
   page.on('pageerror', err => errors.push(err.message));
   await page.route('**/*', route => {
     const request = route.request();
@@ -113,8 +115,15 @@ try {
   await page.locator('#activeJobPill').click();
   await page.waitForSelector('#newGameInput');
   assert.equal(syncCount, 1);
+  await page.locator('#navSetup').click();
+  await page.fill('#setupVideosDir', 'unsaved folder choice');
+  await page.selectOption('#setupTeamSel', 'Reapers');
   finishSync();
   await page.waitForSelector('#activeJobPill', { state: 'hidden' });
+  await page.waitForSelector('#pickVideosFolderBtn:enabled');
+  if (await page.inputValue('#setupVideosDir') !== 'unsaved folder choice') regressions.push('sync reset folder');
+  if (await page.inputValue('#setupTeamSel') !== 'Reapers') regressions.push('sync reset team');
+  await page.locator('#navGames').click();
   await click('Sync BlackBear TV');
   await page.getByText(/BlackBear TV found/).waitFor();
   await click('Show all games');
@@ -128,13 +137,22 @@ try {
   assert.equal(await page.locator('[data-watch]').count(), 2);
   await search.fill('');
   await click('Show my team');
+  await page.fill('#newGameInput', '710');
+  await click('Download options');
+  await page.uncheck('#prepareGame');
+  await page.check('#chkNewHeaded');
+  const blockDetail = route => route.abort();
+  await page.route('**/api/games/701', blockDetail);
   await page.getByRole('link', { name: 'Whalers vs. Reapers' }).click();
   await page.waitForURL('**/#/game/701/download');
   await page.waitForSelector('#dlUrlInput');
   assert.equal(await page.inputValue('#dlUrlInput'), 'https://blackbearsports.tv/watch/701');
+  await page.unroute('**/api/games/701', blockDetail);
   assert.equal(jobs.active, null);
   await click('All games');
   await page.waitForSelector('[data-watch]');
+  assert.equal(await page.inputValue('#newGameInput'), '710');
+  if (await page.isChecked('#prepareGame') || !await page.isChecked('#chkNewHeaded')) regressions.push('return reset download choices');
   await page.evaluate(() => localStorage.setItem('foundry-edit', JSON.stringify({
     postGameSec: '', endBlurSec: null, transitionSec: ' ', chapterLeadSec: '0',
   })));
@@ -159,6 +177,9 @@ try {
   jobs.finish('analyze');
   await page.getByText('Re-analyze video').waitFor();
   await screen('review');
+  const secondTab = await page.context().newPage();
+  await secondTab.goto(studio.url + '#/game/701/process');
+  await secondTab.getByText('Review cuts and goals', { exact: true }).waitFor();
   await click('Review cuts and goals');
   await page.waitForSelector('#goalCount');
   if (process.argv.includes('--screenshots')) {
@@ -199,6 +220,7 @@ try {
   await page.locator('#redoEdit').click();
   await page.getByText('Draft saved', { exact: true }).waitFor();
   assert.equal(JSON.parse(fs.readFileSync(base + '.plan.json')).segments[0].start, 80);
+  await secondTab.getByText('Resume review').waitFor({ timeout: 2000 }).catch(() => regressions.push('second tab missed draft'));
   await page.reload();
   await page.getByText('Draft restored', { exact: true }).waitFor();
   assert.equal(await page.inputValue('#seg_start_0'), '01:24');
@@ -209,6 +231,9 @@ try {
   await click('Save edits & return');
   await page.waitForURL('**/#/game/701/process');
   assert.equal(fs.existsSync(base + '.review-draft.json'), false);
+  await secondTab.getByText('Review cuts and goals', { exact: true }).waitFor();
+  if (await secondTab.getByText('2 goals need review.', { exact: false }).count()) regressions.push('second tab missed saved review');
+  await secondTab.close();
   const confirmed = JSON.parse(fs.readFileSync(base + '.plan.json'));
   assert.equal(confirmed.segments[0].start, 84);
   assert.ok(confirmed.goals.every(goal => goal.reviewed));
@@ -257,8 +282,11 @@ try {
   assert.equal(await page.locator('#myGames a[href="#/game/899/download"]').count(), 1);
   await page.locator('.featured h2 a').click();
   await page.waitForURL('**/#/game/701/download');
-  await page.waitForSelector('#dlUrlInput', { timeout: 11000 });
-  assert.equal(calls, 2);
+  await page.waitForSelector('#dlUrlInput', { timeout: 1000 });
+  assert.equal(calls, 0, 'Titles should open Download without fetching details');
+  await page.locator('.step-tab[href$="/process"]').click();
+  await page.getByText('Review cuts and goals', { exact: true }).waitFor({ timeout: 11000 });
+  assert.equal(calls, 2, 'Retry a stalled Edit request');
   await click('All games');
   await click('Show all games');
   if (process.argv.includes('--screenshots')) await page.setViewportSize({ width: 1200, height: 1160 });
@@ -280,6 +308,7 @@ try {
   await page.waitForSelector('#dlUrlInput');
   assert.equal(await page.locator('.step-tab.done').count(), 1);
   assert.deepEqual(errors, []);
+  assert.deepEqual(regressions, []);
   console.log('Guided Studio browser smoke test passed');
 } finally {
   finishSync();

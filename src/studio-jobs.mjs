@@ -339,6 +339,8 @@ function buildGameSummary({ id, downloadsDir, siteGames, v1All }) {
     away,
     home,
     location: meta?.location || '',
+    watchUrl: meta?.watchUrl || '',
+    scoringSummary: Array.isArray(meta?.scoringSummary) ? meta.scoringSummary : [],
     leagueGameNum,
     season,
     ttsGameId,

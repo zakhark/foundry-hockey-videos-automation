@@ -19,6 +19,7 @@ AppSupportURL=https://github.com/zakhark/foundry-hockey-videos-automation/issues
 AppUpdatesURL=https://github.com/zakhark/foundry-hockey-videos-automation/releases
 DefaultDirName={localappdata}\FoundryHockeyStudio\app
 AppendDefaultDirName=no
+UsePreviousAppDir=yes
 DefaultGroupName=Foundry Hockey Studio
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest

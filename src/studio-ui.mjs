@@ -681,18 +681,28 @@ function goHash(hash) {
 }
 
 async function apiGet(url) {
-  const res = await fetch(url);
+  let res;
+  try {
+    res = await fetch(url);
+  } catch {
+    throw new Error('Cannot reach Foundry Hockey Studio (it may have stopped or restarted). Reopen Foundry Hockey Studio and refresh this page.');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
   return data;
 }
 
 async function apiPost(url, payload = {}) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Studio-Token': TOKEN },
-    body: JSON.stringify(payload),
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Studio-Token': TOKEN },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error('Cannot reach Foundry Hockey Studio (it may have stopped or restarted). Reopen Foundry Hockey Studio and refresh this page.');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
   return data;
@@ -704,6 +714,16 @@ function showGlobalAlert(msg, kind = 'ok') {
   el.innerHTML = '<div class="notice ' + esc(kind) + '" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span>' + esc(msg) + '</span><button type="button" class="sm" onclick="showGlobalAlert(\\'\\')">Dismiss</button></div>';
 }
 
+function isStudioBusy() {
+  const j = appState.activeJob;
+  const u = appState.update;
+  return Boolean(
+    (j && (j.status === 'running' || j.status === 'cancelling')) ||
+    (u && (u.status === 'downloading' || u.status === 'installing')) ||
+    (appState.busy && appState.busy.busy)
+  );
+}
+
 function updateTopBar() {
   const route = parseRoute();
   document.getElementById('navGames').classList.toggle('active', route.page !== 'setup');
@@ -712,6 +732,7 @@ function updateTopBar() {
   ssePill.innerHTML = '<span class="dot' + (sseConnected ? '' : ' off') + '"></span>' + (sseConnected ? 'Live' : 'Reconnecting');
   const jobPill = document.getElementById('activeJobPill');
   const j = appState.activeJob;
+  const u = appState.update;
   if (j && j.status === 'running') {
     jobPill.style.display = 'inline-flex';
     const pctStr = Number.isFinite(Number(j.pct)) ? (' ' + Math.round(j.pct) + '%') : '';
@@ -724,6 +745,11 @@ function updateTopBar() {
         goHash('#/setup');
       }
     };
+  } else if (u && (u.status === 'downloading' || u.status === 'installing')) {
+    jobPill.style.display = 'inline-flex';
+    const pctStr = u.progress && Number.isFinite(Number(u.progress.pct)) ? (' ' + Math.round(u.progress.pct) + '%') : '';
+    jobPill.textContent = (u.status === 'installing' ? 'Installing update' : 'Downloading update') + pctStr;
+    jobPill.onclick = () => goHash('#/setup');
   } else {
     jobPill.style.display = 'none';
   }
@@ -895,7 +921,7 @@ function renderUpdateBanner() {
     return;
   }
   if (info && info.available) {
-    const busy = Boolean(appState.activeJob && appState.activeJob.status === 'running');
+    const busy = isStudioBusy();
     const actionHtml = info.canAutoInstall
       ? '<button type="button" class="sm primary" onclick="installAppUpdate()" ' + (busy ? 'disabled' : '') + '>Install Update &amp; Restart</button>'
       : '<a class="btn sm primary" href="' + esc(info.releaseUrl || '#') + '" target="_blank" rel="noopener">Download Update' + ICONS.external + '</a>';
@@ -932,7 +958,10 @@ window.installAppUpdate = async function() {
   try {
     showGlobalAlert('');
     appState.update = Object.assign({}, appState.update, { status: 'downloading', progress: { pct: 0 } });
+    appState.busy = { busy: true, kind: 'update', label: 'Downloading update' };
+    updateTopBar();
     renderUpdateBanner();
+    render();
     const res = await apiPost('/api/updates/install', {});
     if (res && res.installing) {
       const msg = document.getElementById('updateOverlayMsg');
@@ -942,8 +971,14 @@ window.installAppUpdate = async function() {
       document.getElementById('updateOverlay').style.display = 'grid';
     }
   } catch (err) {
+    appState.update = Object.assign({}, appState.update, { status: 'error', progress: null, error: err.message });
+    appState.busy = { busy: false, kind: null, label: 'Ready' };
     showGlobalAlert('Update failed: ' + err.message, 'err');
-    await fetchState().catch(() => {});
+    await fetchState().catch(() => {
+      updateTopBar();
+      renderUpdateBanner();
+      render();
+    });
   }
 };
 
@@ -1058,6 +1093,8 @@ function renderDashboard() {
         }).join('') +
         '</tbody></table></div></div>';
 
+  const quickBusy = isStudioBusy();
+
   const siteListHtml = appState.siteGamesError
     ? '<div class="notice warn">Could not load <code>games.json</code> (' + esc(appState.siteGamesError) + ') — offline mode still works <button type="button" class="sm" style="margin-left:8px" onclick="refreshSiteGames()">Retry</button></div>'
     : siteAvail.length === 0
@@ -1069,7 +1106,7 @@ function renderDashboard() {
             '<span class="meta-line">#' + sg.num + '</span>' +
           '</div>' +
           '<div class="row-flex" style="justify-content:flex-end;margin-top:auto">' +
-            '<button type="button" class="sm" onclick="startQuickDownload(\\'' + esc(sg.watchUrl) + '\\', false)">' + ICONS.download + '<span>Download</span></button>' +
+            '<button type="button" class="sm" onclick="startQuickDownload(\\'' + esc(sg.watchUrl) + '\\', false)" ' + (quickBusy ? 'disabled' : '') + '>' + ICONS.download + '<span>Download</span></button>' +
           '</div>' +
         '</div>'
       ).join('') + '</div>';
@@ -1082,7 +1119,6 @@ function renderDashboard() {
   const quickTeamOpts = ['<option value="">(choose your team)</option>'].concat(
     (appState.teams || []).map((t) => '<option value="' + esc(t) + '"' + (t === (setup.envFile?.teamName || '') ? ' selected' : '') + '>' + esc(t) + '</option>')
   ).join('');
-  const quickBusy = Boolean(appState.activeJob && appState.activeJob.status === 'running');
 
   const bbWarning = (setup && (needsTeam || needsBb) && !quickDismissed)
     ? '<section class="section"><div class="card">' +
@@ -1112,7 +1148,7 @@ function renderDashboard() {
         '<div class="row-flex">' +
           '<input id="newGameInput" type="text" placeholder="BlackBear TV URL or Watch ID" style="flex:1;min-width:260px" />' +
           '<label class="chk"><input type="checkbox" id="chkNewHeaded" /> Show browser</label>' +
-          '<button type="button" class="primary" id="btnStartNewDl">' + ICONS.download + '<span>Download game</span></button>' +
+          '<button type="button" class="primary" id="btnStartNewDl" ' + (quickBusy ? 'disabled' : '') + '>' + ICONS.download + '<span>Download game</span></button>' +
         '</div>' +
       '</div>' +
     '</section>' +
@@ -1163,7 +1199,7 @@ function renderGameStepBody(detail, step) {
   const plan = detail.plan;
   const meta = detail.meta || {};
   const id = g.id;
-  const busy = Boolean(appState.activeJob && appState.activeJob.status === 'running');
+  const busy = isStudioBusy();
 
   if (step === 'download') {
     const summaryRows = (meta.scoringSummary || []).map((s, i) =>
@@ -1756,7 +1792,7 @@ function renderSetup() {
     '</tr>';
   }).join('');
 
-  const busy = Boolean(appState.activeJob && appState.activeJob.status === 'running');
+  const busy = isStudioBusy();
   const setupJob = findJobForSetup();
   const u = appState.update || {};
   const uInfo = u.info || {};
@@ -1765,6 +1801,9 @@ function renderSetup() {
   const appVer = appState.appVersion || s.appVersion || '0.2.0';
   const modeLabel = (appState.packaged || s.packaged) ? 'Windows Desktop App' : 'Source / CLI';
   const dataPathDisplay = appState.dataDir || s.dataDir || s.rootDir || '';
+  const videosPathDisplay = appState.downloadsDir || s.envFile?.resolvedVideosDir || '';
+  const defaultVideosPlaceholder = s.envFile?.defaultVideosDir || '';
+  const configuredVideosDir = s.envFile?.videosDir || '';
   const updateSummary = u.status === 'checking'
     ? 'Checking for updates…'
     : uInfo.available
@@ -1781,21 +1820,30 @@ function renderSetup() {
         '<div>' +
           '<h3 style="margin-bottom:4px">App &amp; updates</h3>' +
           '<div class="meta-line">Version v' + esc(appVer) + ' · ' + esc(modeLabel) + ' · ' + updateSummary + '</div>' +
+          (videosPathDisplay ? ('<div class="meta-line" style="margin-top:4px">Videos folder: <code>' + esc(videosPathDisplay) + '</code></div>') : '') +
           (dataPathDisplay ? ('<div class="meta-line" style="margin-top:4px">Data folder: <code>' + esc(dataPathDisplay) + '</code></div>') : '') +
         '</div>' +
         '<div class="row-flex" style="gap:8px">' +
           '<button type="button" class="sm" onclick="openAppFolder(\\'downloads\\')">' + ICONS.folder + '<span>Open Videos Folder</span></button>' +
-          '<button type="button" class="sm" onclick="checkAppUpdates()" ' + (u.status === 'checking' ? 'disabled' : '') + '>Check for Updates</button>' +
+          '<button type="button" class="sm" onclick="checkAppUpdates()" ' + ((u.status === 'checking' || busy) ? 'disabled' : '') + '>Check for Updates</button>' +
           (uInfo.available && uInfo.canAutoInstall ? ('<button type="button" class="sm primary" onclick="installAppUpdate()" ' + (busy ? 'disabled' : '') + '>Install v' + esc(uInfo.latestVersion) + '</button>') : '') +
         '</div>' +
       '</div>' +
     '</div>' +
     '<div class="grid-2">' +
       '<div class="card">' +
-        '<h3>League &amp; team config (.env)</h3>' +
+        '<h3>General &amp; folders (.env)</h3>' +
         '<div class="field"><label for="setupTeamSel">Your team (default for exports)</label><select id="setupTeamSel">' + teamOpts + '</select></div>' +
         '<div class="field"><label for="setupSiteUrl">League website URL (SITE_URL)</label><input id="setupSiteUrl" type="text" value="' + esc(s.envFile?.siteUrl || appState.siteUrl || '') + '" placeholder="https://foundry-league-jsa.pages.dev/" /></div>' +
-        '<button type="button" class="primary" onclick="saveSetupEnv()">Save .env config</button>' +
+        '<div class="field"><label for="setupVideosDir">Videos folder (VIDEOS_DIR)</label>' +
+          '<div class="row-flex" style="gap:8px">' +
+            '<input id="setupVideosDir" type="text" value="' + esc(configuredVideosDir) + '" placeholder="' + esc(defaultVideosPlaceholder) + '" style="flex:1" />' +
+            '<button type="button" class="sm" onclick="pickVideosFolder()" ' + (busy ? 'disabled' : '') + '>Browse…</button>' +
+            '<button type="button" class="sm" onclick="resetVideosFolderInput()" ' + (busy ? 'disabled' : '') + '>Reset</button>' +
+          '</div>' +
+          '<div class="sub" style="margin-top:6px">Where downloaded, edited, and exported game videos are stored. Leave blank for the default folder. Existing files are not moved automatically.</div>' +
+        '</div>' +
+        '<button type="button" class="primary" onclick="saveSetupEnv()" ' + (busy ? 'disabled' : '') + '>Save .env config</button>' +
       '</div>' +
       '<div class="card">' +
         '<h3>BlackBear TV &amp; YouTube logins</h3>' +
@@ -1830,14 +1878,31 @@ function renderSetup() {
     '</div>';
 }
 
+window.pickVideosFolder = async function() {
+  try {
+    const res = await apiPost('/api/setup/pick-folder', {});
+    if (!res.canceled && res.path) {
+      const el = document.getElementById('setupVideosDir');
+      if (el) el.value = res.path;
+    }
+  } catch (err) { showGlobalAlert(err.message, 'err'); }
+};
+
+window.resetVideosFolderInput = function() {
+  const el = document.getElementById('setupVideosDir');
+  if (el) el.value = '';
+};
+
 window.saveSetupEnv = async function() {
   try {
     await apiPost('/api/setup/env', {
       teamName: document.getElementById('setupTeamSel').value,
       siteUrl: document.getElementById('setupSiteUrl').value.trim(),
+      videosDir: document.getElementById('setupVideosDir').value.trim(),
     });
     await fetchState();
-    showGlobalAlert('Saved TEAM_NAME and SITE_URL to .env', 'ok');
+    renderSetup();
+    showGlobalAlert('Saved settings to .env', 'ok');
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
@@ -1905,10 +1970,14 @@ function connectSse() {
   es.onerror = () => { sseConnected = false; updateTopBar(); };
   es.addEventListener('state', (e) => {
     try {
+      const wasBusy = isStudioBusy();
       const data = JSON.parse(e.data);
       appState = Object.assign({}, appState, data);
       updateTopBar();
       renderUpdateBanner();
+      if (isStudioBusy() !== wasBusy) {
+        render();
+      }
     } catch {}
   });
   es.addEventListener('update-progress', (e) => {
@@ -1918,6 +1987,7 @@ function connectSse() {
         status: p.status || 'downloading',
         progress: p,
       });
+      updateTopBar();
       renderUpdateBanner();
     } catch {}
   });

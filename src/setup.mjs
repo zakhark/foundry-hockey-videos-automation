@@ -5,7 +5,7 @@ import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
 import { getInstallHint, hasDrawtextFilter, resolveBinary, tryResolveBinary } from './ffmpeg.mjs';
 import { LEAGUE_TEAMS, TEAM_ALIASES, normalizeLeagueTeamName } from './teams.mjs';
-import { APP_ROOT_DIR, getAppVersion, getDataDir, isPackagedApp } from './paths.mjs';
+import { APP_ROOT_DIR, getAppVersion, getDataDir, getDefaultVideosDir, getVideosDir, isPackagedApp } from './paths.mjs';
 import { detectBrowserOption } from './browser.mjs';
 
 import { normalizeProviderName, readEnvEntries } from './ai-providers.mjs';
@@ -259,6 +259,7 @@ export function collectSetupStatus(rootDir = getDataDir(), { refreshDependencies
   const envMap = parseEnvFileMap(absRoot);
   const teamName = String(envMap.TEAM_NAME || envMap.ANALYTICS_TEAM || '').trim();
   const siteUrl = String(envMap.SITE_URL || '').trim();
+  const videosDir = String(envMap.VIDEOS_DIR || '').trim();
 
   let aiProviders = [];
   let aiJsonValid = false;
@@ -322,6 +323,9 @@ export function collectSetupStatus(rootDir = getDataDir(), { refreshDependencies
       path: envPath,
       teamName,
       siteUrl,
+      videosDir,
+      resolvedVideosDir: getVideosDir(absRoot),
+      defaultVideosDir: getDefaultVideosDir(absRoot),
       envKeys: {
         GEMINI_API_KEY: { present: Boolean(envMap.GEMINI_API_KEY), masked: maskSecret(envMap.GEMINI_API_KEY) },
         OPENROUTER_API_KEY: { present: Boolean(envMap.OPENROUTER_API_KEY), masked: maskSecret(envMap.OPENROUTER_API_KEY) },

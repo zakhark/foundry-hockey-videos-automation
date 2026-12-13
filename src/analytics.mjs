@@ -6,7 +6,7 @@ import { openBrowser } from './review-ui.mjs';
 import { computeShotMetrics, inferShotZone, startAnalyticsUiServer } from './analytics-ui.mjs';
 import { loadEnvFile, normalizeProviderName, readConfiguredAiProviders } from './ai-providers.mjs';
 import { LEAGUE_TEAMS, normalizeLeagueTeamName } from './teams.mjs';
-import { APP_ROOT_DIR, getDataDir } from './paths.mjs';
+import { APP_ROOT_DIR, getDataDir, getVideosDir } from './paths.mjs';
 
 export { normalizeLeagueTeamName };
 
@@ -204,11 +204,12 @@ function resolveVideoInput(target) {
   }
   if (/^\d+$/.test(target)) {
     const dataDir = getDataDir();
-    const searchDirs = [
+    const searchDirs = [...new Set([
+      getVideosDir(dataDir),
       path.join(dataDir, 'downloads'),
       path.join(APP_ROOT_DIR, 'downloads'),
       path.join(APP_ROOT_DIR, 'benchmark'),
-    ];
+    ])];
     for (const suffix of ['.mp4', '.edited.mp4']) {
       for (const dir of searchDirs) {
         const cand = path.join(dir, `${target}${suffix}`);

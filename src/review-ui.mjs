@@ -77,18 +77,96 @@ export function buildRevealCommand(filePath, platform = process.platform) {
 
 export function revealFileInFolder(filePath) {
   const { cmd, args } = buildRevealCommand(filePath, process.platform);
-  spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+  child.on('error', () => {});
+  child.unref();
 }
 
 export function openFolderInOs(dirPath) {
   const absDir = process.platform === 'win32' ? path.win32.resolve(dirPath) : path.resolve(dirPath);
+  const child =
+    process.platform === 'win32'
+      ? spawn('explorer.exe', [absDir], { detached: true, stdio: 'ignore' })
+      : process.platform === 'darwin'
+        ? spawn('open', [absDir], { detached: true, stdio: 'ignore' })
+        : spawn('xdg-open', [absDir], { detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+}
+
+export async function pickFolderInOs(initialDir = '') {
   if (process.platform === 'win32') {
-    spawn('explorer.exe', [absDir], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-  } else if (process.platform === 'darwin') {
-    spawn('open', [absDir], { detached: true, stdio: 'ignore' }).unref();
-  } else {
-    spawn('xdg-open', [absDir], { detached: true, stdio: 'ignore' }).unref();
+    const absInit = initialDir ? path.win32.resolve(initialDir) : '';
+    const script = [
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+      "$d.Description = 'Select Videos Folder'",
+      '$d.ShowNewFolderButton = $true',
+      '$init = $env:FOUNDRY_PICK_INIT_DIR',
+      'if ($init -and (Test-Path -LiteralPath $init)) { $d.SelectedPath = $init }',
+      'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {',
+      '  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+      '  [Console]::Out.Write($d.SelectedPath)',
+      '}',
+    ].join('; ');
+    return new Promise((resolve, reject) => {
+      const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
+        env: { ...process.env, FOUNDRY_PICK_INIT_DIR: absInit },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString('utf8');
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+      });
+      child.once('error', (err) => reject(err));
+      child.once('close', (code) => {
+        if (code !== 0) {
+          reject(new Error(stderr.trim() || `Folder picker failed (exit ${code})`));
+          return;
+        }
+        const selected = stdout.trim();
+        resolve(selected ? { canceled: false, path: selected } : { canceled: true, path: '' });
+      });
+    });
   }
+
+  if (process.platform === 'darwin') {
+    return new Promise((resolve, reject) => {
+      const child = spawn('osascript', ['-e', 'POSIX path of (choose folder with prompt "Select Videos Folder")'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString('utf8');
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+      });
+      child.once('error', (err) => reject(err));
+      child.once('close', (code) => {
+        if (code === 0) {
+          const selected = stdout.trim();
+          resolve(selected ? { canceled: false, path: selected } : { canceled: true, path: '' });
+          return;
+        }
+        if (/User canceled|-128/i.test(stderr)) {
+          resolve({ canceled: true, path: '' });
+          return;
+        }
+        reject(new Error(stderr.trim() || `Folder picker failed (exit ${code})`));
+      });
+    });
+  }
+
+  const err = new Error('Folder picker is not available on this OS. Paste or type the folder path instead.');
+  err.statusCode = 501;
+  throw err;
 }
 
 export function validateProcessGoals(goals, segments) {

@@ -16,11 +16,51 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Validate package version and release tag
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          $pkgVer = [string]$pkg.version
+          $installerName = "FoundryHockeyStudio-Setup-$pkgVer.exe"
+          "PKG_VERSION=$pkgVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "INSTALLER_NAME=$installerName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $tagVer = $env:GITHUB_REF_NAME -replace '^v', ''
+            if ($tagVer -ne $pkgVer) {
+              throw "Release tag $env:GITHUB_REF_NAME ($tagVer) does not match package.json version ($pkgVer)."
+            }
+          }
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '26'
           cache: 'npm'
+
+      - name: Ensure FFmpeg with drawtext is installed
+        shell: pwsh
+        run: |
+          $hasDrawtext = $false
+          $ff = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($ff) {
+            $filters = & $ff.Source -v error -hide_banner -filters 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($filters -join "`n") -match '\bdrawtext\b') {
+              $hasDrawtext = $true
+            }
+          }
+          if (-not $hasDrawtext) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install ffmpeg failed with $LASTEXITCODE" }
+            $chocoBin = 'C:\ProgramData\chocolatey\bin'
+            if (Test-Path $chocoBin) {
+              $env:PATH = "$chocoBin;$env:PATH"
+              $chocoBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            }
+          }
+          $filtersAfter = & ffmpeg.exe -v error -hide_banner -filters
+          if ($LASTEXITCODE -ne 0 -or ($filtersAfter -join "`n") -notmatch '\bdrawtext\b') {
+            throw 'FFmpeg with drawtext support is required before running tests.'
+          }
 
       - name: Install dependencies
         run: npm ci
@@ -40,6 +80,20 @@ jobs:
       - name: Build Windows stage and Inno Setup installer
         shell: pwsh
         run: ./windows/build-windows.ps1
+
+      - name: Verify installer and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $installerPath = Join-Path 'dist' $env:INSTALLER_NAME
+          $sumsPath = 'dist\SHA256SUMS.txt'
+          if (-not (Test-Path $installerPath)) { throw "Missing installer: $installerPath" }
+          if (-not (Test-Path $sumsPath)) { throw "Missing checksums file: $sumsPath" }
+          $expectedHash = (Get-FileHash -Path $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumsText = Get-Content -Raw $sumsPath
+          if ($sumsText -notmatch "(?m)^$expectedHash\s+$([regex]::Escape($env:INSTALLER_NAME))\s*$") {
+            throw "SHA256SUMS.txt does not match $env:INSTALLER_NAME ($expectedHash)`n$sumsText"
+          }
+          Write-Host "Verified $env:INSTALLER_NAME ($expectedHash)"
 
       - name: Smoke test packaged portable stage
         shell: pwsh
@@ -69,13 +123,30 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/FoundryHockeyStudio-Setup-*.exe
+            dist/${{ env.INSTALLER_NAME }}
             dist/SHA256SUMS.txt
           body: |
             ## Foundry Hockey Studio for Windows
 
-            1. Download **FoundryHockeyStudio-Setup-${{ github.ref_name }}.exe** below and double-click it to install.
+            1. Download **${{ env.INSTALLER_NAME }}** below and double-click it to install.
             2. If Windows SmartScreen shows *"Windows protected your PC"*, click **More info → Run anyway** (the installer is not code-signed yet).
             3. Launch **Foundry Hockey Studio** from your Desktop or Start Menu — it runs quietly in your system tray (**Open Studio**, **Open Videos Folder**, **Quit Studio**) and opens in your browser automatically.
 
-            Future releases can be installed in 1 click directly from inside Studio!
+            Future releases can be installed in 1 click directly from inside Studio (verified via `SHA256SUMS.txt`).
+
+      - name: Verify published release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $assetsJson = gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --json assets
+          if ($LASTEXITCODE -ne 0) { throw "gh release view failed for $env:GITHUB_REF_NAME" }
+          $assets = ($assetsJson | ConvertFrom-Json).assets
+          foreach ($required in @($env:INSTALLER_NAME, 'SHA256SUMS.txt')) {
+            $found = $assets | Where-Object { $_.name -eq $required -and $_.size -gt 0 } | Select-Object -First 1
+            if (-not $found) {
+              throw "Published release $env:GITHUB_REF_NAME is missing required asset: $required"
+            }
+            Write-Host "Verified release asset: $($found.name) ($($found.size) bytes)"
+          }

@@ -4,12 +4,14 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 import { getInstallHint, tryResolveBinary } from './ffmpeg.mjs';
-import { getDataDir } from './paths.mjs';
+import { loadEnvFile } from './ai-providers.mjs';
+import { getDataDir, getVideosDir } from './paths.mjs';
 import { detectBrowserOption } from './browser.mjs';
 
 const DATA_DIR = getDataDir();
+loadEnvFile(DATA_DIR);
 const AUTH_DIR = path.join(DATA_DIR, '.auth', 'browser-profile');
-const DOWNLOADS_DIR = path.join(DATA_DIR, 'downloads');
+const DOWNLOADS_DIR = getVideosDir(DATA_DIR);
 const BASE_URL = 'https://blackbearsports.tv';
 
 function parseArgs(argv) {

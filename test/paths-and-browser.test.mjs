@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 import { detectBrowserOption } from '../src/browser.mjs';
 import { tryResolveBinary } from '../src/ffmpeg.mjs';
-import { APP_ROOT_DIR, getAppVersion, getBundledBinDir, getDataDir, getRuntimeFilePath, isPackagedApp } from '../src/paths.mjs';
+import {
+  APP_ROOT_DIR,
+  getAppVersion,
+  getBundledBinDir,
+  getDataDir,
+  getDefaultVideosDir,
+  getRuntimeFilePath,
+  getVideosDir,
+  isPackagedApp,
+} from '../src/paths.mjs';
 
 test('paths helpers resolve app root, FOUNDRY_DATA_DIR, packaged.json marker, runtime file, and version', () => {
   assert.equal(getDataDir({}), APP_ROOT_DIR);
@@ -156,4 +166,22 @@ test('detectBrowserOption follows Playwright Chromium -> Edge -> Chrome -> Linux
   });
   assert.equal(missing.ok, false);
   assert.equal(missing.kind, null);
+});
+
+test('getVideosDir resolves default, quoted/relative .env VIDEOS_DIR, and env fallback', (t) => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hockey-videos-dir-'));
+  t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+
+  assert.equal(getDefaultVideosDir(rootDir), path.join(rootDir, 'downloads'));
+  assert.equal(getVideosDir(rootDir, { env: {} }), path.join(rootDir, 'downloads'));
+
+  const envFallback = path.join(rootDir, 'env-fallback');
+  assert.equal(getVideosDir(rootDir, { env: { VIDEOS_DIR: envFallback } }), envFallback);
+
+  const quotedWithSpaces = path.join(rootDir, 'My Videos Folder', 'Season 15');
+  fs.writeFileSync(path.join(rootDir, '.env'), `VIDEOS_DIR="${quotedWithSpaces}"\n`, 'utf8');
+  assert.equal(getVideosDir(rootDir, { env: { VIDEOS_DIR: envFallback } }), quotedWithSpaces);
+
+  fs.writeFileSync(path.join(rootDir, '.env'), 'VIDEOS_DIR=relative-clips/sub\n', 'utf8');
+  assert.equal(getVideosDir(rootDir, { env: {} }), path.resolve(rootDir, 'relative-clips/sub'));
 });

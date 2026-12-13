@@ -177,7 +177,8 @@ export async function checkForUpdates({
     const latestVersion = tag.replace(/^v/i, '') || currentVersion;
     const available = Boolean(tag && compareSemver(latestVersion, currentVersion) > 0);
     const { installerAsset, checksumAsset } = selectWindowsInstallerAsset(data?.assets);
-    const canAutoInstall = Boolean(available && platform === 'win32' && packaged && installerAsset);
+    const hasInstaller = Boolean(available && platform === 'win32' && packaged && installerAsset);
+    const canAutoInstall = Boolean(hasInstaller && checksumAsset);
 
     return {
       ok: true,
@@ -192,6 +193,7 @@ export async function checkForUpdates({
       installerAsset,
       checksumAsset,
       canAutoInstall,
+      checksumRequiredMissing: Boolean(hasInstaller && !checksumAsset),
       checkedAt,
     };
   } catch (err) {
@@ -229,23 +231,23 @@ export async function downloadAndVerifyUpdate({
     throw new Error(`Refusing untrusted installer URL: ${installerAsset.url}`);
   }
 
-  let expectedSha = null;
-  if (checksumAsset?.url) {
-    if (!isAllowedGitHubAssetUrl(checksumAsset.url)) {
-      throw new Error(`Refusing untrusted checksum URL: ${checksumAsset.url}`);
-    }
-    const sumRes = await fetchImpl(checksumAsset.url, {
-      headers: { 'User-Agent': 'FoundryHockeyStudio-Updater' },
-    });
-    if (!sumRes.ok) {
-      throw new Error(`Failed to download ${checksumAsset.name || 'SHA256SUMS.txt'} (HTTP ${sumRes.status})`);
-    }
-    const sumText = await sumRes.text();
-    const parsedSums = parseSha256Sums(sumText);
-    expectedSha = parsedSums.get(installerAsset.name) || parsedSums.get(path.basename(installerAsset.name)) || null;
-    if (!expectedSha) {
-      throw new Error(`Checksum entry for ${installerAsset.name} not found in ${checksumAsset.name || 'SHA256SUMS.txt'}`);
-    }
+  if (!checksumAsset?.url) {
+    throw new Error('Automatic update requires SHA256SUMS.txt checksum verification.');
+  }
+  if (!isAllowedGitHubAssetUrl(checksumAsset.url)) {
+    throw new Error(`Refusing untrusted checksum URL: ${checksumAsset.url}`);
+  }
+  const sumRes = await fetchImpl(checksumAsset.url, {
+    headers: { 'User-Agent': 'FoundryHockeyStudio-Updater' },
+  });
+  if (!sumRes.ok) {
+    throw new Error(`Failed to download ${checksumAsset.name || 'SHA256SUMS.txt'} (HTTP ${sumRes.status})`);
+  }
+  const sumText = await sumRes.text();
+  const parsedSums = parseSha256Sums(sumText);
+  const expectedSha = parsedSums.get(installerAsset.name) || parsedSums.get(path.basename(installerAsset.name)) || null;
+  if (!expectedSha) {
+    throw new Error(`Checksum entry for ${installerAsset.name} not found in ${checksumAsset.name || 'SHA256SUMS.txt'}`);
   }
 
   const safeName = path.basename(installerAsset.name).replace(/[^A-Za-z0-9._-]/g, '_');
@@ -254,6 +256,7 @@ export async function downloadAndVerifyUpdate({
   }
   fs.mkdirSync(destDir, { recursive: true });
   const installerPath = path.join(destDir, safeName);
+  const partPath = path.join(destDir, `${safeName}.part`);
 
   const res = await fetchImpl(installerAsset.url, {
     headers: { 'User-Agent': 'FoundryHockeyStudio-Updater' },
@@ -267,7 +270,8 @@ export async function downloadAndVerifyUpdate({
   let downloadedBytes = 0;
 
   const hash = crypto.createHash('sha256');
-  const fd = fs.openSync(installerPath, 'w');
+  const fd = fs.openSync(partPath, 'w');
+  let fdClosed = false;
 
   try {
     if (res.body && typeof res.body.getReader === 'function') {
@@ -290,26 +294,36 @@ export async function downloadAndVerifyUpdate({
       downloadedBytes = buf.byteLength;
       onProgress?.({ pct: 99, downloadedBytes, totalBytes: totalBytes || downloadedBytes });
     }
+
+    fs.closeSync(fd);
+    fdClosed = true;
+
+    if (downloadedBytes <= 0) {
+      throw new Error('Downloaded installer is empty.');
+    }
+    if (headerLen > 0 && downloadedBytes !== headerLen) {
+      throw new Error(`Installer download interrupted (${downloadedBytes} of ${headerLen} bytes received).`);
+    }
+
+    const actualSha = hash.digest('hex').toLowerCase();
+    if (actualSha !== expectedSha) {
+      throw new Error(`Installer checksum verification failed (expected ${expectedSha}, got ${actualSha})`);
+    }
+
+    fs.renameSync(partPath, installerPath);
+    onProgress?.({ pct: 100, downloadedBytes, totalBytes: totalBytes || downloadedBytes });
+    return {
+      installerPath,
+      sha256: actualSha,
+      verified: true,
+    };
   } catch (err) {
-    try { fs.closeSync(fd); } catch {}
-    fs.rmSync(installerPath, { force: true });
+    if (!fdClosed) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    fs.rmSync(partPath, { force: true });
     throw err;
   }
-
-  fs.closeSync(fd);
-
-  const actualSha = hash.digest('hex').toLowerCase();
-  if (expectedSha && actualSha !== expectedSha) {
-    fs.rmSync(installerPath, { force: true });
-    throw new Error(`Installer checksum verification failed (expected ${expectedSha}, got ${actualSha})`);
-  }
-
-  onProgress?.({ pct: 100, downloadedBytes, totalBytes: totalBytes || downloadedBytes });
-  return {
-    installerPath,
-    sha256: actualSha,
-    verified: Boolean(expectedSha),
-  };
 }
 
 export function launchWindowsInstallerUpdate(installerPath, { spawnFn = spawn } = {}) {

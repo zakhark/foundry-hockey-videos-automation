@@ -14,6 +14,7 @@ static class Launcher
     {
         try
         {
+            string pendingInstaller = null;
             using (EventWaitHandle reopen = new EventWaitHandle(false, EventResetMode.AutoReset, ReopenEventName))
             {
                 bool first;
@@ -24,8 +25,16 @@ static class Launcher
                         reopen.Set();
                         return;
                     }
-                    Run(reopen);
+                    pendingInstaller = Run(reopen);
                 }
+            }
+
+            if (!string.IsNullOrEmpty(pendingInstaller) && File.Exists(pendingInstaller))
+            {
+                Process.Start(new ProcessStartInfo(
+                    pendingInstaller,
+                    "/SP- /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS"
+                ) { UseShellExecute = true });
             }
         }
         catch (Exception ex)
@@ -60,11 +69,14 @@ static class Launcher
         }
     }
 
-    private static void Run(EventWaitHandle reopen)
+    private static string Run(EventWaitHandle reopen)
     {
         string app = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string data = Path.Combine(localAppData, "FoundryHockeyStudio", "data");
+        string envData = Environment.GetEnvironmentVariable("FOUNDRY_DATA_DIR");
+        string data = !string.IsNullOrWhiteSpace(envData)
+            ? envData
+            : Path.Combine(localAppData, "FoundryHockeyStudio", "data");
         string downloads = Path.Combine(data, "downloads");
         Directory.CreateDirectory(downloads);
 
@@ -87,6 +99,8 @@ static class Launcher
         string existingPath = Environment.GetEnvironmentVariable("PATH") ?? "";
         info.EnvironmentVariables["PATH"] = binDir + ";" + nodeDir + ";" + existingPath;
 
+        string pendingInstaller = null;
+
         using (Process server = Process.Start(info))
         {
             string error = null;
@@ -108,6 +122,14 @@ static class Launcher
                     url = line.Substring(6).Trim();
                     break;
                 }
+                else if (line.StartsWith("VIDEOS "))
+                {
+                    string next = line.Substring(7).Trim();
+                    if (!string.IsNullOrEmpty(next))
+                    {
+                        downloads = next;
+                    }
+                }
             }
 
             if (url != null)
@@ -123,6 +145,18 @@ static class Launcher
                             if (message.StartsWith("STATUS "))
                             {
                                 Interlocked.Exchange(ref status, message.Substring(7));
+                            }
+                            else if (message.StartsWith("VIDEOS "))
+                            {
+                                string next = message.Substring(7).Trim();
+                                if (!string.IsNullOrEmpty(next))
+                                {
+                                    Interlocked.Exchange(ref downloads, next);
+                                }
+                            }
+                            else if (message.StartsWith("UPDATE "))
+                            {
+                                Interlocked.Exchange(ref pendingInstaller, message.Substring(7).Trim());
                             }
                         }
                     }
@@ -157,7 +191,9 @@ static class Launcher
                     {
                         try
                         {
-                            Process.Start(new ProcessStartInfo(downloads) { UseShellExecute = true });
+                            string target = Interlocked.CompareExchange(ref downloads, null, null);
+                            Directory.CreateDirectory(target);
+                            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
                         }
                         catch
                         {
@@ -208,7 +244,10 @@ static class Launcher
                     };
                     timer.Start();
 
-                    open(null, EventArgs.Empty);
+                    if (Environment.GetEnvironmentVariable("FOUNDRY_NO_OPEN_BROWSER") != "1")
+                    {
+                        open(null, EventArgs.Empty);
+                    }
                     Application.Run();
                 }
 
@@ -222,5 +261,7 @@ static class Launcher
                 throw new Exception("Foundry Hockey Studio stopped unexpectedly. Please restart it." + detail);
             }
         }
+
+        return Interlocked.CompareExchange(ref pendingInstaller, null, null);
     }
 }

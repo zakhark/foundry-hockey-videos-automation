@@ -1239,10 +1239,16 @@ function validateAndSyncInputs() {
   return null;
 }
 
+async function flushCuts() {
+  if (!cuts || await cuts.flush()) return true;
+  showError(document.getElementById('draftWarning').textContent || 'Could not save your changes.');
+  return false;
+}
+
 async function submitAction(action) {
   showError('');
   if (action === 'cancel' && STATE.returnUrl) {
-    if (cuts && !await cuts.flush()) return;
+    if (!await flushCuts()) return;
     vid.pause();
     window.location.href = STATE.returnUrl;
     return;
@@ -1265,7 +1271,7 @@ async function submitAction(action) {
     }
   }
   vid.pause();
-  if (cuts && !await cuts.flush()) return;
+  if (!await flushCuts()) return;
   const payload = { action, ...STATE };
   const headers = { 'Content-Type': 'application/json' };
   headers[STATE.tokenHeader || 'X-Review-Token'] = STATE.token || '';

@@ -49,4 +49,6 @@ test('Drafts survive restart, reject stale writers and leave the plan intact unt
   fs.appendFileSync(basePath + '.mp4', 'changed');
   assert.equal((await read()).draft, null);
   assert.equal((await post(edit)).status, 409);
+  assert.equal((await post({ ...edit, base: (await read()).base, action: 'confirm' })).status, 200);
+  assert.equal(fs.existsSync(basePath + '.review-draft.json'), false);
 });

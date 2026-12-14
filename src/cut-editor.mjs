@@ -109,7 +109,9 @@ export function createCutEditor(state, video, render, seek, format) {
     const width = timeline.clientWidth;
     if (!width) return;
     const lanes = [];
-    for (const marker of timeline.querySelectorAll('.tl-goal')) {
+    const markers = [...timeline.querySelectorAll('.tl-goal')];
+    markers.sort((a, b) => Number(a.dataset.position) - Number(b.dataset.position));
+    for (const marker of markers) {
       const x = Math.min(width - 12, Math.max(12, width * Number(marker.dataset.position)));
       let lane = lanes.findIndex(last => Math.abs(x - last) >= 24);
       if (lane < 0) lane = lanes.length;

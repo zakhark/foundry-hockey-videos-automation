@@ -1006,7 +1006,7 @@ function renderUpdateBanner() {
     return;
   }
   if (info && info.available) {
-    const busy = isStudioBusy();
+    const busy = isStudioBusy() || appState.busy?.kind === 'sync';
     const actionHtml = info.canAutoInstall
       ? '<button type="button" class="sm primary" onclick="installAppUpdate()" ' + (busy ? 'disabled' : '') + '>Install Update &amp; Restart</button>'
       : '<a class="btn sm primary" href="' + esc(info.releaseUrl || '#') + '" target="_blank" rel="noopener">Download Update' + ICONS.external + '</a>';
@@ -1165,6 +1165,11 @@ function clearGameViews() {
 }
 
 function applyState(data, force = false) {
+  if (data.snapshotId < appState.snapshotId) {
+    if (force) render();
+    return;
+  }
+  if (appState.busy?.kind !== data.busy?.kind || appState.library?.leagueAt !== data.library?.leagueAt) force = true;
   if (data.downloadsDir && data.downloadsDir !== appState.downloadsDir) {
     clearGameViews();
     force = true;
@@ -1177,7 +1182,6 @@ function applyState(data, force = false) {
   const oldJob = appState.activeJob?.id;
   const missed = (data.recentJobs || []).filter(job => !finishedIds.has(job.id)).reverse();
   for (const job of missed) finishJob(job);
-  stateVersion++;
   appState = Object.assign({}, appState, data);
   const refreshPage = awaitingSnapshot && parseRoute().page !== 'game';
   awaitingSnapshot = false;
@@ -1189,9 +1193,12 @@ function applyState(data, force = false) {
 }
 
 async function fetchState(signal) {
-  const version = stateVersion;
-  const data = await apiGet('/api/state', signal);
-  if (version === stateVersion) applyState(data, true);
+  // Job events are independent of snapshots. Re-read across a job transition.
+  for (;;) {
+    const version = stateVersion;
+    const data = await apiGet('/api/state', signal);
+    if (version === stateVersion) return applyState(data, true);
+  }
 }
 
 async function checkJob() {
@@ -1296,7 +1303,7 @@ function welcomePage(team) {
   } else {
     body = '<h1>Where should we save your games?</h1><p>Choose a folder with room for both the original and the edited video. Changing folders won’t move older games.</p>' +
       '<label for="setupVideosDir">Videos folder</label><div class="row-flex"><input id="setupVideosDir" style="flex:1;min-width:0" value="' + esc(appState.downloadsDir) + '">' +
-      '<button id="pickVideosFolderBtn" onclick="pickVideosFolder()" ' + (busy || pickingVideosFolder ? 'disabled' : '') + '>' + (pickingVideosFolder ? 'Opening…' : 'Browse…') + '</button></div>' +
+      '<button id="pickVideosFolderBtn" onclick="pickVideosFolder()" ' + (busy || appState.busy?.kind === 'sync' || pickingVideosFolder ? 'disabled' : '') + '>' + (pickingVideosFolder ? 'Opening…' : 'Browse…') + '</button></div>' +
       '<p>' + (appState.freeGB == null ? '' : appState.freeGB + ' GB free on the current drive') + '</p>' +
       '<button class="primary" onclick="finishWelcome()" ' + busy + '>Show my games</button>';
   }
@@ -1336,7 +1343,15 @@ function groupedGames(list, row) {
 
 const rinkArt = '<svg aria-hidden="true" class="ice" viewBox="0 0 400 200" stroke="currentColor" fill="none" stroke-width="3"><rect x="3" y="3" width="394" height="194" rx="55"/><path d="M130 4V196M270 4V196M200 4V196"/><circle cx="200" cy="100" r="32"/><circle cx="73" cy="56" r="28"/><circle cx="73" cy="144" r="28"/><circle cx="327" cy="56" r="28"/><circle cx="327" cy="144" r="28"/></svg>';
 
+let searchTimer;
+window.searchLibrary = function(value) {
+  libraryQuery = value;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(renderDashboard, 140);
+};
+
 function renderDashboard() {
+  releaseThumbnails();
   const view = document.getElementById('mainView');
   const team = appState.setup?.envFile?.teamName || '';
   const signedIn = appState.setup?.blackbearLogin?.ok;
@@ -1405,7 +1420,7 @@ function renderDashboard() {
   const lastSync = appState.library?.blackbearAt;
   const syncLabel = lastSync ? ' · BlackBear updated ' + new Date(lastSync).toLocaleString('en-US', { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' }) : '';
   view.innerHTML = '<section class="home"><div class="section-head"><div><div class="eyebrow">Game library</div><h1>' + esc(team || 'My games') +
-    '</h1></div><div class="library-tools"><input id="librarySearch" type="search" aria-label="Search by team, date or game ID" placeholder="Search by team, date or game ID" value="' + esc(libraryQuery) + '" oninput="libraryQuery=this.value;renderDashboard()">' +
+    '</h1></div><div class="library-tools"><input id="librarySearch" type="search" aria-label="Search by team, date or game ID" placeholder="Search by team, date or game ID" value="' + esc(libraryQuery) + '" oninput="searchLibrary(this.value)">' +
     '<button class="sm" onclick="openAppFolder()">Open videos folder</button></div></div>' +
     (appState.library?.warning ? '<div class="notice warn">' + esc(appState.library.warning) + '</div>' : '') +
     (appState.siteGamesError && appState.library?.leagueAt ? '<div class="notice warn">League offline. Showing the last saved schedule.</div>' : '') +
@@ -1418,7 +1433,7 @@ function renderDashboard() {
       '<label class="chk"><input type="checkbox" id="chkNewHeaded" onchange="manualOptions.headed=this.checked"> Show browser during download</label></div></details></form>' +
     '<section class="section"><div class="section-head"><h2>Available games</h2><div class="row-flex source-controls">' +
       '<button class="sm" onclick="refreshSiteGames()" ' + busy + '>Refresh league games</button>' +
-      '<button class="sm" onclick="syncBlackBearGames()" ' + busy + '>' + (syncBusy ? 'Syncing…' : 'Sync BlackBear TV') + '</button></div></div>' +
+      '<button class="sm" onclick="syncBlackBearGames()" ' + (syncBusy ? 'disabled' : busy) + '>' + (syncBusy ? 'Syncing…' : 'Sync BlackBear TV') + '</button></div></div>' +
     '<div class="section-head"><span class="sub">' + esc(team && !showAllGames ? team : 'All teams') + ' · ' + available.length + ' available' + esc(syncLabel) + '</span>' +
       (team || (!terms.length && all.length > 5) ? '<button class="sm" onclick="showAllGames=!showAllGames;renderDashboard()">' + (showAllGames ? (team ? 'Show my team' : 'Show fewer') : 'Show all games') + '</button>' : '') + '</div>' +
     (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (terms.length ? 'No available games match this search.' : appState.siteGamesError && !all.length ? 'League games are unavailable. Sync BlackBear TV or paste a link above.' : 'No new games here. Try syncing BlackBear TV or paste a link above.') + '</p>') +
@@ -1441,10 +1456,12 @@ function renderDashboard() {
 }
 
 let thumbObserver;
+let thumbnails = [];
 function loadThumbnails() {
   thumbObserver?.disconnect();
   const load = video => { video.src = video.dataset.thumb; video.preload = 'metadata'; };
   const videos = document.querySelectorAll('video[data-thumb]');
+  thumbnails = videos;
   if (typeof IntersectionObserver !== 'function') return videos.forEach(load);
   thumbObserver = new IntersectionObserver((entries, observer) => {
     if (observer !== thumbObserver) return;
@@ -2191,7 +2208,7 @@ function renderSetup(preserveEdits = false) {
         '<div class="row-flex" style="gap:8px">' +
           '<button type="button" class="sm" onclick="openAppFolder(\\'downloads\\')">' + ICONS.folder + '<span>Open Videos Folder</span></button>' +
           '<button type="button" class="sm" onclick="checkAppUpdates()" ' + ((u.status === 'checking' || busy) ? 'disabled' : '') + '>Check for Updates</button>' +
-          (uInfo.available && uInfo.canAutoInstall ? ('<button type="button" class="sm primary" onclick="installAppUpdate()" ' + (busy ? 'disabled' : '') + '>Install v' + esc(uInfo.latestVersion) + '</button>') : '') +
+          (uInfo.available && uInfo.canAutoInstall ? ('<button type="button" class="sm primary" onclick="installAppUpdate()" ' + (busy || appState.busy?.kind === 'sync' ? 'disabled' : '') + '>Install v' + esc(uInfo.latestVersion) + '</button>') : '') +
         '</div>' +
       '</div>' +
     '</div>' +
@@ -2203,7 +2220,7 @@ function renderSetup(preserveEdits = false) {
         '<div class="field"><label for="setupVideosDir">Videos folder</label>' +
           '<div class="row-flex" style="gap:8px">' +
             '<input id="setupVideosDir" type="text" value="' + esc(configuredVideosDir) + '" placeholder="' + esc(defaultVideosPlaceholder) + '" style="flex:1" />' +
-            '<button type="button" id="pickVideosFolderBtn" class="sm" onclick="pickVideosFolder()" ' + ((busy || pickingVideosFolder) ? 'disabled' : '') + '>' + (pickingVideosFolder ? 'Opening…' : 'Browse…') + '</button>' +
+            '<button type="button" id="pickVideosFolderBtn" class="sm" onclick="pickVideosFolder()" ' + ((busy || appState.busy?.kind === 'sync' || pickingVideosFolder) ? 'disabled' : '') + '>' + (pickingVideosFolder ? 'Opening…' : 'Browse…') + '</button>' +
             '<button type="button" class="sm" onclick="resetVideosFolderInput()" ' + (busy ? 'disabled' : '') + '>Reset</button>' +
           '</div>' +
           '<div class="sub" style="margin-top:6px">Where downloaded, edited, and exported game videos are stored. Leave blank for the default folder. Existing files are not moved automatically.</div>' +
@@ -2281,7 +2298,7 @@ window.pickVideosFolder = async function() {
     pickingVideosFolder = false;
     const b = document.getElementById('pickVideosFolderBtn');
     if (b) {
-      b.disabled = isStudioBusy();
+      b.disabled = isStudioBusy() || appState.busy?.kind === 'sync';
       b.textContent = 'Browse…';
     }
   }
@@ -2294,10 +2311,11 @@ window.resetVideosFolderInput = function() {
 
 window.saveSetupEnv = async function() {
   try {
+    const folder = document.getElementById('setupVideosDir');
     await apiPost('/api/setup/env', {
       teamName: document.getElementById('setupTeamSel').value,
       siteUrl: document.getElementById('setupSiteUrl').value.trim(),
-      videosDir: document.getElementById('setupVideosDir').value.trim(),
+      videosDir: folder.value.trim() === folder.defaultValue ? undefined : folder.value.trim(),
     });
     await fetchState();
     renderSetup();
@@ -2360,15 +2378,20 @@ window.startYtAuth = async function() {
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
+function releaseThumbnails() {
+  clearTimeout(searchTimer);
+  thumbObserver?.disconnect();
+  thumbObserver = null;
+  thumbnails.forEach(video => {
+    if (!video.hasAttribute('src')) return;
+    video.removeAttribute('src');
+    video.load();
+  });
+  thumbnails = [];
+}
+
 function render() {
-  if (thumbObserver) {
-    thumbObserver.disconnect();
-    thumbObserver = null;
-    document.querySelectorAll('video[data-thumb]').forEach(video => {
-      video.removeAttribute('src');
-      video.load();
-    });
-  }
+  releaseThumbnails();
   currentLoad?.controller?.abort();
   currentLoad = null;
   snapshotCurrentStepForm();

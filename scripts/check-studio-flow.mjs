@@ -112,6 +112,8 @@ try {
   await page.locator('#activeJobPill').filter({ hasText: 'Syncing BlackBear TV' }).waitFor();
   await page.locator('#navSetup').click();
   await page.waitForSelector('#pickVideosFolderBtn:disabled');
+  assert.equal(await page.locator('#btnShutdown').isEnabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Sign in again' }).isEnabled(), true);
   await page.locator('#activeJobPill').click();
   await page.waitForSelector('#newGameInput');
   assert.equal(syncCount, 1);
@@ -131,11 +133,15 @@ try {
   assert.equal(await page.locator('.new-badge').count(), 1);
   const search = page.locator('#librarySearch');
   await search.pressSequentially('squadron');
+  await page.waitForFunction(() => document.querySelectorAll('[data-watch]').length === 1);
   assert.equal(await page.locator('[data-watch]').count(), 1);
   assert.match(await page.locator('.game-row').innerText(), /Black Squadron/);
   await search.fill('December 07');
+  await page.waitForFunction(() => document.querySelectorAll('[data-watch]').length === 2);
   assert.equal(await page.locator('[data-watch]').count(), 2);
+  const previousSearch = await search.elementHandle();
   await search.fill('');
+  await previousSearch.waitForElementState('hidden');
   await click('Show my team');
   await page.fill('#newGameInput', '710');
   await click('Download options');
@@ -227,7 +233,12 @@ try {
   assert.equal(await page.locator('#goalCount').innerText(), '1 to review');
   await click('Back to Studio');
   await click('Resume review');
+  const rejectDraft = route => route.fulfill({ status: 409, body: '{}' });
+  await page.route('**/api/games/701/plan', rejectDraft);
   await page.locator('#check_1').click();
+  await click('Save edits & return');
+  await page.locator('#errBanner').filter({ hasText: 'Game changed in another window' }).waitFor();
+  await page.unroute('**/api/games/701/plan', rejectDraft);
   await click('Save edits & return');
   await page.waitForURL('**/#/game/701/process');
   assert.equal(fs.existsSync(base + '.review-draft.json'), false);
@@ -323,6 +334,16 @@ try {
   const chooseJson = data => page.setInputFiles('#ytClientFile', {
     name: 'client.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)),
   });
+  // Deliver the previous SSE snapshot while an explicit state refresh is in flight.
+  assert.equal(await page.evaluate(async () => {
+    const old = await apiGet('/api/state');
+    const pending = fetchState();
+    applyState(old);
+    await pending;
+    const latest = appState.snapshotId;
+    applyState(old);
+    return latest > old.snapshotId && appState.snapshotId === latest;
+  }), true);
   await chooseJson({});
   await page.getByText(/missing client_id/).waitFor();
   await chooseJson({ installed: { client_id: 'demo', client_secret: 'dummy' } });

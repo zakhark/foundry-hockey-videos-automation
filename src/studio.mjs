@@ -304,6 +304,7 @@ export async function startStudioServer({
   let library = openLibraryCache(rootDir, currentSiteUrl);
   let lastAutoAttempt = 0;
   let syncingBlackBear = false;
+  let backgroundSync = null;
   // Only the library needs the combined listing. Stats still use the original league IDs.
   const libraryCatalog = () => {
     const blackBearGames = library.blackbear?.games || [];
@@ -391,7 +392,7 @@ export async function startStudioServer({
   };
 
   const getBusyState = () => {
-    if (syncingBlackBear) return { busy: true, kind: 'sync', label: 'Syncing BlackBear TV' };
+    if (syncingBlackBear && !backgroundSync) return { busy: true, kind: 'sync', label: 'Syncing BlackBear TV' };
     if (isUpdateInProgress()) {
       return {
         busy: true,
@@ -407,6 +408,7 @@ export async function startStudioServer({
         label: active?.label || 'Working',
       };
     }
+    if (backgroundSync) return { busy: false, kind: 'sync', label: 'Syncing BlackBear TV' };
     return { busy: false, kind: null, label: 'Ready' };
   };
 
@@ -434,8 +436,8 @@ export async function startStudioServer({
     updateIdleTimer();
   };
 
-  const ensureJobIdle = (res) => {
-    if (syncingBlackBear) {
+  const ensureJobIdle = (res, exclusive = false) => {
+    if (syncingBlackBear && (exclusive || !backgroundSync)) {
       sendJson(res, 409, { error: 'Wait for BlackBear TV to finish syncing.' });
       return false;
     }
@@ -481,6 +483,7 @@ export async function startStudioServer({
     } catch { return null; }
   }
 
+  let snapshotId = 0;
   const buildAppState = () => {
     const { games, availableFromSite } = scanGames({
       downloadsDir: currentDownloadsDir,
@@ -495,6 +498,7 @@ export async function startStudioServer({
     const setup = collectSetupStatus(rootDir);
     const { activeJob, recentJobs } = jobManager.getSnapshot();
     return {
+      snapshotId: ++snapshotId,
       appVersion: getAppVersion(),
       packaged: isPackagedApp(),
       dataDir: rootDir,
@@ -607,7 +611,7 @@ export async function startStudioServer({
       if (prepareAfterDownload && data.id === prepareAfterDownload.id) {
         const { options } = prepareAfterDownload;
         prepareAfterDownload = null;
-        if (data.status === 'succeeded' && !closing && !isUpdateInProgress() && !syncingBlackBear) {
+        if (data.status === 'succeeded' && !closing && !isUpdateInProgress() && (!syncingBlackBear || backgroundSync)) {
           const paths = gamePaths(data.gameId);
           if (fs.existsSync(paths.rawPath) && !fs.existsSync(paths.planPath)) {
             try {
@@ -656,6 +660,7 @@ export async function startStudioServer({
   const closeAll = async () => {
     if (closing) return;
     closing = true;
+    backgroundSync?.abort();
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = null;
@@ -1255,7 +1260,7 @@ export async function startStudioServer({
         };
 
         fs.writeFileSync(p.planPath, JSON.stringify(updatedPlan, null, 2) + '\n', 'utf8');
-        if (draft) fs.rmSync(p.draftPath, { force: true });
+        fs.rmSync(p.draftPath, { force: true });
         const leadSec = Number.isFinite(Number(updatedPlan.chapterLeadSec)) ? Number(updatedPlan.chapterLeadSec) : 5;
         fs.writeFileSync(p.chaptersPath, generateChaptersFromPlan(updatedPlan, leadSec), 'utf8');
         invalidateAnalyticsHandler(id);
@@ -1339,18 +1344,20 @@ export async function startStudioServer({
             args,
             cwd: rootDir,
             progressContext: { expectedDurationSec },
-            onComplete(job) {
-              if (job.status !== 'succeeded') {
-                fs.rmSync(staging, { force: true });
-                return;
-              }
+            async onComplete(job) {
               try {
-                fs.renameSync(staging, p.editedPath);
-              } catch (err) {
-                job.status = 'failed';
-                job.pct = 99;
-                job.phase = 'Could not save final video';
-                job.error = err.message;
+                if (job.status !== 'succeeded') return;
+                for (let attempt = 0; ; attempt++) {
+                  try {
+                    await fs.promises.rename(staging, p.editedPath);
+                    return;
+                  } catch (err) {
+                    if (attempt >= 4 || !['EBUSY', 'EPERM'].includes(err.code)) throw err;
+                    await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+                  }
+                }
+              } finally {
+                await fs.promises.rm(staging, { force: true });
               }
             },
           });
@@ -1686,7 +1693,11 @@ export async function startStudioServer({
       }
 
       if (pathname === '/api/sync-blackbear') {
-        if (!ensureJobIdle(res)) return;
+        if (body.automatic && (syncingBlackBear || getBusyState().busy)) {
+          sendJson(res, 200, { ok: true, skipped: true });
+          return;
+        }
+        if (!ensureJobIdle(res, true)) return;
         if (body.automatic) {
           const recent = Date.now() - (library.blackbear?.at || 0) < 6 * 3600000;
           if (recent || Date.now() - lastAutoAttempt < 15 * 60000) {
@@ -1694,18 +1705,20 @@ export async function startStudioServer({
             return;
           }
           lastAutoAttempt = Date.now();
+          backgroundSync = new AbortController();
         }
         syncingBlackBear = true;
         try {
           syncStatusAndIdle();
           broadcastSse('state', buildAppState());
-          const blackBearGames = await syncBlackBearImpl();
+          const blackBearGames = await syncBlackBearImpl(backgroundSync?.signal);
           library.update('blackbear', blackBearGames);
           sendJson(res, 200, { ok: true, count: blackBearGames.length });
         } catch (err) {
           sendJson(res, 502, { error: err instanceof BlackBearSyncError ? err.message : 'Could not sync BlackBear TV. Check your connection and browser, or paste a game link.' });
         } finally {
           syncingBlackBear = false;
+          backgroundSync = null;
           syncStatusAndIdle();
           broadcastSse('state', buildAppState());
         }
@@ -1754,7 +1767,7 @@ export async function startStudioServer({
         let nextVideosDir = undefined;
         let resolvedNextDownloadsDir = null;
         if (body.videosDir !== undefined) {
-          if (getBusyState().busy) {
+          if (syncingBlackBear || getBusyState().busy) {
             sendJson(res, 409, { error: 'Wait for the active task or update to finish before changing the Videos Folder.' });
             return;
           }
@@ -1815,12 +1828,12 @@ export async function startStudioServer({
         if (videosDirChanged) {
           currentDownloadsDir = resolvedNextDownloadsDir;
           onVideosDir?.(currentDownloadsDir);
-          broadcastSse('state', buildAppState());
         }
         analyticsHandlers.clear();
         if (siteUrlChanged) {
           await refreshSiteGames();
         }
+        if (videosDirChanged || siteUrlChanged) broadcastSse('state', buildAppState());
         sendJson(res, 200, { ok: true, setup: collectSetupStatus(rootDir), downloadsDir: currentDownloadsDir });
         return;
       }
@@ -1977,14 +1990,14 @@ export async function startStudioServer({
       }
 
       if (pathname === '/api/updates/install') {
-        if (!ensureJobIdle(res)) return;
+        if (!ensureJobIdle(res, true)) return;
         if (isUpdateInProgress()) {
           sendJson(res, 409, { error: 'An update is already downloading or installing.' });
           return;
         }
         if (!updateState.info && activeUpdateCheckPromise) {
           await activeUpdateCheckPromise;
-          if (!ensureJobIdle(res)) return;
+          if (!ensureJobIdle(res, true)) return;
           if (isUpdateInProgress()) {
             sendJson(res, 409, { error: 'An update is already downloading or installing.' });
             return;

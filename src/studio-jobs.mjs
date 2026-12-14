@@ -602,11 +602,13 @@ export class JobManager {
       appendLine('stderr', `Process error: ${err.message}`);
     });
 
-    proc.on('close', (code) => {
+    proc.on('close', async (code) => {
       if (buffers.stdout) appendLine('stdout', buffers.stdout);
       if (buffers.stderr) appendLine('stderr', buffers.stderr);
       this._procs.delete(jobId);
 
+      // Keep the active snapshot running until the output is committed.
+      if (onComplete && this.active?.id === jobId) this.active = { ...job };
       job.endedAt = new Date().toISOString();
       job.exitCode = code;
       if (job.status === 'cancelling') {
@@ -626,15 +628,23 @@ export class JobManager {
         }
       }
 
+      if (onComplete) {
+        try {
+          await onComplete(job);
+        } catch (err) {
+          job.error = err.message;
+          job.phase = 'Could not save final video';
+          job.pct = 99;
+          job.status = 'failed';
+        }
+        job.endedAt = new Date().toISOString();
+      }
       if (this.active?.id === jobId) {
         this.active = null;
       }
       this.history.unshift(job);
       if (this.history.length > 20) this.history.pop();
 
-      try {
-        onComplete?.(job);
-      } catch {}
       this.emit('job-finished', this.serializeJob(job));
     });
 

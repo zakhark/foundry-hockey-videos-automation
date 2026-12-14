@@ -47,12 +47,28 @@ test('Real render keeps chapter timing and only replaces the final video on succ
     assert.equal(res.status, 200);
     return done;
   }
+  const rename = fs.promises.rename;
+  let attempts = 0;
+  const lock = t.mock.method(fs.promises, 'rename', async (src, dest) => {
+    if (dest === output && ++attempts !== 2) {
+      throw Object.assign(new Error('file locked'), { code: attempts === 1 ? 'EBUSY' : 'EPERM' });
+    }
+    return rename(src, dest);
+  });
   const job = await render();
+  assert.equal(attempts, 2);
   assert.equal(job.status, 'succeeded', job.error);
   const length = execFileSync(probe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', output]);
   assert.ok(Math.abs(Number(length) - 8) < 0.2);
   assert.match(fs.readFileSync(stem + '.chapters.txt', 'utf8'), /00:06 Goal/);
   const previous = fs.readFileSync(output);
+  const locked = await render();
+  assert.equal(locked.status, 'failed');
+  assert.match(locked.error, /file locked/);
+  assert.equal(attempts, 7);
+  assert.deepEqual(fs.readFileSync(output), previous);
+  assert.ok(!fs.readdirSync(downloadsDir).some(file => file.startsWith('.tmp-render-')));
+  lock.mock.restore();
   fs.writeFileSync(raw, 'invalid video');
   assert.equal((await render()).status, 'failed');
   assert.deepEqual(fs.readFileSync(output), previous);

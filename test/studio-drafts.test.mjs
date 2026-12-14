@@ -47,6 +47,8 @@ test('Drafts survive restart, reject stale writers and leave the plan intact unt
   assert.equal((await read()).draft, null);
   await post(edit);
   fs.appendFileSync(basePath + '.mp4', 'changed');
+  assert.equal((await read()).staleDraft, true);
+  assert.equal((await (await fetch(studio.url + 'api/games/711')).json()).staleDraft, true);
   assert.equal((await read()).draft, null);
   assert.equal((await post(edit)).status, 409);
   assert.equal((await post({ ...edit, base: (await read()).base, action: 'confirm' })).status, 200);

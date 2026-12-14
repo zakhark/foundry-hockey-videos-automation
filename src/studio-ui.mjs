@@ -1,3 +1,25 @@
+// Date components must match the same calendar date, never digits inside an ID.
+export function libraryFilter(query) {
+  const months = 'january february march april may june july august september october november december'.split(' ');
+  const words = query.toLowerCase().replace(/[,./-]/g, ' ').split(/\s+/).filter(Boolean);
+  const month = months.findIndex(name => words.some(w => w === name || w === name.slice(0, 3)));
+  const numbers = words.filter(w => /^\d+$/.test(w));
+  const year = numbers.find(w => w.length === 4);
+  const parts = numbers.filter(w => w.length <= 2);
+  const dateQuery = month >= 0 || (numbers.length >= 2 && parts.length > 0);
+  const [mm, dd] = month >= 0 ? [month + 1, parts[0]] : parts;
+  const terms = dateQuery ? words.filter(w =>
+    w !== year && !parts.includes(w) && w !== months[month] && w !== months[month]?.slice(0, 3)) : words;
+  return g => {
+    if (dateQuery) {
+      const [y, m, d] = (g.date || '').split('-');
+      if (!d || (year && y !== year) || (mm && Number(m) !== Number(mm)) || (dd && Number(d) !== Number(dd))) return false;
+    }
+    const text = [g.teams, g.home, g.away, g.id, g.blackbearId].join(' ').toLowerCase();
+    return terms.every(term => text.includes(term) || (term.length === 4 && g.date?.startsWith(term + '-')));
+  };
+}
+
 export function buildStudioHtml(initialState = {}) {
   const safeJson = JSON.stringify(initialState).replace(/</g, '\\u003c');
   return `<!doctype html>
@@ -1373,13 +1395,8 @@ function renderDashboard() {
   const oldSearch = document.getElementById('librarySearch');
   const focused = oldSearch && document.activeElement === oldSearch;
   const selection = focused ? oldSearch.selectionStart : null;
-  const terms = libraryQuery.toLowerCase().replace(/[,./]/g, '-').split(/[ -]+/).filter(Boolean);
-  const matches = g => {
-    const month = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(g.date)
-      ? new Date(g.date + 'T12:00:00').toLocaleDateString('en-US', { month:'long' }) : '';
-    const text = [g.teams, g.home, g.away, g.date, month, dateLabel(g.date), g.id, g.blackbearId].join(' ').toLowerCase();
-    return terms.every(term => text.includes(term));
-  };
+  const searching = Boolean(libraryQuery.trim());
+  const matches = (${libraryFilter.toString()})(libraryQuery);
   const mine = g => Boolean(team && [g.away, g.home].includes(team));
   const busy = isStudioBusy() ? 'disabled' : '';
   const byTeam = (a, b) => Number(mine(b)) - Number(mine(a));
@@ -1411,7 +1428,7 @@ function renderDashboard() {
       (stage.upload && !tracking && g.youtubeUrl ? '<a class="btn sm" href="' + esc(g.youtubeUrl) + '" target="_blank" rel="noopener noreferrer">Watch on YouTube ↗</a>' : '') +
       '<a class="btn ' + (hero ? 'primary' : 'sm') + '" href="#/game/' + encodeURIComponent(g.id) + '/' + tab + '">' + action + ICONS.arrowRight + '</a></div>';
   }
-  const rows = groupedGames(team || showAllGames || terms.length ? available : available.slice(0, 5), g =>
+  const rows = groupedGames(team || showAllGames || searching ? available : available.slice(0, 5), g =>
     '<div class="game-row"><div class="match-line">' + matchupArt(g) +
     '<div><a class="game-title" href="#/game/' + encodeURIComponent(g.blackbearId) + '/download"><strong>' + esc(g.away) + ' vs. ' + esc(g.home) + '</strong></a>' + (g.isNew ? '<span class="new-badge">New</span>' : '') + '<div class="sub">' +
     esc(dateLabel(g.date)) + (mine(g) ? ' · Your team' : '') + '</div></div></div>' +
@@ -1435,11 +1452,11 @@ function renderDashboard() {
       '<button class="sm" onclick="refreshSiteGames()" ' + busy + '>Refresh league games</button>' +
       '<button class="sm" onclick="syncBlackBearGames()" ' + (syncBusy ? 'disabled' : busy) + '>' + (syncBusy ? 'Syncing…' : 'Sync BlackBear TV') + '</button></div></div>' +
     '<div class="section-head"><span class="sub">' + esc(team && !showAllGames ? team : 'All teams') + ' · ' + available.length + ' available' + esc(syncLabel) + '</span>' +
-      (team || (!terms.length && all.length > 5) ? '<button class="sm" onclick="showAllGames=!showAllGames;renderDashboard()">' + (showAllGames ? (team ? 'Show my team' : 'Show fewer') : 'Show all games') + '</button>' : '') + '</div>' +
-    (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (terms.length ? 'No available games match this search.' : appState.siteGamesError && !all.length ? 'League games are unavailable. Sync BlackBear TV or paste a link above.' : 'No new games here. Try syncing BlackBear TV or paste a link above.') + '</p>') +
+      (team || (!searching && all.length > 5) ? '<button class="sm" onclick="showAllGames=!showAllGames;renderDashboard()">' + (showAllGames ? (team ? 'Show my team' : 'Show fewer') : 'Show all games') + '</button>' : '') + '</div>' +
+    (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (searching ? 'No available games match this search.' : appState.siteGamesError && !all.length ? 'League games are unavailable. Sync BlackBear TV or paste a link above.' : 'No new games here. Try syncing BlackBear TV or paste a link above.') + '</p>') +
     '</section>' +
-    (local.length ? '<section id="myGames"><h2>My games</h2><div class="card card-flush">' + groupedGames(local.slice(0,showAllLocal || terms.length ? local.length : 5),g=>localRow(g,false)) + '</div>' +
-      (!terms.length && local.length > 5 ? '<button class="sm more" onclick="showAllLocal=!showAllLocal;renderDashboard()">' + (showAllLocal ? 'Show fewer' : 'View all saved games') + '</button>' : '') + '</section>' : '') + '</section>';
+    (local.length ? '<section id="myGames"><h2>My games</h2><div class="card card-flush">' + groupedGames(local.slice(0,showAllLocal || searching ? local.length : 5),g=>localRow(g,false)) + '</div>' +
+      (!searching && local.length > 5 ? '<button class="sm more" onclick="showAllLocal=!showAllLocal;renderDashboard()">' + (showAllLocal ? 'Show fewer' : 'View all saved games') + '</button>' : '') + '</section>' : '') + '</section>';
   document.getElementById('prepareGame').checked = manualOptions.prepare;
   document.getElementById('chkNewHeaded').checked = manualOptions.headed;
   if (manualOptions.expanded) document.querySelector('.game-entry details').open = true;
@@ -1537,7 +1554,7 @@ function renderGameStepBody(detail, step) {
   }
 
   if (step === 'process') {
-    const pendingGoals = (plan?.goals || []).filter(goal => !goal.reviewed).length;
+    const pendingGoals = (plan?.goals || []).filter(goal => goal.reviewed === false).length;
     const formProc = getGameForm(id).process;
     const prefs = editingPreferences(readChoice('foundry-edit'));
     const transitionVal = formProc.transitionSec ?? plan?.transitionSec ?? prefs.transitionSec ?? 1;
@@ -1579,6 +1596,7 @@ function renderGameStepBody(detail, step) {
       '</div>' +
       '<div class="card">' +
         '<h3>Review your edits</h3>' +
+        (detail.staleDraft ? '<div class="notice warn">The recording or edit plan changed. Studio skipped the old draft. Saving new edits will replace it.</div>' : '') +
         (detail.hasReviewDraft ? '<div class="notice">Draft saved. Resume your review and save or discard it before creating a video.</div>' :
           '<div class="sub" style="margin-bottom:16px">' + (pendingGoals ? pendingGoals + (pendingGoals === 1 ? ' goal needs review. ' : ' goals need review. ') : '') + 'Check period boundaries and preview goals. The original video stays intact.</div>') +
         '<div style="margin-bottom:16px">' +

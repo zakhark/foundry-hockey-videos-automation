@@ -145,6 +145,30 @@ function sendText(res, status, text, contentType = 'text/plain; charset=utf-8') 
   res.end(text);
 }
 
+// Only Studio's UUID-named outputs qualify. Older releases omitted the owner PID.
+function cleanAbandonedRenders(dir) {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const pattern = /^\.tmp-render-(?:pid([1-9][0-9]{0,9})\.)?[A-Za-z0-9_-]{1,64}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.mp4$/;
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    const match = pattern.exec(name);
+    if (!match) continue;
+    const file = path.join(dir, name);
+    try {
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.mtimeMs >= cutoff) continue;
+      if (match[1]) {
+        try { process.kill(Number(match[1]), 0); continue; }
+        catch (err) { if (err.code !== 'ESRCH') continue; }
+      }
+      fs.unlinkSync(file);
+    } catch {
+      // Locked or inaccessible files can be retried at the next startup.
+    }
+  }
+}
+
 function isValidGameId(id) {
   return typeof id === 'string' && GAME_ID_RE.test(id);
 }
@@ -297,6 +321,7 @@ export async function startStudioServer({
   const defaultDownloadsDir = getDefaultVideosDir(rootDir);
   let currentDownloadsDir = downloadsDir ? path.resolve(downloadsDir) : getVideosDir(rootDir);
 
+  cleanAbandonedRenders(currentDownloadsDir);
   const studioToken = crypto.randomBytes(16).toString('hex');
   const initialSetup = collectSetupStatus(rootDir);
   let currentSiteUrl = normalizeSiteUrl(siteUrl || initialSetup.envFile?.siteUrl || getSiteUrl());
@@ -309,7 +334,6 @@ export async function startStudioServer({
   const libraryCatalog = () => {
     const blackBearGames = library.blackbear?.games || [];
     const listing = siteGamesData || library.league;
-    if (!blackBearGames.length) return listing;
     const league = listing?.games || [];
     const known = new Set(league.map(g => Number(g?.blackbearId)));
     const extra = blackBearGames.filter(g => !known.has(g.blackbearId));
@@ -349,7 +373,7 @@ export async function startStudioServer({
     const stored = readJsonSafe(p.draftPath, null);
     const draft = stored?.base === base && Array.isArray(stored.segments) && Array.isArray(stored.goals)
       ? stored : null;
-    return { base, draft };
+    return { base, draft, staleDraft: !draft && fs.existsSync(p.draftPath) };
   }
 
   const gamePaths = (id) => ({
@@ -996,7 +1020,7 @@ export async function startStudioServer({
           home: siteMatch?.home || '',
           location: '',
           leagueGameNum: siteMatch?.num ?? null,
-          season: siteGamesData?.season ?? null,
+          season: catalog.season,
           ttsGameId: siteMatch?.ttsGameId ?? null,
           blackbearId: /^\d+$/.test(id) ? Number(id) : null,
           youtubeUrl: '',
@@ -1027,6 +1051,7 @@ export async function startStudioServer({
       const p = gamePaths(id);
       const meta = readJsonSafe(p.metaPath, null);
       const plan = readJsonSafe(p.planPath, null);
+      const review = plan && reviewState(p);
       const chaptersText = fs.existsSync(p.chaptersPath) ? fs.readFileSync(p.chaptersPath, 'utf8') : '';
       const chapters = parseChaptersText(chaptersText);
       const uploadVideoKind = fs.existsSync(p.editedPath) ? 'edited' : fs.existsSync(p.rawPath) ? 'raw' : '';
@@ -1035,7 +1060,8 @@ export async function startStudioServer({
         summary,
         meta,
         plan,
-        hasReviewDraft: Boolean(plan && reviewState(p).draft),
+        hasReviewDraft: Boolean(review?.draft),
+        staleDraft: Boolean(review?.staleDraft),
         chaptersText,
         chapters,
         suggestedTitle: buildSuggestedTitle(summary, meta, plan),
@@ -1330,7 +1356,7 @@ export async function startStudioServer({
           0
         );
         // Keep the last playable video visible until the encoder exits successfully.
-        const staging = path.join(currentDownloadsDir, `.tmp-render-${id}-${crypto.randomUUID()}.mp4`);
+        const staging = path.join(currentDownloadsDir, `.tmp-render-pid${process.pid}.${id}-${crypto.randomUUID()}.mp4`);
         const args = [p.rawPath, '--plan', p.planPath, '--out', staging, '--chapter-lead', String(nextChapLead), '--yes'];
         if (upscale) {
           args.push('--upscale', upscale);

@@ -1318,6 +1318,7 @@ async function main() {
         return;
       }
       plan.chapterLeadSec = args.chapterLeadSec;
+      for (const goal of plan.goals || []) goal.reviewed ??= false;
       fs.writeFileSync(planFile, JSON.stringify(plan, null, 2), 'utf8');
       console.log(`\nSaved analysis plan -> ${planFile}`);
     }

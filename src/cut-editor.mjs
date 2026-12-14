@@ -5,6 +5,7 @@ export function createCutEditor(state, video, render, seek, format) {
   const original = snapshot();
   const review = state.review;
   const draft = review?.draft;
+  if (review?.staleDraft) el('draftWarning').textContent = 'The recording or edit plan changed. Studio skipped the old draft. Saving new edits will replace it.';
   let revision = draft?.revision ?? null;
   if (draft) Object.assign(state, { segments: draft.segments, goals: draft.goals });
   delete state.review;
@@ -62,8 +63,9 @@ export function createCutEditor(state, video, render, seek, format) {
     el('undoEdit').disabled = !past.length;
     el('redoEdit').disabled = !future.length;
     el('discardEdit').hidden = current === original;
-    const pending = state.goals.filter(g => !g.reviewed).length;
-    el('goalCount').textContent = pending ? pending + ' to review' : state.goals.length ? 'All reviewed' : '';
+    const pending = state.goals.filter(g => g.reviewed === false).length;
+    const unknown = state.goals.some(g => g.reviewed == null);
+    el('goalCount').textContent = pending ? pending + ' to review' : unknown ? 'Review status unknown' : state.goals.length ? 'All reviewed' : '';
   }
   function changed(input) {
     const value = snapshot();

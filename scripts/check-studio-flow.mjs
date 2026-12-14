@@ -72,7 +72,7 @@ try {
   const errors = [];
   const regressions = [];
   page.on('pageerror', err => errors.push(err.message));
-  await page.route('**/*', route => {
+  await context.route('**/*', route => {
     const request = route.request();
     if (request.resourceType() === 'media' || !request.url().startsWith(studio.url)) return route.abort();
     return route.continue();
@@ -177,7 +177,7 @@ try {
   assert.equal(await page.locator('.step-tab').count(), 3);
   assert.equal(await page.locator('#procTransition').isVisible(), false);
   fs.writeFileSync(base + '.plan.json', JSON.stringify({
-    duration: 3000, transitionSec: 1, goals: [{ rawTime: 310, team: 'Whalers' }, { rawTime: 315, team: 'Reapers' }], segments: [{ start: 80, end: 950 }, { start: 1030, end: 1850 }, { start: 2010, end: 2910 }],
+    duration: 3000, transitionSec: 1, goals: [{ rawTime: 310, team: 'Whalers', reviewed: false }, { rawTime: 315, team: 'Reapers', reviewed: false }], segments: [{ start: 80, end: 950 }, { start: 1030, end: 1850 }, { start: 2010, end: 2910 }],
   }));
   if (interruptEvents) await page.evaluate(() => { window.dropFinish = true; });
   jobs.finish('analyze');
@@ -305,6 +305,19 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
   await screen('phone');
+
+  // Older plans have no per-goal review flags. An incompatible draft must be visible but not applied.
+  const legacy = path.join(rootDir, 'downloads', '898');
+  fs.writeFileSync(legacy + '.mp4', '');
+  fs.writeFileSync(legacy + '.plan.json', JSON.stringify({
+    duration: 600, goals: [{ rawTime: 100 }], segments: [{ start: 0, end: 590 }],
+  }));
+  fs.writeFileSync(legacy + '.review-draft.json', JSON.stringify({ base: 'previous', goals: [], segments: [] }));
+  const oldTab = await context.newPage();
+  await oldTab.goto(studio.url + 'game/898/review-cuts');
+  await oldTab.locator('#draftWarning').filter({ hasText: 'skipped the old draft' }).waitFor();
+  assert.equal(await oldTab.locator('#goalCount').innerText(), 'Review status unknown');
+  await oldTab.close();
 
   // The same watch ID in a different folder must not reuse the previous video or edit status.
   const other = path.join(rootDir, 'second folder');

@@ -413,8 +413,9 @@ test('Setup API configures Videos Folder live, enforces busy/validation guards, 
   assert.equal((await pickCancelRes.json()).canceled, true);
 
   // Reject pointing VIDEOS_DIR at an existing file
-  const badFileRes = await post('/api/setup/env', { videosDir: notADirFile });
+  const badFileRes = await post('/api/setup/env', { videosDir: notADirFile, siteUrl: 'https://other.example.org/' });
   assert.equal(badFileRes.status, 400);
+  assert.equal((await (await fetch(studio.url + 'api/state')).json()).siteUrl, state.siteUrl);
 
   // Live update to custom Videos Folder updates state, .env, games scan, callback, and open-folder target
   const setCustomRes = await post('/api/setup/env', { videosDir: customDir });
@@ -760,7 +761,43 @@ test('Prepare continues without a tab, stops at review and protects previous edi
   assert.equal(jobManager.started.filter(({ job }) => job.type === 'analyze').length, 1);
 });
 
-test('BlackBear sync blocks folder changes and jobs, then exposes only safe errors', async t => {
+test('Automatic sync permits download and prepare while protecting folder and update changes', async t => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-auto-sync-'));
+  const downloadsDir = path.join(rootDir, 'downloads');
+  fs.mkdirSync(downloadsDir);
+  const jobManager = createControlledJobManager();
+  const started = createDeferred();
+  const listings = createDeferred();
+  const studio = await startStudioServer({
+    rootDir, downloadsDir, jobManager, port: 0, openInBrowser: false,
+    fetchImpl: async () => Response.json({ games: [] }),
+    syncBlackBearImpl: async () => { started.resolve(); return listings.promise; },
+  });
+  t.after(async () => {
+    listings.resolve([]);
+    await studio.close();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+  const post = (route, body = {}) => fetch(studio.url + 'api/' + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token },
+    body: JSON.stringify(body),
+  });
+  const sync = post('sync-blackbear', { automatic: true });
+  await started.promise;
+  assert.equal(studio.isBusy(), false);
+  assert.equal((await post('setup/env', { videosDir: '' })).status, 409);
+  assert.equal((await post('updates/install')).status, 409);
+  assert.equal((await post('games/download', { target: '701', prepare: true })).status, 200);
+  fs.writeFileSync(path.join(downloadsDir, '701.mp4'), 'video');
+  jobManager.finishActive();
+  assert.equal(jobManager.started.at(-1).job.type, 'analyze');
+  listings.resolve([]);
+  assert.equal((await sync).status, 200);
+  assert.equal((await (await post('sync-blackbear', { automatic: true })).json()).skipped, true);
+  jobManager.finishActive();
+});
+
+test('Manual BlackBear sync blocks folder changes and jobs, then exposes only safe errors', async t => {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-sync-'));
   let release, started;
   const running = new Promise(resolve => { started = resolve; });
@@ -786,6 +823,7 @@ test('BlackBear sync blocks folder changes and jobs, then exposes only safe erro
   assert.equal((await post('setup/env', { videosDir: '' })).status, 409);
   assert.equal((await post('games/download', { target: '701' })).status, 409);
   assert.equal((await post('sync-blackbear')).status, 409);
+  assert.deepEqual(await (await post('sync-blackbear', { automatic: true })).json(), { ok: true, skipped: true });
   release();
   const response = await pending;
   assert.equal(response.status, 502);

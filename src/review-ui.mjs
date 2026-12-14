@@ -1,3 +1,5 @@
+import { listenForBrowser } from './local-http.mjs';
+import { createCutEditor } from './cut-editor.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -639,17 +641,75 @@ export function buildReviewHtml(state) {
   kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 6px; border-radius: 4px; background: var(--raised); border: 1px solid var(--hairline-strong); font-family: var(--mono); font-size: 11px; color: var(--text); }
   code { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
   .done-overlay { position: fixed; inset: 0; background: var(--overlay-bg); display: none; place-items: center; font-size: 18px; text-align: center; z-index: 50; }
+  .edit-tools, .goal-head, .axis { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .edit-tools { margin-bottom:14px; font-size:12px; color:var(--muted); }
+  .edit-tools [hidden] { display:none; }
+  .edit-tools button:disabled { opacity:.45; cursor:default; }
+  #draftStatus { margin-left:auto; }
+  #draftWarning { color:var(--err); }
+  .cuts > * { min-width:0; }
+  .cuts video { max-height:52vh; }
+  .cuts .hint code { overflow-wrap:anywhere; }
+  #filmstrip canvas { display:block; width:100%; height:clamp(32px,4vw,64px); margin-top:16px; border-radius:6px; cursor:crosshair; }
+  .cuts .timeline { height:calc(var(--markers,28px) + 24px); margin-top:5px; }
+  .cuts .tl-seg { top:var(--markers,28px); font:600 11px/22px var(--font); text-align:center; overflow:hidden; }
+  .cuts .tl-horn,.cuts .tl-whistle { top:var(--markers,28px); }
+  .cuts .tl-playhead { top:var(--markers,28px); }
+  .cuts .tl-goal { top:3px; bottom:auto; width:22px; height:22px; margin-left:-11px; padding:0; border-radius:50%; font:600 11px var(--font); background:var(--amber); color:#14110c; }
+  .cuts .tl-goal.reviewed { background:var(--ok); color:var(--primary-text); }
+  .cuts .tl-goal:hover { transform:scale(1.12); z-index:2; }
+  .axis { justify-content:space-between; font-size:11px; color:var(--muted); margin-top:6px; }
+  .cuts .row-period { grid-template-columns:1fr 76px auto 76px auto 30px; gap:5px; }
+  .cuts .row-period button, .cuts .row-goal button { padding:0 8px; }
+  .cuts .row-goal { grid-template-columns:minmax(0,1fr) 82px auto 30px; overflow-wrap:anywhere; }
+  .goal-head { justify-content:space-between; margin-bottom:8px; }
+  .cuts .row-goal .goal-name { height:auto; min-height:32px; border:none; box-shadow:none; background:transparent; padding:0; text-align:left; justify-content:start; }
+  .cuts .goal-name:hover { text-decoration:underline; }
+  .goal-head button { height:28px; }
+  .preview { color:var(--accent); border-color:var(--accent-border); background:var(--accent-soft); }
+  .goal-item.watching { background:var(--accent-soft); }
+  .review-check[aria-pressed=true] { color:var(--ok); background:var(--ok-soft); }
+  #goalCount { color:var(--muted); margin-left:6px; }
+  .cuts .footer { flex-wrap:wrap; position:sticky; bottom:0; background:var(--card); padding:10px 0; }
+  @media(min-width:1025px) {
+    .grid.cuts { grid-template-columns:minmax(0,1.55fr) minmax(480px,1fr); }
+    .cuts > :first-child { position:sticky; top:12px; }
+    .edit-tools { margin-top:-4px; }
+    .cuts .controls { gap:5px; }
+  }
+  @media(max-width:580px) {
+    .wrap { padding:12px; }
+    .cuts .card { padding:12px; }
+    .cuts .row-period { grid-template-columns:1fr 1fr auto; }
+    .row-period > span:first-child { grid-column:1 / 3; }
+    .row-period > .danger { grid-column:3; grid-row:1; }
+    .row-period input { grid-column:1; }
+    .row-period .btn-group { grid-column:2 / 4; }
+    .cuts .row-goal > :first-child { grid-column:1 / -1; }
+    .cuts .row-goal { grid-template-columns:1fr auto auto; }
+    .cuts .footer { gap:4px; }
+    .cuts .footer button { padding:0 8px; }
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
   ${topBar}
-  <h1>${state.mode === 'process' ? 'Review raw video timestamps' : 'Review YouTube upload'} — <span id="titleLabel"></span></h1>
+  <h1>${state.mode === 'process' ? 'Review cuts and goals' : 'Review YouTube upload'} — <span id="titleLabel"></span></h1>
   <div class="note" id="bannerNote"></div>
-  <div class="grid">
+  ${state.mode === 'process' ? `<div class="edit-tools">
+    <button id="undoEdit" title="Undo (Ctrl+Z)">↶ Undo</button>
+    <button id="redoEdit" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
+    <span id="draftStatus" role="status"></span>
+    <button id="discardEdit" hidden>Discard draft</button>
+    <span id="draftWarning" role="alert"></span>
+  </div>` : ''}
+  <div class="grid ${state.mode === 'process' ? 'cuts' : ''}">
     <div class="card">
       <video id="vid" controls preload="metadata" src="${videoSrc}"></video>
+      ${state.mode === 'process' ? '<div id="filmstrip" title="Click to jump to a moment"></div>' : ''}
       <div class="timeline" id="timeline" title="Click anywhere to seek"></div>
+      ${state.mode === 'process' ? '<div class="axis"><span>00:00</span><strong id="previewLabel">Choose a goal to preview</strong><span id="durationLabel"></span></div>' : ''}
       <div class="controls">
         <span class="time-readout" id="curTime">00:00</span>
         <button type="button" onclick="nudge(-10)">-10s</button>
@@ -712,9 +772,7 @@ const editorCard = document.getElementById('editorCard');
 document.getElementById('titleLabel').textContent = STATE.headerTitle || [STATE.teams, STATE.date].filter(Boolean).join(' · ') || 'Video';
 document.getElementById('filePath').textContent = STATE.videoPath || '';
 document.getElementById('bannerNote').textContent = STATE.mode === 'process'
-  ? (STATE.detectionMode === 'local-audio'
-      ? 'Draft periods and jump-to markers were detected locally from arena horns and whistles. Scrub to a horn or faceoff and click Set to fine-tune before rendering.'
-      : 'Period times crop out warmups and intermissions and are baked into the edited video. Scrub to any moment and click Set to update.')
+  ? 'Set each period’s start and end at the playhead. Select a numbered goal to play from five seconds before it, then mark it reviewed.'
   : 'These chapters go into the YouTube video description and can also be edited later in YouTube Studio.';
 
 function fmt(sec) {
@@ -819,13 +877,20 @@ document.getElementById('speedSel')?.addEventListener('change', (e) => {
   vid.playbackRate = Number(e.target.value) || 1;
 });
 
-function renderTimeline() {
+const cuts = STATE.mode === 'process'
+  ? (${createCutEditor.toString()})(STATE, vid, renderEditor, seek, fmt) : null;
+
+function renderTimeline(input) {
   const dur = vid.duration || STATE.duration || 1;
   timelineEl.innerHTML = '';
   if (STATE.mode === 'process') {
-    for (const seg of STATE.segments) {
+    cuts.changed(input);
+    document.getElementById('durationLabel').textContent = fmt(dur);
+    for (const [index, seg] of STATE.segments.entries()) {
       const div = document.createElement('div');
       div.className = 'tl-seg';
+      div.textContent = 'P' + (index + 1);
+      div.title = 'Period ' + (index + 1) + ' · ' + fmt(seg.start) + ' – ' + fmt(seg.end);
       div.style.left = (seg.start / dur * 100) + '%';
       div.style.width = (Math.max(0, seg.end - seg.start) / dur * 100) + '%';
       timelineEl.appendChild(div);
@@ -848,10 +913,13 @@ function renderTimeline() {
         timelineEl.appendChild(tick);
       }
     }
-    for (const g of STATE.goals) {
-      const pin = document.createElement('div');
-      pin.className = 'tl-goal';
-      pin.style.left = (g.rawTime / dur * 100) + '%';
+    for (const [i, g] of STATE.goals.entries()) {
+      const pin = document.createElement('button');
+      pin.className = 'tl-goal' + (g.reviewed ? ' reviewed' : '');
+      pin.title = 'Preview goal ' + (i + 1) + ' at ' + fmt(g.rawTime);
+      pin.textContent = i + 1;
+      pin.onclick = e => { e.stopPropagation(); cuts.preview(i); };
+      pin.dataset.position = g.rawTime / dur;
       timelineEl.appendChild(pin);
     }
   } else {
@@ -869,6 +937,7 @@ function renderTimeline() {
   ph.id = 'playhead';
   ph.style.left = (vid.currentTime / dur * 100) + '%';
   timelineEl.appendChild(ph);
+  cuts?.layoutMarkers();
 }
 
 timelineEl.addEventListener('click', (e) => {
@@ -887,6 +956,7 @@ vid.addEventListener('loadedmetadata', renderTimeline);
 
 document.addEventListener('keydown', (e) => {
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+  if (e.code === 'Space' && document.activeElement.tagName === 'BUTTON') return;
   if (e.code === 'Space') { e.preventDefault(); vid.paused ? vid.play() : vid.pause(); }
   else if (e.code === 'ArrowLeft') { e.preventDefault(); nudge(e.shiftKey ? -1 : -5); }
   else if (e.code === 'ArrowRight') { e.preventDefault(); nudge(e.shiftKey ? 1 : 5); }
@@ -896,7 +966,7 @@ document.addEventListener('keydown', (e) => {
 
 function renderEditor() {
   if (STATE.mode === 'process') {
-    let html = '<div class="section-title"><span>Periods (raw video time)</span><button type="button" onclick="addPeriod()">+ Add period</button></div>';
+    let html = '<div class="section-title"><span>Periods · start and end</span><button type="button" onclick="addPeriod()">+ Add period</button></div>';
     STATE.segments.forEach((s, i) => {
       html += '<div class="row row-period">' +
         '<span style="font-weight:500">Period ' + (i + 1) + '</span>' +
@@ -908,7 +978,7 @@ function renderEditor() {
       '</div>';
     });
 
-    html += '<div class="section-title" style="margin-top:16px"><span>Goals (raw video time)</span><button type="button" onclick="addGoal()">+ Add goal</button></div>';
+    html += '<div class="section-title" style="margin-top:16px"><span>Goals <small id="goalCount"></small></span><button type="button" onclick="addGoal()">+ Add goal</button></div>';
     if (STATE.goals.length === 0) {
       html += '<div class="hint" style="margin-top:0;margin-bottom:8px">No goals yet &mdash; scrub or press <kbd>W</kbd> (whistles) and click <strong>+ Add goal</strong> at the playhead.</div>';
     }
@@ -916,13 +986,15 @@ function renderEditor() {
       const label = (i + 1) + '. ' + (g.team || 'Goal') + (g.score ? ' (' + g.score + ')' : '') + (g.scorer ? ' - ' + g.scorer : '');
       const metaBadge = g.period && g.clockTime ? '<span class="goal-meta">P' + escapeHtml(g.period) + ' ' + escapeHtml(g.clockTime) + '</span>' : '';
       const labelHtml = g.manualLabel || (!g.score && !g.scorer)
-        ? '<input value="' + escapeAttr(g.team || '') + '" placeholder="Goal label (e.g. Sk8Balls 1-0)" oninput="STATE.goals[' + i + '].team=this.value" />'
-        : '<span>' + escapeHtml(label) + metaBadge + '</span>';
+        ? '<input value="' + escapeAttr(g.team || '') + '" placeholder="Goal label (e.g. Sk8Balls 1-0)" oninput="STATE.goals[' + i + '].team=this.value;cuts.changed(this)" />'
+        : '<button class="goal-name" onclick="cuts.preview(' + i + ')">' + escapeHtml(label) + metaBadge + '</button>';
       html += '<div class="goal-item">' +
+        '<div class="goal-head"><button class="preview" onclick="cuts.preview(' + i + ')">▶ Goal ' + (i + 1) + ' · ' + fmt(g.rawTime) + '</button>' +
+        '<button id="check_' + i + '" class="review-check" aria-pressed="' + Boolean(g.reviewed) + '" onclick="cuts.toggle(' + i + ')">' +
+          (g.reviewed ? '✓ Reviewed' : 'Mark reviewed') + '</button></div>' +
         '<div class="row row-goal">' +
           labelHtml +
           '<input class="ts" id="goal_' + i + '" value="' + fmt(g.rawTime) + '" oninput="applyGoal(' + i + ', true)" />' +
-          '<button type="button" onclick="goInput(\\'goal_' + i + '\\', -3)">Go</button>' +
           '<button type="button" class="set-btn" onclick="fillCurrent(\\'goal_' + i + '\\', ()=>applyGoal(' + i + ', true))">Set</button>' +
           '<button type="button" class="danger" onclick="removeGoal(' + i + ')" title="Remove">&times;</button>' +
         '</div>';
@@ -931,7 +1003,7 @@ function renderEditor() {
         g.candidates.forEach((candT, cIdx) => {
           const tNum = Number(candT);
           const isActive = Math.abs(Number(g.rawTime) - tNum) <= 1;
-          html += '<button type="button" class="cue-chip' + (isActive ? ' active' : '') + '" onclick="pickGoalCandidate(' + i + ', ' + tNum + ')" title="Use audio candidate #' + (cIdx + 1) + ' and seek to t-3s">#' + (cIdx + 1) + ' ' + fmt(tNum) + '</button>';
+          html += '<button type="button" class="cue-chip' + (isActive ? ' active' : '') + '" onclick="pickGoalCandidate(' + i + ', ' + tNum + ')" title="Use audio candidate #' + (cIdx + 1) + ' and preview from 5s before">#' + (cIdx + 1) + ' ' + fmt(tNum) + '</button>';
         });
         html += '</div>';
       }
@@ -1053,20 +1125,27 @@ async function copyTextToClipboard(text, btnEl) {
 }
 function goInput(id, offset = 0) { const el = document.getElementById(id); const n = parseTs(el && el.value); if (n !== null) seek(Math.max(0, n + offset)); }
 function fillCurrent(id, cb) { const el = document.getElementById(id); if (el) { el.value = fmt(vid.currentTime); if (cb) cb(); } }
-function applySeg(i, key) { const el = document.getElementById('seg_' + key + '_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.segments[i][key] = n; renderTimeline(); } }
-function applyGoal(i, manual) { const el = document.getElementById('goal_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.goals[i].rawTime = n; if (manual) STATE.goals[i].detectionMethod = 'manual-ui'; renderTimeline(); } }
+function applySeg(i, key) { const el = document.getElementById('seg_' + key + '_' + i); const n = parseTs(el && el.value); if (n !== null) { STATE.segments[i][key] = n; renderTimeline(el); } }
+function applyGoal(i, manual) { const el = document.getElementById('goal_' + i); const n = parseTs(el && el.value); if (n !== null) { const g = STATE.goals[i]; g.rawTime = n; if (manual) g.detectionMethod = 'manual-ui'; g.reviewed = false; renderEditorGoal(i); renderTimeline(el); } }
+function renderEditorGoal(i) {
+  const check = document.getElementById('check_' + i);
+  check.setAttribute('aria-pressed', 'false');
+  check.textContent = 'Mark reviewed';
+  check.previousElementSibling.textContent = '▶ Goal ' + (i + 1) + ' · ' + fmt(STATE.goals[i].rawTime);
+}
 function pickGoalCandidate(i, t) {
   if (!STATE.goals[i]) return;
   const n = Number(t);
   if (!Number.isFinite(n)) return;
   STATE.goals[i].rawTime = n;
   STATE.goals[i].detectionMethod = 'audio-candidate';
-  seek(Math.max(0, n - 3));
+  STATE.goals[i].reviewed = false;
   renderEditor();
+  cuts.preview(i);
 }
 function addGoal() {
   const sec = Math.round(vid.currentTime || 0);
-  const entry = { team: '', score: '', scorer: '', rawTime: sec, detectionMethod: 'manual-ui', manualLabel: true };
+  const entry = { team: '', score: '', scorer: '', rawTime: sec, detectionMethod: 'manual-ui', manualLabel: true, reviewed: true };
   const idx = STATE.goals.findIndex((g) => Number(g.rawTime) > sec);
   if (idx === -1) STATE.goals.push(entry);
   else STATE.goals.splice(idx, 0, entry);
@@ -1160,9 +1239,16 @@ function validateAndSyncInputs() {
   return null;
 }
 
+async function flushCuts() {
+  if (!cuts || await cuts.flush()) return true;
+  showError(document.getElementById('draftWarning').textContent || 'Could not save your changes.');
+  return false;
+}
+
 async function submitAction(action) {
   showError('');
   if (action === 'cancel' && STATE.returnUrl) {
+    if (!await flushCuts()) return;
     vid.pause();
     window.location.href = STATE.returnUrl;
     return;
@@ -1185,14 +1271,19 @@ async function submitAction(action) {
     }
   }
   vid.pause();
+  if (!await flushCuts()) return;
   const payload = { action, ...STATE };
   const headers = { 'Content-Type': 'application/json' };
   headers[STATE.tokenHeader || 'X-Review-Token'] = STATE.token || '';
-  const res = await fetch(STATE.postUrl || '/confirm', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
+  let res;
+  try {
+    res = await fetch(STATE.postUrl || '/confirm', {
+      method: 'POST', headers, body: JSON.stringify(payload),
+    });
+  } catch {
+    showError('Studio could not be reached. Check the connection and try again.');
+    return;
+  }
   if (!res.ok) {
     const text = await res.text();
     let msg = text;
@@ -1324,13 +1415,13 @@ export async function openReviewUI(state) {
       res.end();
     });
 
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      listeningPort = server.address().port;
+    listenForBrowser(server).then(port => {
+      listeningPort = port;
+      server.on('error', reject);
       const url = `http://127.0.0.1:${listeningPort}/`;
       console.log(`\nOpened review UI in browser: ${url}`);
       console.log('Waiting for confirmation in browser (or press Ctrl+C to cancel)...');
       openBrowser(url);
-    });
+    }).catch(reject);
   });
 }

@@ -48,17 +48,20 @@ export async function listBlackBearGames(fetchPage, now = Date.now()) {
   return [...games.values()].sort((a, b) => b.start - a.start);
 }
 
-export async function syncBlackBear() {
+export async function syncBlackBear(signal) {
   const browser = detectBrowserOption();
   if (!browser.ok) throw new BlackBearSyncError('Install Edge or Chrome to sync BlackBear TV.');
   // Listings are public. Avoid locking the persistent sign-in profile used by downloads.
   const instance = await chromium.launch({ ...browser.launchOptions, headless: true, timeout: 15000 });
+  const stop = () => instance.close().catch(() => {});
+  signal?.addEventListener('abort', stop, { once: true });
   let timedOut = false;
   const deadline = setTimeout(() => {
     timedOut = true;
     instance.close().catch(() => {});
   }, 45000);
   try {
+    signal?.throwIfAborted();
     const context = await instance.newContext();
     const page = await context.newPage();
     const [response] = await Promise.all([
@@ -84,6 +87,7 @@ export async function syncBlackBear() {
     }
     throw err;
   } finally {
+    signal?.removeEventListener('abort', stop);
     clearTimeout(deadline);
     await instance.close().catch(() => {});
   }

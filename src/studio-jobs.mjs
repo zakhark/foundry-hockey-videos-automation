@@ -132,6 +132,7 @@ export function parseProgressFromLine(jobType, rawLine, context = {}) {
       return { pct: 50, phase: 'Waiting for browser sign-in', detail: line };
     }
     if (/Session saved|authorization complete|Saved refresh token/i.test(line)) {
+      if (jobType === 'login') return { pct: 95, phase: 'Finishing sign-in', detail: line };
       return { pct: 100, phase: 'Authorization saved', detail: line };
     }
     return null;
@@ -338,6 +339,8 @@ function buildGameSummary({ id, downloadsDir, siteGames, v1All }) {
     away,
     home,
     location: meta?.location || '',
+    watchUrl: meta?.watchUrl || '',
+    scoringSummary: Array.isArray(meta?.scoringSummary) ? meta.scoringSummary : [],
     leagueGameNum,
     season,
     ttsGameId,
@@ -536,6 +539,10 @@ export class JobManager {
       detached: process.platform !== 'win32',
       windowsHide: true,
     });
+    // The browser may already have closed when Studio sends the final Enter.
+    proc.stdin?.on('error', err => {
+      if (err.code !== 'EPIPE' && err.code !== 'ECONNRESET') job.error = err.message;
+    });
     this._procs.set(jobId, proc);
 
     this.emit('job-started', this.serializeJob(job));
@@ -552,8 +559,10 @@ export class JobManager {
 
       const prog = parseProgressFromLine(type, cleaned, progressContext);
       if (prog) {
-        if (prog.pct !== undefined && prog.pct !== null) job.pct = prog.pct;
-        if (prog.phase) job.phase = prog.phase;
+        // A final log line can precede output cleanup or a non-zero exit.
+        if (prog.pct != null) job.pct = Math.min(99, prog.pct);
+        if (prog.pct === 100) job.phase = 'Finishing up';
+        else if (prog.phase) job.phase = prog.phase;
         if (prog.detail) job.detail = prog.detail;
         if (prog.youtubeUrl) job.youtubeUrl = prog.youtubeUrl;
         const now = Date.now();
@@ -593,11 +602,13 @@ export class JobManager {
       appendLine('stderr', `Process error: ${err.message}`);
     });
 
-    proc.on('close', (code) => {
+    proc.on('close', async (code) => {
       if (buffers.stdout) appendLine('stdout', buffers.stdout);
       if (buffers.stderr) appendLine('stderr', buffers.stderr);
       this._procs.delete(jobId);
 
+      // Keep the active snapshot running until the output is committed.
+      if (onComplete && this.active?.id === jobId) this.active = { ...job };
       job.endedAt = new Date().toISOString();
       job.exitCode = code;
       if (job.status === 'cancelling') {
@@ -606,7 +617,8 @@ export class JobManager {
       } else if (code === 0) {
         job.status = 'succeeded';
         job.pct = 100;
-        if (!job.phase || job.phase === 'Starting...') job.phase = 'Complete';
+        if (job.type === 'login') job.phase = 'Session saved';
+        else job.phase = 'Complete';
       } else {
         job.status = 'failed';
         job.phase = `Failed (exit ${code})`;
@@ -616,15 +628,23 @@ export class JobManager {
         }
       }
 
+      if (onComplete) {
+        try {
+          await onComplete(job);
+        } catch (err) {
+          job.error = err.message;
+          job.phase = 'Could not save final video';
+          job.pct = 99;
+          job.status = 'failed';
+        }
+        job.endedAt = new Date().toISOString();
+      }
       if (this.active?.id === jobId) {
         this.active = null;
       }
       this.history.unshift(job);
       if (this.history.length > 20) this.history.pop();
 
-      try {
-        onComplete?.(job);
-      } catch {}
       this.emit('job-finished', this.serializeJob(job));
     });
 
@@ -646,10 +666,18 @@ export class JobManager {
   sendInput(jobId, data = '\n') {
     const targetId = jobId || this.active?.id;
     const proc = targetId ? this._procs.get(targetId) : null;
-    if (!proc || !proc.stdin || proc.stdin.destroyed) {
+    if (!proc?.stdin?.writable || proc.stdin.destroyed || proc.stdin.writableEnded) {
       return false;
     }
-    proc.stdin.write(String(data));
+    if (this.active?.type === 'login') {
+      // Login has one prompt. Deliver the answer and EOF together.
+      this.active.allowStdin = false;
+      this.active.phase = 'Saving session';
+      this.emit('job-progress', { jobId: targetId, phase: this.active.phase, allowStdin: false });
+      proc.stdin.end(String(data));
+    } else {
+      proc.stdin.write(String(data));
+    }
     return true;
   }
 

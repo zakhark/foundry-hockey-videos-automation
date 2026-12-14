@@ -18,7 +18,7 @@ Automates your post-game hockey workflow from `blackbearsports.tv` to YouTube:
 2. **Run it:** Double-click the `.exe` and follow the installer.
    > *If Windows SmartScreen says "Windows protected your PC", click **More info → Run anyway** (the installer is open-source and not code-signed yet).*
 3. **Open Studio** from the desktop or Start menu. Choose your team, sign in to BlackBear TV and pick a folder for videos. You can revisit these choices in **Settings**.
-4. **Choose a game** and click **Download & prepare**. Studio finds periods and goals after downloading. You can close the tab while this runs. Windows can notify you when the edits are ready for review.
+4. **Choose a game**. Select the game name to open the Download step, or use **Download & prepare** to start immediately. Studio finds periods and goals after downloading. You can close the tab while this runs. Windows can notify you when the edits are ready for review.
 5. **Review cuts and goals**, save your changes and choose **Create final video**. The **Share** screen lets you preview the result and upload to YouTube. Sharing, goal analytics and data export are optional.
 
 ### Automatic Updates, Videos Folder & Tray Behavior
@@ -149,13 +149,19 @@ npm start
 ```
 *(Alias: `npm run studio`. Optional flags: `-- --port 3470`, `-- --no-open`, `-- --site-url https://...`)*
 
-**Games** shows available games for your team by default. Choose **Show all games** to see other teams. **Sync BlackBear TV** checks the past 180 days at Jersey Shore and Howell for this session, up to 300 events per rink. **Refresh league games** updates the league IDs used by advanced stats. You can download without a league ID.
+**Games** groups games by month. Search by team, date (for example, `2026-12-08` or `December`) or game ID. Available games default to your team. Choose **Show all games** to search other teams. Downloaded games show a video thumbnail. For published games, choose **Watch on YouTube**.
 
-The progress bar tracks **Downloaded**, **Edited** and **Uploaded** for each saved game. Select a saved game’s name to open step 1 or use its action button to resume. To add a game, paste a BlackBear link or ID above **Available games**. Under **Download options**, uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
+Studio keeps a local copy of both schedules. When you open Games with a saved BlackBear login, Studio checks Jersey Shore and Howell if the last successful sync was at least six hours ago. **Sync BlackBear TV** checks immediately (up to 180 days and 300 events per rink). After the initial sync, newly discovered games show **New** for seven days. **Refresh league games** updates the league IDs used by advanced stats. You can download without a league ID.
+
+**Continue where you left off** is a shortcut to the active or most recently updated unfinished game. The same game stays in **My games**. The progress bar tracks **Downloaded**, **Edited** and **Uploaded** for each saved game. Select a saved game’s name to open step 1 or use its action button to resume. To add a game, paste a BlackBear link or ID above **Available games**. Under **Download options**, uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
 
 If a game stays on **Loading game**, Studio retries once after five seconds. Select **Reload game** to try again without refreshing the whole page.
 
-**Edit game** shows the timeline and review link. Expand **Customize editing options** to adjust timing, use audio when the scoreboard is missing, or remember timing and resolution in this browser. **Share** lets you preview chapters and publish manually or through a configured YouTube account. **Goal analytics** and **Export game data** remain available as optional tools.
+**Edit game** → **Review cuts and goals** opens a thumbnail timeline with period boundaries. Click a numbered marker or goal name to play from five seconds before the goal. Choose **Mark reviewed** after checking it. Use **Undo** and **Redo** to correct mistakes.
+
+Studio saves a separate `<id>.review-draft.json` next to the video. Wait for **Draft saved** before closing the tab. **Resume review** restores your work. Choose **Save edits & return** to validate the edits and update the plan and chapters, or **Discard draft** to restore the saved plan. Save or discard a draft before rendering or re-analyzing.
+
+Expand **Advanced editing options** to adjust timing, use audio when the scoreboard is missing, or remember timing and resolution in this browser. **Share** lets you preview chapters and publish manually or through a configured YouTube account. **Goal analytics** and **Export game data** remain available as optional tools.
 
 For an offline UI check with simulated jobs, install Playwright Chromium and run `node scripts/check-studio-flow.mjs`. Add `--screenshots` to save local previews.
 
@@ -333,6 +339,7 @@ npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --tea
 - **Windows SmartScreen says "Windows protected your PC":** Click **More info → Run anyway** when launching the installer (the open-source Windows installer is not code-signed yet).
 - **Changed Videos folder (`VIDEOS_DIR`) and older games disappeared from the list:** Existing files remain in your previous Videos folder and are not moved automatically. Move the files manually into the new folder (or click **Reset** + **Save changes** to switch back).
 - **`npm run analytics` says analysis plan not found:** Generate `<id>.plan.json` first with `npm run process -- downloads/<id>.mp4 --analyze-only`.
+- **BlackBear sign-in** — After signing in, choose **Signed in — save session** in Studio. Wait for the browser to close and Studio to continue. **Browser profile saved** means a profile exists on disk. BlackBear may still require you to sign in again if the session has expired.
 - **Download finds no stream / login expired:** Run `npm run login` again to refresh your `blackbearsports.tv` session, or run `npm run download -- <url> --headed` to see what the player is doing.
 - **YouTube `Error 403: access_denied`:** Make sure your Google account is listed under **Google Auth Platform → Audience → Test users** in Google Cloud Console.
 - **Need to adjust a cut or goal timestamp:** Edit `downloads/<id>.plan.json`, then re-run:

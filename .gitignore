@@ -6,6 +6,7 @@ benchmark/
 .tmp*
 *.traineddata
 *.plan.json
+*.review-draft.json*
 *.meta.json
 *.chapters.txt
 *.analytics.html
@@ -20,3 +21,4 @@ rink-calibrations.json
 .ori
 dist/
 
+.studio-library.json*

@@ -1,4 +1,6 @@
+import { listenForBrowser } from './local-http.mjs';
 import fs from 'node:fs';
+import { openLibraryCache } from './library-cache.mjs';
 import path from 'node:path';
 import { BlackBearSyncError, syncBlackBear } from './blackbear-games.mjs';
 import http from 'node:http';
@@ -141,6 +143,30 @@ function sendJson(res, status, payload) {
 function sendText(res, status, text, contentType = 'text/plain; charset=utf-8') {
   res.writeHead(status, { 'Content-Type': contentType });
   res.end(text);
+}
+
+// Only Studio's UUID-named outputs qualify. Older releases omitted the owner PID.
+function cleanAbandonedRenders(dir) {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const pattern = /^\.tmp-render-(?:pid([1-9][0-9]{0,9})\.)?[A-Za-z0-9_-]{1,64}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.mp4$/;
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    const match = pattern.exec(name);
+    if (!match) continue;
+    const file = path.join(dir, name);
+    try {
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.mtimeMs >= cutoff) continue;
+      if (match[1]) {
+        try { process.kill(Number(match[1]), 0); continue; }
+        catch (err) { if (err.code !== 'ESRCH') continue; }
+      }
+      fs.unlinkSync(file);
+    } catch {
+      // Locked or inaccessible files can be retried at the next startup.
+    }
+  }
 }
 
 function isValidGameId(id) {
@@ -295,19 +321,23 @@ export async function startStudioServer({
   const defaultDownloadsDir = getDefaultVideosDir(rootDir);
   let currentDownloadsDir = downloadsDir ? path.resolve(downloadsDir) : getVideosDir(rootDir);
 
+  cleanAbandonedRenders(currentDownloadsDir);
   const studioToken = crypto.randomBytes(16).toString('hex');
   const initialSetup = collectSetupStatus(rootDir);
   let currentSiteUrl = normalizeSiteUrl(siteUrl || initialSetup.envFile?.siteUrl || getSiteUrl());
   let siteGamesData = null;
-  let blackBearGames = [];
+  let library = openLibraryCache(rootDir, currentSiteUrl);
+  let lastAutoAttempt = 0;
   let syncingBlackBear = false;
+  let backgroundSync = null;
   // Only the library needs the combined listing. Stats still use the original league IDs.
   const libraryCatalog = () => {
-    if (!blackBearGames.length) return siteGamesData;
-    const league = siteGamesData?.games || [];
+    const blackBearGames = library.blackbear?.games || [];
+    const listing = siteGamesData || library.league;
+    const league = listing?.games || [];
     const known = new Set(league.map(g => Number(g?.blackbearId)));
     const extra = blackBearGames.filter(g => !known.has(g.blackbearId));
-    return { schema: 'games-v1', season: siteGamesData?.season ?? 0, games: [...league, ...extra] };
+    return { schema: 'games-v1', season: listing?.season ?? 0, games: [...league, ...extra] };
   };
   let siteGamesError = '';
   const updateState = {
@@ -335,10 +365,22 @@ export async function startStudioServer({
     return null;
   };
 
+  // Drafts belong to one recording and analysis. Never apply edits from an older cut plan.
+  function reviewState(p) {
+    const base = crypto.createHash('sha256')
+      .update(JSON.stringify([p.rawPath, getFileSig(p.rawPath), getFileSig(p.planPath)]))
+      .digest('hex');
+    const stored = readJsonSafe(p.draftPath, null);
+    const draft = stored?.base === base && Array.isArray(stored.segments) && Array.isArray(stored.goals)
+      ? stored : null;
+    return { base, draft, staleDraft: !draft && fs.existsSync(p.draftPath) };
+  }
+
   const gamePaths = (id) => ({
     rawPath: path.join(currentDownloadsDir, `${id}.mp4`),
     editedPath: path.join(currentDownloadsDir, `${id}.edited.mp4`),
     metaPath: path.join(currentDownloadsDir, `${id}.meta.json`),
+    draftPath: path.join(currentDownloadsDir, `${id}.review-draft.json`),
     planPath: path.join(currentDownloadsDir, `${id}.plan.json`),
     chaptersPath: path.join(currentDownloadsDir, `${id}.chapters.txt`),
     annotationsPath: path.join(currentDownloadsDir, `${id}.annotations.json`),
@@ -374,7 +416,7 @@ export async function startStudioServer({
   };
 
   const getBusyState = () => {
-    if (syncingBlackBear) return { busy: true, kind: 'sync', label: 'Syncing BlackBear TV' };
+    if (syncingBlackBear && !backgroundSync) return { busy: true, kind: 'sync', label: 'Syncing BlackBear TV' };
     if (isUpdateInProgress()) {
       return {
         busy: true,
@@ -390,6 +432,7 @@ export async function startStudioServer({
         label: active?.label || 'Working',
       };
     }
+    if (backgroundSync) return { busy: false, kind: 'sync', label: 'Syncing BlackBear TV' };
     return { busy: false, kind: null, label: 'Ready' };
   };
 
@@ -417,8 +460,8 @@ export async function startStudioServer({
     updateIdleTimer();
   };
 
-  const ensureJobIdle = (res) => {
-    if (syncingBlackBear) {
+  const ensureJobIdle = (res, exclusive = false) => {
+    if (syncingBlackBear && (exclusive || !backgroundSync)) {
       sendJson(res, 409, { error: 'Wait for BlackBear TV to finish syncing.' });
       return false;
     }
@@ -464,21 +507,34 @@ export async function startStudioServer({
     } catch { return null; }
   }
 
+  let snapshotId = 0;
   const buildAppState = () => {
     const { games, availableFromSite } = scanGames({
       downloadsDir: currentDownloadsDir,
       siteGames: libraryCatalog(),
     });
+    for (const game of games) {
+      const paths = gamePaths(game.id);
+      game.hasReviewDraft = game.files.plan && fs.existsSync(paths.draftPath) && Boolean(reviewState(paths).draft);
+    }
+    const freshIds = library.newIds();
+    for (const game of availableFromSite) game.isNew = freshIds.has(game.blackbearId);
     const setup = collectSetupStatus(rootDir);
     const { activeJob, recentJobs } = jobManager.getSnapshot();
     return {
+      snapshotId: ++snapshotId,
       appVersion: getAppVersion(),
       packaged: isPackagedApp(),
       dataDir: rootDir,
       freeGB: freeSpace(currentDownloadsDir),
       downloadsDir: currentDownloadsDir,
       games,
-      availableFromSite: blackBearGames.length ? availableFromSite.sort((a,b) => String(b.date).localeCompare(String(a.date))) : availableFromSite,
+      availableFromSite,
+      library: {
+        blackbearAt: library.blackbear?.at || 0,
+        leagueAt: library.league?.at || 0,
+        warning: library.warning,
+      },
       siteGamesError,
       siteUrl: currentSiteUrl,
       teams: LEAGUE_TEAMS,
@@ -529,13 +585,17 @@ export async function startStudioServer({
   };
 
   const refreshSiteGames = async () => {
+    const target = currentSiteUrl;
     try {
-      const res = await fetchSiteGames(currentSiteUrl, { fetchImpl, timeoutMs: 2500 });
+      const res = await fetchSiteGames(target, { fetchImpl, timeoutMs: 2500 });
+      if (currentSiteUrl !== target) return { ok: false };
       siteGamesData = res.data;
+      library.update('league', res.data.games, res.data.season);
       siteGamesError = '';
       analyticsHandlers.clear();
       return { ok: true };
     } catch (err) {
+      if (currentSiteUrl !== target) return { ok: false };
       siteGamesError = err.message || 'Failed to fetch games.json';
       return { ok: false, error: siteGamesError };
     }
@@ -575,7 +635,7 @@ export async function startStudioServer({
       if (prepareAfterDownload && data.id === prepareAfterDownload.id) {
         const { options } = prepareAfterDownload;
         prepareAfterDownload = null;
-        if (data.status === 'succeeded' && !closing && !isUpdateInProgress() && !syncingBlackBear) {
+        if (data.status === 'succeeded' && !closing && !isUpdateInProgress() && (!syncingBlackBear || backgroundSync)) {
           const paths = gamePaths(data.gameId);
           if (fs.existsSync(paths.rawPath) && !fs.existsSync(paths.planPath)) {
             try {
@@ -624,6 +684,7 @@ export async function startStudioServer({
   const closeAll = async () => {
     if (closing) return;
     closing = true;
+    backgroundSync?.abort();
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = null;
@@ -773,6 +834,7 @@ export async function startStudioServer({
       }
       const html = buildReviewHtml({
         mode: 'process',
+        review: reviewState(p),
         videoPath: p.rawPath,
         duration: plan.duration,
         transitionSec: plan.transitionSec ?? 0.5,
@@ -787,7 +849,7 @@ export async function startStudioServer({
         tokenHeader: 'X-Studio-Token',
         token: studioToken,
         returnUrl: `/#/game/${encodeURIComponent(id)}/process`,
-        confirmLabel: 'Save Cuts & Return to Studio',
+        confirmLabel: 'Save edits & return',
       });
       sendText(res, 200, injectPresenceScript(html), 'text/html; charset=utf-8');
       return;
@@ -907,6 +969,12 @@ export async function startStudioServer({
     }
 
     // State & Setup GET endpoints
+    // A lightweight check while a job is running avoids repeatedly scanning the library.
+    if (req.method === 'GET' && pathname === '/api/jobs/status') {
+      const { activeJob } = jobManager.getSnapshot();
+      sendJson(res, 200, { id: activeJob?.id ?? null });
+      return;
+    }
     if (req.method === 'GET' && pathname === '/api/state') {
       sendJson(res, 200, buildAppState());
       return;
@@ -952,7 +1020,7 @@ export async function startStudioServer({
           home: siteMatch?.home || '',
           location: '',
           leagueGameNum: siteMatch?.num ?? null,
-          season: siteGamesData?.season ?? null,
+          season: catalog.season,
           ttsGameId: siteMatch?.ttsGameId ?? null,
           blackbearId: /^\d+$/.test(id) ? Number(id) : null,
           youtubeUrl: '',
@@ -983,6 +1051,7 @@ export async function startStudioServer({
       const p = gamePaths(id);
       const meta = readJsonSafe(p.metaPath, null);
       const plan = readJsonSafe(p.planPath, null);
+      const review = plan && reviewState(p);
       const chaptersText = fs.existsSync(p.chaptersPath) ? fs.readFileSync(p.chaptersPath, 'utf8') : '';
       const chapters = parseChaptersText(chaptersText);
       const uploadVideoKind = fs.existsSync(p.editedPath) ? 'edited' : fs.existsSync(p.rawPath) ? 'raw' : '';
@@ -991,6 +1060,8 @@ export async function startStudioServer({
         summary,
         meta,
         plan,
+        hasReviewDraft: Boolean(review?.draft),
+        staleDraft: Boolean(review?.staleDraft),
         chaptersText,
         chapters,
         suggestedTitle: buildSuggestedTitle(summary, meta, plan),
@@ -1070,6 +1141,10 @@ export async function startStudioServer({
         }
         if (!ensureJobIdle(res)) return;
         fs.mkdirSync(currentDownloadsDir, { recursive: true });
+        if (reviewState(gamePaths(watchId)).draft) {
+          sendJson(res, 409, { error: 'Save or discard your review draft before downloading this game again.' });
+          return;
+        }
         const outPath = path.join(currentDownloadsDir, `${watchId}.mp4`);
         const cliTarget = /^\d+$/.test(rawTarget) ? `https://blackbearsports.tv/watch/${watchId}` : rawTarget;
         const args = [cliTarget, '--out', outPath];
@@ -1112,6 +1187,10 @@ export async function startStudioServer({
         }
         if (!ensureJobIdle(res)) return;
         try {
+          if (reviewState(p).draft) {
+            sendJson(res, 409, { error: 'Save or discard your review draft first.' });
+            return;
+          }
           const job = startAnalysis(id, body);
           sendJson(res, 200, { ok: true, job });
         } catch (err) {
@@ -1142,6 +1221,35 @@ export async function startStudioServer({
         const existingPlan = readJsonSafe(p.planPath, null);
         if (!existingPlan) {
           sendJson(res, 404, { error: `Plan file ${id}.plan.json not found.` });
+          return;
+        }
+        const active = jobManager.getSnapshot().activeJob;
+        if (active?.gameId === id && ['download', 'analyze', 'render'].includes(active.type)) {
+          sendJson(res, 409, { error: 'This game is being processed. Wait for the job to finish before saving edits.' });
+          return;
+        }
+        const { base, draft } = reviewState(p);
+        if ((body.base != null && body.base !== base) || (body.revision ?? null) !== (draft?.revision ?? null)) {
+          sendJson(res, 409, { error: 'Another review or analysis changed this game. Reload before editing again.' });
+          return;
+        }
+        if (body.action === 'draft') {
+          if (body.base !== base || !Array.isArray(body.segments) || !Array.isArray(body.goals) ||
+              !body.segments.every(s => Number.isFinite(s?.start) && Number.isFinite(s?.end)) ||
+              !body.goals.every(g => Number.isFinite(g?.rawTime))) {
+            sendJson(res, 400, { error: 'Invalid review draft.' });
+            return;
+          }
+          // Allow incomplete cuts while editing. Full validation runs on confirmation below.
+          const revision = body.discard ? null : crypto.randomUUID();
+          if (body.discard) fs.rmSync(p.draftPath, { force: true });
+          else {
+            const temp = p.draftPath + '.tmp';
+            fs.writeFileSync(temp, JSON.stringify({ base, revision, segments: body.segments, goals: body.goals }));
+            fs.renameSync(temp, p.draftPath);
+          }
+          if (!draft || body.discard) broadcastSse('review-changed', { id, hasReviewDraft: !body.discard });
+          sendJson(res, 200, { revision });
           return;
         }
         const transitionSec = hasTiming(body.transitionSec)
@@ -1178,9 +1286,11 @@ export async function startStudioServer({
         };
 
         fs.writeFileSync(p.planPath, JSON.stringify(updatedPlan, null, 2) + '\n', 'utf8');
+        fs.rmSync(p.draftPath, { force: true });
         const leadSec = Number.isFinite(Number(updatedPlan.chapterLeadSec)) ? Number(updatedPlan.chapterLeadSec) : 5;
         fs.writeFileSync(p.chaptersPath, generateChaptersFromPlan(updatedPlan, leadSec), 'utf8');
         invalidateAnalyticsHandler(id);
+        broadcastSse('review-changed', { id, hasReviewDraft: false, saved: true });
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -1207,6 +1317,10 @@ export async function startStudioServer({
         }
         if (!ensureJobIdle(res)) return;
 
+        if (reviewState(p).draft) {
+          sendJson(res, 409, { error: 'Save or discard your review draft first.' });
+          return;
+        }
         const nextTransition = hasTiming(body.transitionSec)
           ? Math.max(0, Number(body.transitionSec))
           : Number(plan.transitionSec) || 0;
@@ -1227,6 +1341,7 @@ export async function startStudioServer({
             : null;
         const updatedPlan = {
           ...plan,
+          input: p.rawPath,
           transitionSec: nextTransition,
           ...(nextEndBlur !== undefined ? { endBlurSec: nextEndBlur } : {}),
           chapterLeadSec: nextChapLead,
@@ -1240,7 +1355,9 @@ export async function startStudioServer({
           (sum, seg) => sum + Math.max(0, Number(seg.end) - Number(seg.start)),
           0
         );
-        const args = [p.rawPath, '--plan', p.planPath, '--out', p.editedPath, '--yes'];
+        // Keep the last playable video visible until the encoder exits successfully.
+        const staging = path.join(currentDownloadsDir, `.tmp-render-pid${process.pid}.${id}-${crypto.randomUUID()}.mp4`);
+        const args = [p.rawPath, '--plan', p.planPath, '--out', staging, '--chapter-lead', String(nextChapLead), '--yes'];
         if (upscale) {
           args.push('--upscale', upscale);
         }
@@ -1253,6 +1370,22 @@ export async function startStudioServer({
             args,
             cwd: rootDir,
             progressContext: { expectedDurationSec },
+            async onComplete(job) {
+              try {
+                if (job.status !== 'succeeded') return;
+                for (let attempt = 0; ; attempt++) {
+                  try {
+                    await fs.promises.rename(staging, p.editedPath);
+                    return;
+                  } catch (err) {
+                    if (attempt >= 4 || !['EBUSY', 'EPERM'].includes(err.code)) throw err;
+                    await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+                  }
+                }
+              } finally {
+                await fs.promises.rm(staging, { force: true });
+              }
+            },
           });
           sendJson(res, 200, { ok: true, job, plan: updatedPlan });
         } catch (err) {
@@ -1586,17 +1719,32 @@ export async function startStudioServer({
       }
 
       if (pathname === '/api/sync-blackbear') {
-        if (!ensureJobIdle(res)) return;
+        if (body.automatic && (syncingBlackBear || getBusyState().busy)) {
+          sendJson(res, 200, { ok: true, skipped: true });
+          return;
+        }
+        if (!ensureJobIdle(res, true)) return;
+        if (body.automatic) {
+          const recent = Date.now() - (library.blackbear?.at || 0) < 6 * 3600000;
+          if (recent || Date.now() - lastAutoAttempt < 15 * 60000) {
+            sendJson(res, 200, { ok: true, skipped: true });
+            return;
+          }
+          lastAutoAttempt = Date.now();
+          backgroundSync = new AbortController();
+        }
         syncingBlackBear = true;
         try {
           syncStatusAndIdle();
           broadcastSse('state', buildAppState());
-          blackBearGames = await syncBlackBearImpl();
+          const blackBearGames = await syncBlackBearImpl(backgroundSync?.signal);
+          library.update('blackbear', blackBearGames);
           sendJson(res, 200, { ok: true, count: blackBearGames.length });
         } catch (err) {
           sendJson(res, 502, { error: err instanceof BlackBearSyncError ? err.message : 'Could not sync BlackBear TV. Check your connection and browser, or paste a game link.' });
         } finally {
           syncingBlackBear = false;
+          backgroundSync = null;
           syncStatusAndIdle();
           broadcastSse('state', buildAppState());
         }
@@ -1639,17 +1787,13 @@ export async function startStudioServer({
           } else {
             nextSiteUrl = normalizeSiteUrl(rawSite);
           }
-          const resolvedNewUrl = nextSiteUrl || DEFAULT_SITE_URL;
-          if (resolvedNewUrl !== currentSiteUrl) {
-            siteUrlChanged = true;
-            currentSiteUrl = resolvedNewUrl;
-          }
+          siteUrlChanged = (nextSiteUrl || DEFAULT_SITE_URL) !== currentSiteUrl;
         }
 
         let nextVideosDir = undefined;
         let resolvedNextDownloadsDir = null;
         if (body.videosDir !== undefined) {
-          if (getBusyState().busy) {
+          if (syncingBlackBear || getBusyState().busy) {
             sendJson(res, 409, { error: 'Wait for the active task or update to finish before changing the Videos Folder.' });
             return;
           }
@@ -1699,16 +1843,23 @@ export async function startStudioServer({
           }
         }
 
+        // Apply settings only after all fields have passed validation and the file was saved.
+        if (siteUrlChanged) {
+          currentSiteUrl = nextSiteUrl || DEFAULT_SITE_URL;
+          siteGamesData = null;
+          library = openLibraryCache(rootDir, currentSiteUrl);
+          lastAutoAttempt = 0;
+        }
         const videosDirChanged = Boolean(resolvedNextDownloadsDir && resolvedNextDownloadsDir !== currentDownloadsDir);
         if (videosDirChanged) {
           currentDownloadsDir = resolvedNextDownloadsDir;
           onVideosDir?.(currentDownloadsDir);
-          broadcastSse('state', buildAppState());
         }
         analyticsHandlers.clear();
         if (siteUrlChanged) {
           await refreshSiteGames();
         }
+        if (videosDirChanged || siteUrlChanged) broadcastSse('state', buildAppState());
         sendJson(res, 200, { ok: true, setup: collectSetupStatus(rootDir), downloadsDir: currentDownloadsDir });
         return;
       }
@@ -1865,14 +2016,14 @@ export async function startStudioServer({
       }
 
       if (pathname === '/api/updates/install') {
-        if (!ensureJobIdle(res)) return;
+        if (!ensureJobIdle(res, true)) return;
         if (isUpdateInProgress()) {
           sendJson(res, 409, { error: 'An update is already downloading or installing.' });
           return;
         }
         if (!updateState.info && activeUpdateCheckPromise) {
           await activeUpdateCheckPromise;
-          if (!ensureJobIdle(res)) return;
+          if (!ensureJobIdle(res, true)) return;
           if (isUpdateInProgress()) {
             sendJson(res, 409, { error: 'An update is already downloading or installing.' });
             return;
@@ -1982,27 +2133,11 @@ export async function startStudioServer({
     sendJson(res, 404, { error: 'Not found' });
   });
 
-  const listenOnPort = (targetPort) =>
-    new Promise((resolve, reject) => {
-      const onError = (err) => {
-        server.off('listening', onListening);
-        reject(err);
-      };
-      const onListening = () => {
-        server.off('error', onError);
-        listeningPort = server.address().port;
-        resolve(listeningPort);
-      };
-      server.once('error', onError);
-      server.once('listening', onListening);
-      server.listen(targetPort, host);
-    });
-
   try {
-    await listenOnPort(port);
+    listeningPort = await listenForBrowser(server, port, host);
   } catch (err) {
     if (!explicitPort && port !== 0 && err?.code === 'EADDRINUSE') {
-      await listenOnPort(0);
+      listeningPort = await listenForBrowser(server, 0, host);
     } else {
       clearInterval(sseKeepalive);
       throw err;

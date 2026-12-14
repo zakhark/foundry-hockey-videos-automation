@@ -46,7 +46,10 @@ function parseArgs(argv) {
     else if (a === '--goal-lead' && argv[i + 1]) args.goalLeadSec = Number(argv[++i]) || 10;
     else if (a === '--chapter-lead' && argv[i + 1]) args.chapterLeadSec = Math.max(0, Number(argv[++i]) || 0);
     else if (a === '--transition' && argv[i + 1]) args.transitionSec = Math.max(0, Number(argv[++i]) || 0);
-    else if (a === '--post-game' && argv[i + 1]) args.postGameSec = Math.max(0, Number(argv[++i]) || 60);
+    else if (a === '--post-game' && argv[i + 1]) {
+      const seconds = Number(argv[++i]);
+      if (Number.isFinite(seconds) && seconds >= 0) args.postGameSec = seconds;
+    }
     else if (a === '--end-blur' && argv[i + 1]) args.endBlurSec = Math.max(0, Number(argv[++i]) || 0);
     else if (a === '--plan' && argv[i + 1]) args.planPath = argv[++i];
     else if (a === '--upscale') {
@@ -755,7 +758,7 @@ async function analyzeVideo(ffmpegBin, ffprobeBin, inputPath, args, tempDir) {
   await worker.terminate();
 
   // Trim trailing post-game footage after the final buzzer (frozen 00:00 clock) + postGameSec (e.g. handshake line)
-  if (segments.length > 0 && args.postGameSec > 0) {
+  if (segments.length > 0 && args.postGameSec >= 0) {
     const lastSeg = segments[segments.length - 1];
     const activeTailFrames = frames.filter(
       (f) => f.hasScoreboard && f.time >= lastSeg.start && f.time <= lastSeg.end
@@ -1168,14 +1171,8 @@ async function reviewAndOverrideFallbackPlan(plan, planFile, chaptersFile, chapt
       throw new Error(`Invalid period timestamps: ${segErr}`);
     }
     plan.segments = candidateSegments;
-    if (Array.isArray(res.goals) && plan.goals?.length) {
-      res.goals.forEach((g, i) => {
-        if (plan.goals[i] && Number.isFinite(Number(g.rawTime))) {
-          plan.goals[i].rawTime = Number(g.rawTime);
-          if (g.detectionMethod) plan.goals[i].detectionMethod = g.detectionMethod;
-        }
-      });
-    }
+    // The review server validates the complete list, including additions and removals.
+    if (Array.isArray(res.goals)) plan.goals = res.goals;
     for (const g of plan.goals || []) {
       g.editedTime = mapRawTimeToEdited(g.rawTime, plan.segments, plan.transitionSec);
       g.editedTimestamp = formatTimestamp(g.editedTime);
@@ -1320,6 +1317,8 @@ async function main() {
         process.exitCode = SKIP_EDIT_EXIT_CODE;
         return;
       }
+      plan.chapterLeadSec = args.chapterLeadSec;
+      for (const goal of plan.goals || []) goal.reviewed ??= false;
       fs.writeFileSync(planFile, JSON.stringify(plan, null, 2), 'utf8');
       console.log(`\nSaved analysis plan -> ${planFile}`);
     }

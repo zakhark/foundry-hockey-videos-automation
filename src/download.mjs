@@ -47,14 +47,18 @@ function extractWatchId(url) {
   return match ? match[1] : `game-${Date.now()}`;
 }
 
-function waitForEnter(promptText) {
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(promptText, () => {
-      rl.close();
-      resolve();
+async function waitForLogin(context) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    await new Promise(resolve => {
+      context.once('close', resolve);
+      rl.question('Press Enter here once you are logged in (or close the browser)...\n', resolve);
     });
-  });
+  } finally {
+    rl.close();
+    // On Windows the parent's open stdin pipe can otherwise keep this job alive.
+    process.stdin.unref?.();
+  }
 }
 
 function isPreRoll(url) {
@@ -138,11 +142,7 @@ async function runLogin() {
   await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
 
   console.log('\nLog in to blackbearsports.tv in the browser window.');
-  await Promise.race([
-    waitForEnter('Press Enter here once you are logged in (or close the browser)...\n'),
-    new Promise((resolve) => context.on('close', resolve)),
-  ]);
-
+  await waitForLogin(context);
   await context.close().catch(() => {});
   console.log('Session saved.');
 }

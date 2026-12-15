@@ -867,8 +867,10 @@ function jobMessage(job) {
     upload: 'Your game is on YouTube.',
   })[job.type] || '';
   if (job.type === 'login' && job.status === 'cancelled') return 'Last sign-in cancelled. Any previous session may still work. Try a download or sign in again.';
-  if (job.type === 'login' && job.status === 'running' && (!job.allowStdin || job.phase === 'Finishing sign-in')) return 'Saving the browser profile. Studio will continue automatically.';
+  if (job.type === 'login' && job.status === 'running' && (!job.allowStdin || job.phase === 'Finishing sign-in')) return 'Saving your BlackBear TV session. Studio will continue automatically.';
+  if (job.type === 'login' && job.status === 'running' && job.phase === 'Already signed in') return 'You appear to already be signed in. Click Save session to keep this account, or sign out in the browser to switch accounts.';
   if (job.status === 'cancelled') return 'You can start this step again when you’re ready.';
+  if (job.type === 'login' && job.allowStdin) return 'Sign in to BlackBear TV in the browser window. Studio will continue automatically once you’re signed in.';
   if (job.allowStdin) return 'Complete sign-in in the browser window, then save your session.';
   const elapsed = (Date.now() - Date.parse(job.startedAt)) / 1000;
   const estimate = elapsed > 30 && job.pct >= 10 && job.pct < 99 && ['download','render'].includes(job.type)
@@ -906,7 +908,9 @@ function renderJobCardHtml(job) {
     }
   }
   if (job.status === 'running' && job.allowStdin && job.phase !== 'Finishing sign-in') {
-    actions.push('<button type="button" class="sm primary" onclick="sendJobEnter(\\'' + esc(job.id) + '\\')">Signed in — save session</button>');
+    const label = job.type === 'login' ? 'Save session' : 'Signed in — save session';
+    const cls = job.type === 'login' && job.phase !== 'Already signed in' ? 'sm' : 'sm primary';
+    actions.push('<button type="button" data-stdin-btn="1" class="' + cls + '" onclick="sendJobEnter(\\'' + esc(job.id) + '\\')">' + label + '</button>');
   }
   if (isRun) {
     actions.push('<button type="button" class="sm danger-quiet" onclick="cancelJob(\\'' + esc(job.id) + '\\')">Cancel</button>');
@@ -939,8 +943,10 @@ function updateLiveJobDom(job) {
   if (!host) return;
 
   const existing = document.getElementById('jobBox_' + job.id);
+  const stdinBtn = existing?.querySelector('[data-stdin-btn]');
   if (!existing || existing.getAttribute('data-status') !== job.status ||
-      (job.type === 'login' && (!job.allowStdin || job.phase === 'Finishing sign-in') && existing.querySelector('button.primary'))) {
+      (job.type === 'login' && (!job.allowStdin || job.phase === 'Finishing sign-in') && stdinBtn) ||
+      (job.type === 'login' && job.phase === 'Already signed in' && stdinBtn && !stdinBtn.classList.contains('primary'))) {
     host.innerHTML = renderJobCardHtml(job);
     const freshPre = document.getElementById('jobLogPre_' + job.id);
     if (freshPre) freshPre.scrollTop = freshPre.scrollHeight;
@@ -1191,7 +1197,7 @@ function applyState(data, force = false) {
     if (force) render();
     return;
   }
-  if (appState.busy?.kind !== data.busy?.kind || appState.library?.leagueAt !== data.library?.leagueAt) force = true;
+  if (appState.busy?.kind !== data.busy?.kind || appState.library?.leagueAt !== data.library?.leagueAt || appState.library?.blackbearAt !== data.library?.blackbearAt) force = true;
   if (data.downloadsDir && data.downloadsDir !== appState.downloadsDir) {
     clearGameViews();
     force = true;
@@ -1267,6 +1273,26 @@ window.startQuickDownload = async function(target, headed = false, prepare = tru
   }
 };
 
+window.refreshGames = async function(automatic = false) {
+  try {
+    if (!automatic) showGlobalAlert('');
+    const result = await apiPost('/api/refresh-games', { automatic });
+    if (result.skipped) return;
+    await fetchState();
+    if (!automatic) {
+      if (result.leagueOk && result.blackbearOk) {
+        showGlobalAlert('Games refreshed.', 'ok');
+      } else if (result.blackbearOk) {
+        showGlobalAlert('Games refreshed from BlackBear TV (league schedule unavailable).', 'ok');
+      } else {
+        showGlobalAlert('League games refreshed, but BlackBear TV couldn’t sync: ' + result.blackbearError, 'warn');
+      }
+    }
+  } catch (err) {
+    showGlobalAlert(automatic ? 'Showing saved games. ' + err.message : err.message, automatic ? 'warn' : 'err');
+  }
+};
+
 window.syncBlackBearGames = async function(automatic = false) {
   try {
     if (!automatic) showGlobalAlert('');
@@ -1282,7 +1308,7 @@ window.syncBlackBearGames = async function(automatic = false) {
 window.refreshSiteGames = async function() {
   try {
     const result = await apiPost('/api/refresh-site-games', {});
-    if (!result.ok) throw new Error('League games unavailable. Try Sync BlackBear TV.');
+    if (!result.ok) throw new Error('League games unavailable. Try Refresh games.');
     await fetchState();
     showGlobalAlert('Game list refreshed', 'ok');
   } catch (err) {
@@ -1318,7 +1344,7 @@ function welcomePage(team) {
       '<label class="field">Your team<select id="quickStartTeamSel"><option value="">Choose a team</option>' + options + '</select></label>' +
       '<button class="primary" onclick="saveQuickStartTeam()">Continue</button>';
   } else if (stage === 2) {
-    body = '<h1>Connect BlackBear TV</h1><p>Sign in using the new window. Return here and save your session so Studio can download your games.</p>' +
+    body = '<h1>Connect BlackBear TV</h1><p>Sign in to BlackBear TV in the window that opens. Studio will save your session and continue automatically.</p>' +
       '<div id="setupJobHost">' + renderJobCardHtml(findJobForSetup()) + '</div>' +
       '<button class="primary" onclick="startQuickBbLogin()" ' + busy + '>Sign in to BlackBear TV</button>' +
       '<button onclick="welcomeStep=3;renderDashboard()" ' + busy + '>Do this later</button>';
@@ -1435,13 +1461,14 @@ function renderDashboard() {
     '<button class="sm" data-watch="' + esc(g.watchUrl) + '" onclick="startQuickDownload(this.dataset.watch)" ' + busy + '>' +
     ICONS.download + 'Download &amp; prepare</button></div>');
   const lastSync = appState.library?.blackbearAt;
-  const syncLabel = lastSync ? ' · BlackBear updated ' + new Date(lastSync).toLocaleString('en-US', { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' }) : '';
+  const lastUpdated = Math.max(lastSync || 0, appState.library?.leagueAt || 0);
+  const syncLabel = lastUpdated ? ' · Updated ' + new Date(lastUpdated).toLocaleString('en-US', { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' }) : '';
   view.innerHTML = '<section class="home"><div class="section-head"><div><div class="eyebrow">Game library</div><h1>' + esc(team || 'My games') +
     '</h1></div><div class="library-tools"><input id="librarySearch" type="search" aria-label="Search by team, date or game ID" placeholder="Search by team, date or game ID" value="' + esc(libraryQuery) + '" oninput="searchLibrary(this.value)">' +
     '<button class="sm" onclick="openAppFolder()">Open videos folder</button></div></div>' +
     (appState.library?.warning ? '<div class="notice warn">' + esc(appState.library.warning) + '</div>' : '') +
-    (appState.siteGamesError && appState.library?.leagueAt ? '<div class="notice warn">League offline. Showing the last saved schedule.</div>' : '') +
-    (!signedIn ? '<div class="notice warn">Sign in to BlackBear TV to download games. <button class="sm" onclick="startBbLogin();goHash(&quot;#/setup&quot;)" ' + busy + '>Sign in</button></div>' : '') +
+    (appState.siteGamesError && appState.library?.leagueAt ? '<div class="notice warn">League schedule offline. Showing the last saved list.</div>' : '') +
+    (!signedIn ? '<div class="notice warn">Sign in to BlackBear TV to download games. <button class="sm" onclick="startBbLogin(true)" ' + busy + '>Sign in</button></div>' : '') +
     (featured ? localRow(featured,true) : '') +
     '<form class="game-entry" onsubmit="submitGame(event)">' +
       '<div class="row-flex"><input required id="newGameInput" aria-label="BlackBear TV link or game ID" placeholder="Paste a BlackBear TV game link or ID" value="' + esc(gameLink) + '" oninput="gameLink=this.value">' +
@@ -1449,11 +1476,10 @@ function renderDashboard() {
       '<details class="sub" ontoggle="manualOptions.expanded=this.open"><summary>Download options</summary><div class="row-flex"><label class="chk"><input type="checkbox" id="prepareGame" onchange="manualOptions.prepare=this.checked"> Find periods and goals after download</label>' +
       '<label class="chk"><input type="checkbox" id="chkNewHeaded" onchange="manualOptions.headed=this.checked"> Show browser during download</label></div></details></form>' +
     '<section class="section"><div class="section-head"><h2>Available games</h2><div class="row-flex source-controls">' +
-      '<button class="sm" onclick="refreshSiteGames()" ' + busy + '>Refresh league games</button>' +
-      '<button class="sm" onclick="syncBlackBearGames()" ' + (syncBusy ? 'disabled' : busy) + '>' + (syncBusy ? 'Syncing…' : 'Sync BlackBear TV') + '</button></div></div>' +
+      '<button class="sm" onclick="refreshGames()" ' + (syncBusy ? 'disabled' : busy) + '>' + (syncBusy ? 'Refreshing…' : 'Refresh games') + '</button></div></div>' +
     '<div class="section-head"><span class="sub">' + esc(team && !showAllGames ? team : 'All teams') + ' · ' + available.length + ' available' + esc(syncLabel) + '</span>' +
       (team || (!searching && all.length > 5) ? '<button class="sm" onclick="showAllGames=!showAllGames;renderDashboard()">' + (showAllGames ? (team ? 'Show my team' : 'Show fewer') : 'Show all games') + '</button>' : '') + '</div>' +
-    (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (searching ? 'No available games match this search.' : appState.siteGamesError && !all.length ? 'League games are unavailable. Sync BlackBear TV or paste a link above.' : 'No new games here. Try syncing BlackBear TV or paste a link above.') + '</p>') +
+    (rows ? '<div class="card card-flush">' + rows + '</div>' : '<p>' + (searching ? 'No available games match this search.' : appState.siteGamesError && !all.length ? 'No saved games found. Click Refresh games or paste a link above.' : 'No new games here. Try Refresh games or paste a link above.') + '</p>') +
     '</section>' +
     (local.length ? '<section id="myGames"><h2>My games</h2><div class="card card-flush">' + groupedGames(local.slice(0,showAllLocal || searching ? local.length : 5),g=>localRow(g,false)) + '</div>' +
       (!searching && local.length > 5 ? '<button class="sm more" onclick="showAllLocal=!showAllLocal;renderDashboard()">' + (showAllLocal ? 'Show fewer' : 'View all saved games') + '</button>' : '') + '</section>' : '') + '</section>';
@@ -1468,7 +1494,7 @@ function renderDashboard() {
   loadThumbnails();
   if (checkOnOpen && signedIn && !isStudioBusy()) {
     checkOnOpen = false;
-    if (!lastSync || Date.now() - lastSync > 6 * 3600000) window.syncBlackBearGames(true);
+    if (!lastSync || Date.now() - lastSync > 6 * 3600000) window.refreshGames(true);
   }
 }
 
@@ -2378,12 +2404,13 @@ window.installYtClient = async function(input) {
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
-window.startBbLogin = async function() {
+window.startBbLogin = async function(openSettings = false) {
   try {
     const d = await apiPost('/api/setup/login', {});
     acceptJob(d.job);
     updateTopBar();
-    render();
+    if (openSettings) goHash('#/setup');
+    else render();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 

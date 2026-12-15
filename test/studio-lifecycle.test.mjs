@@ -832,3 +832,130 @@ test('Manual BlackBear sync blocks folder changes and jobs, then exposes only sa
   failure = new Error('api_key=secret');
   assert.doesNotMatch(await (await post('sync-blackbear')).text(), /secret/);
 });
+
+test('Unified /api/refresh-games handles combined success, partial failure, busy state, and automatic mode', async t => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-refresh-all-'));
+  const downloadsDir = path.join(rootDir, 'downloads');
+  fs.mkdirSync(downloadsDir);
+  const jobManager = createControlledJobManager();
+
+  let leagueFail = false;
+  let bbMode = 'ok';
+  let bbGate = null;
+  let autoAborted = false;
+
+  const studio = await startStudioServer({
+    rootDir,
+    downloadsDir,
+    jobManager,
+    port: 0,
+    openInBrowser: false,
+    fetchImpl: async () => {
+      if (leagueFail) throw new Error('league down');
+      return Response.json({
+        schema: 'games-v1',
+        season: 4,
+        games: [{ away: 'Whalers', home: 'Reapers', date: '2026-12-08', num: 12, blackbearId: 701 }],
+      });
+    },
+    syncBlackBearImpl: async (signal) => {
+      signal?.addEventListener('abort', () => { autoAborted = true; }, { once: true });
+      if (bbGate) await bbGate.promise;
+      if (bbMode === 'safe-err') throw new BlackBearSyncError('Install Edge or Chrome to sync BlackBear TV.');
+      if (bbMode === 'secret-err') throw new Error('api_key=top-secret-token');
+      return [{ away: 'Black Squadron', home: 'Reapers', date: '2026-12-09', start: Date.now(), blackbearId: 702 }];
+    },
+  });
+  t.after(async () => {
+    bbGate?.resolve();
+    await studio.close();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  const post = (route, body = {}) => fetch(studio.url + 'api/' + route, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token },
+    body: JSON.stringify(body),
+  });
+
+  // 1. Combined manual refresh updates both sources.
+  const bothRes = await post('refresh-games');
+  assert.equal(bothRes.status, 200);
+  const both = await bothRes.json();
+  assert.equal(both.ok, true);
+  assert.equal(both.leagueOk, true);
+  assert.equal(both.blackbearOk, true);
+  assert.equal(both.count, 1);
+
+  // 2. League offline + BlackBear succeeds -> 200 with blackbearOk=true.
+  leagueFail = true;
+  const bbOnlyRes = await post('refresh-games');
+  assert.equal(bbOnlyRes.status, 200);
+  const bbOnly = await bbOnlyRes.json();
+  assert.equal(bbOnly.leagueOk, false);
+  assert.equal(bbOnly.blackbearOk, true);
+
+  // 3. League succeeds + BlackBear fails -> 200 with safe message (never leaks secret).
+  leagueFail = false;
+  bbMode = 'safe-err';
+  const leagueOnlyRes = await post('refresh-games');
+  assert.equal(leagueOnlyRes.status, 200);
+  const leagueOnly = await leagueOnlyRes.json();
+  assert.equal(leagueOnly.leagueOk, true);
+  assert.equal(leagueOnly.blackbearOk, false);
+  assert.equal(leagueOnly.blackbearError, 'Install Edge or Chrome to sync BlackBear TV.');
+
+  bbMode = 'secret-err';
+  const maskedText = await (await post('refresh-games')).text();
+  assert.doesNotMatch(maskedText, /top-secret-token/);
+
+  // 4. Both fail -> 502.
+  leagueFail = true;
+  bbMode = 'safe-err';
+  const bothFailRes = await post('refresh-games');
+  assert.equal(bothFailRes.status, 502);
+
+  // 5. Concurrent manual refresh blocks jobs with 409, while automatic mode allows downloads and skips duplicates.
+  leagueFail = false;
+  bbMode = 'ok';
+  bbGate = createDeferred();
+  const manualPending = post('refresh-games');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal((await post('games/download', { target: '701' })).status, 409);
+  assert.deepEqual(await (await post('refresh-games', { automatic: true })).json(), { ok: true, skipped: true });
+  bbGate.resolve();
+  assert.equal((await manualPending).status, 200);
+
+  // 6. Fresh cache skips automatic refresh until server restarts on an empty/stale cache; close aborts background sync.
+  assert.deepEqual(await (await post('refresh-games', { automatic: true })).json(), { ok: true, skipped: true });
+  // Simulate closing while an automatic refresh is active in a fresh studio instance with stale cache.
+  const staleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-refresh-abort-'));
+  const abortGate = createDeferred();
+  const studio2 = await startStudioServer({
+    rootDir: staleRoot,
+    port: 0,
+    openInBrowser: false,
+    fetchImpl: async () => Response.json({ schema: 'games-v1', season: 4, games: [] }),
+    syncBlackBearImpl: async (signal) => {
+      signal?.addEventListener('abort', () => { autoAborted = true; abortGate.resolve(); }, { once: true });
+      await abortGate.promise;
+      return [];
+    },
+  });
+  t.after(async () => {
+    abortGate.resolve();
+    await studio2.close();
+    fs.rmSync(staleRoot, { recursive: true, force: true });
+  });
+  autoAborted = false;
+  const bg = fetch(studio2.url + 'api/refresh-games', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio2.token },
+    body: JSON.stringify({ automatic: true }),
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(studio2.isBusy(), false);
+  await studio2.close();
+  assert.equal(autoAborted, true);
+  await bg.catch(() => {});
+});

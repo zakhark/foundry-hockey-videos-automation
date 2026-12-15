@@ -47,18 +47,126 @@ function extractWatchId(url) {
   return match ? match[1] : `game-${Date.now()}`;
 }
 
-async function waitForLogin(context) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+export function isBlackBearAuthSuccessResponse(url, method, status) {
+  let u;
   try {
-    await new Promise(resolve => {
-      context.once('close', resolve);
-      rl.question('Press Enter here once you are logged in (or close the browser)...\n', resolve);
-    });
-  } finally {
-    rl.close();
-    // On Windows the parent's open stdin pipe can otherwise keep this job alive.
-    process.stdin.unref?.();
+    u = new URL(url);
+  } catch {
+    return null;
   }
+  if (u.protocol !== 'https:' && u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') {
+    return null;
+  }
+  const m = String(method || '').toUpperCase();
+  if (
+    m === 'POST' &&
+    status >= 200 &&
+    status < 300 &&
+    /\/api\/(?:v\d+\/)?auth\/(?:login|social(?:\/[^/]+)?|register|add_session)$/i.test(u.pathname)
+  ) {
+    return 'login';
+  }
+  if (m === 'GET' && status >= 200 && status < 300 && /\/api\/(?:auth-check|profile|user\/access)$/i.test(u.pathname)) {
+    return 'auth-check-ok';
+  }
+  if (m === 'GET' && (status === 401 || status === 403) && /\/api\/auth-check$/i.test(u.pathname)) {
+    return 'auth-check-unauth';
+  }
+  return null;
+}
+
+export async function waitForLogin(
+  context,
+  { page = null, settleMs = 1500, input = process.stdin, output = process.stdout, log = console.log } = {}
+) {
+  const rl = readline.createInterface({ input, output });
+  const attachedPages = new Set();
+  let sawUnauthenticated = false;
+  let alreadyAuthenticated = false;
+  let finished = false;
+  let settleTimer = null;
+
+  let resolveLogin;
+  const promise = new Promise((resolve) => {
+    resolveLogin = resolve;
+  });
+
+  const onResponse = (res) => {
+    if (finished) return;
+    const url = typeof res?.url === 'function' ? res.url() : res?.url;
+    const status = typeof res?.status === 'function' ? res.status() : res?.status;
+    const req = typeof res?.request === 'function' ? res.request() : res?.request;
+    const method = typeof req?.method === 'function' ? req.method() : req?.method || 'GET';
+    const signal = isBlackBearAuthSuccessResponse(url, method, Number(status));
+    if (!signal) return;
+    if (signal === 'auth-check-unauth') {
+      sawUnauthenticated = true;
+      return;
+    }
+    if (signal === 'login' || (signal === 'auth-check-ok' && sawUnauthenticated)) {
+      if (!settleTimer) {
+        log('Sign-in detected! Saving session...');
+        settleTimer = setTimeout(() => finish('auto'), settleMs);
+      }
+      return;
+    }
+    if (signal === 'auth-check-ok' && !alreadyAuthenticated) {
+      alreadyAuthenticated = true;
+      log(
+        'Existing BlackBear TV session detected. Close the browser or click Save session to keep it, or sign out to switch accounts.'
+      );
+    }
+  };
+
+  const attachPage = (p) => {
+    if (!p || attachedPages.has(p) || typeof p.on !== 'function') return;
+    attachedPages.add(p);
+    p.on('response', onResponse);
+  };
+
+  const onContextClose = () => finish('closed');
+
+  function finish(reason) {
+    if (finished) return;
+    finished = true;
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+    if (typeof context?.off === 'function') {
+      context.off('page', attachPage);
+      context.off('close', onContextClose);
+    } else if (typeof context?.removeListener === 'function') {
+      context.removeListener('page', attachPage);
+      context.removeListener('close', onContextClose);
+    }
+    for (const p of attachedPages) {
+      if (typeof p.off === 'function') p.off('response', onResponse);
+      else if (typeof p.removeListener === 'function') p.removeListener('response', onResponse);
+    }
+    attachedPages.clear();
+    rl.close();
+    if (input === process.stdin) {
+      process.stdin.unref?.();
+    }
+    resolveLogin({ reason });
+  }
+
+  attachPage(page);
+  for (const existing of context?.pages?.() || []) {
+    attachPage(existing);
+  }
+  if (typeof context?.on === 'function') {
+    context.on('page', attachPage);
+    context.on('close', onContextClose);
+  }
+
+  rl.question(
+    'Sign in to blackbearsports.tv in the browser window (or press Enter here / close the browser to finish)...\n',
+    () => finish('stdin')
+  );
+
+  return promise;
 }
 
 function isPreRoll(url) {
@@ -139,11 +247,16 @@ async function runLogin() {
   });
 
   const page = context.pages()[0] || (await context.newPage());
-  await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
-
-  console.log('\nLog in to blackbearsports.tv in the browser window.');
-  await waitForLogin(context);
-  await context.close().catch(() => {});
+  console.log(
+    '\nLog in to blackbearsports.tv in the browser window. Studio will detect sign-in and save your session automatically.'
+  );
+  const loginPromise = waitForLogin(context, { page });
+  try {
+    await page.goto(`${BASE_URL}/login`, { waitUntil: 'domcontentloaded' });
+    await loginPromise;
+  } finally {
+    await context.close().catch(() => {});
+  }
   console.log('Session saved.');
 }
 
@@ -438,7 +551,10 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+if (isCliEntry) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

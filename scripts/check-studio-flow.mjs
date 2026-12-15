@@ -103,13 +103,13 @@ try {
   const profile = path.join(rootDir, '.auth', 'browser-profile');
   fs.mkdirSync(profile, { recursive: true });
   fs.writeFileSync(path.join(profile, 'fixture'), '');
-  await click('Signed in — save session');
+  await click('Save session');
   await page.waitForSelector('#setupVideosDir');
   await click('Show my games');
   await page.waitForSelector('[data-watch]');
   assert.match(await page.locator('.game-row').first().innerText(), /Whalers/);
   assert.equal(await page.locator('[data-watch]').count(), 1);
-  await page.locator('#activeJobPill').filter({ hasText: 'Syncing BlackBear TV' }).waitFor();
+  await page.locator('#activeJobPill').filter({ hasText: 'Refreshing games' }).waitFor();
   await page.locator('#navSetup').click();
   await page.waitForSelector('#pickVideosFolderBtn:disabled');
   assert.equal(await page.locator('#btnShutdown').isEnabled(), true);
@@ -126,8 +126,8 @@ try {
   if (await page.inputValue('#setupVideosDir') !== 'unsaved folder choice') regressions.push('sync reset folder');
   if (await page.inputValue('#setupTeamSel') !== 'Reapers') regressions.push('sync reset team');
   await page.locator('#navGames').click();
-  await click('Sync BlackBear TV');
-  await page.getByText(/BlackBear TV found/).waitFor();
+  await click('Refresh games');
+  await page.getByText(/Games refreshed/).waitFor();
   await click('Show all games');
   assert.equal(await page.locator('[data-watch]').count(), 7);
   assert.equal(await page.locator('.new-badge').count(), 1);

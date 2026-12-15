@@ -120,18 +120,21 @@ export function parseProgressFromLine(jobType, rawLine, context = {}) {
       const pct = Math.max(0, Math.min(99, Number(upMatch[1])));
       return { pct, phase: 'Uploading to YouTube', detail: upMatch[2] || `${pct}%` };
     }
-    const urlMatch = line.match(/Done!\s*Video URL:\s*(https:\/\/\S+)/i);
-    if (urlMatch) {
+    if (/Done!\s*Video URL:\s*(https:\/\/\S+)/i.test(line)) {
+      const urlMatch = line.match(/Done!\s*Video URL:\s*(https:\/\/\S+)/i);
       return { pct: 100, phase: 'Upload complete', detail: urlMatch[1], youtubeUrl: urlMatch[1] };
     }
     return null;
   }
 
   if (jobType === 'login' || jobType === 'yt-auth') {
-    if (/Log in to blackbearsports\.tv|Press Enter here/i.test(line)) {
-      return { pct: 50, phase: 'Waiting for browser sign-in', detail: line };
+    if (/Log in to blackbearsports\.tv|Sign in to blackbearsports\.tv|Press Enter here/i.test(line)) {
+      return { pct: 50, phase: 'Waiting for sign-in', detail: line };
     }
-    if (/Session saved|authorization complete|Saved refresh token/i.test(line)) {
+    if (/Existing BlackBear TV session detected/i.test(line)) {
+      return { pct: 75, phase: 'Already signed in', detail: line };
+    }
+    if (/Sign-in detected|Session saved|authorization complete|Saved refresh token/i.test(line)) {
       if (jobType === 'login') return { pct: 95, phase: 'Finishing sign-in', detail: line };
       return { pct: 100, phase: 'Authorization saved', detail: line };
     }

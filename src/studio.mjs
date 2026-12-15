@@ -62,6 +62,8 @@ import {
   scanSingleGame,
 } from './studio-jobs.mjs';
 import { buildStudioHtml } from './studio-ui.mjs';
+import { readConfiguredAiProviders } from './ai-providers.mjs';
+import { tryResolveBinary } from './ffmpeg.mjs';
 
 const ROOT_DIR = APP_ROOT_DIR;
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
@@ -386,6 +388,7 @@ export async function startStudioServer({
     annotationsPath: path.join(currentDownloadsDir, `${id}.annotations.json`),
     analyticsJsonPath: path.join(currentDownloadsDir, `${id}.analytics.json`),
     analyticsHtmlPath: path.join(currentDownloadsDir, `${id}.analytics.html`),
+    boxscorePath: path.join(currentDownloadsDir, `${id}.boxscore.json`),
   });
 
   const getAnalyticsSignature = (id) => {
@@ -416,7 +419,7 @@ export async function startStudioServer({
   };
 
   const getBusyState = () => {
-    if (syncingBlackBear && !backgroundSync) return { busy: true, kind: 'sync', label: 'Syncing BlackBear TV' };
+    if (syncingBlackBear && !backgroundSync) return { busy: true, kind: 'sync', label: 'Refreshing games' };
     if (isUpdateInProgress()) {
       return {
         busy: true,
@@ -432,7 +435,7 @@ export async function startStudioServer({
         label: active?.label || 'Working',
       };
     }
-    if (backgroundSync) return { busy: false, kind: 'sync', label: 'Syncing BlackBear TV' };
+    if (backgroundSync) return { busy: false, kind: 'sync', label: 'Refreshing games' };
     return { busy: false, kind: null, label: 'Ready' };
   };
 
@@ -1718,13 +1721,13 @@ export async function startStudioServer({
         return;
       }
 
-      if (pathname === '/api/sync-blackbear') {
-        if (body.automatic && (syncingBlackBear || getBusyState().busy)) {
+      const runGameSync = async (res, automatic, task) => {
+        if (automatic && (syncingBlackBear || getBusyState().busy)) {
           sendJson(res, 200, { ok: true, skipped: true });
           return;
         }
         if (!ensureJobIdle(res, true)) return;
-        if (body.automatic) {
+        if (automatic) {
           const recent = Date.now() - (library.blackbear?.at || 0) < 6 * 3600000;
           if (recent || Date.now() - lastAutoAttempt < 15 * 60000) {
             sendJson(res, 200, { ok: true, skipped: true });
@@ -1737,17 +1740,60 @@ export async function startStudioServer({
         try {
           syncStatusAndIdle();
           broadcastSse('state', buildAppState());
-          const blackBearGames = await syncBlackBearImpl(backgroundSync?.signal);
-          library.update('blackbear', blackBearGames);
-          sendJson(res, 200, { ok: true, count: blackBearGames.length });
-        } catch (err) {
-          sendJson(res, 502, { error: err instanceof BlackBearSyncError ? err.message : 'Could not sync BlackBear TV. Check your connection and browser, or paste a game link.' });
+          await task(backgroundSync?.signal);
         } finally {
           syncingBlackBear = false;
           backgroundSync = null;
           syncStatusAndIdle();
           broadcastSse('state', buildAppState());
         }
+      };
+
+      if (pathname === '/api/refresh-games') {
+        await runGameSync(res, Boolean(body.automatic), async (signal) => {
+          const [leagueRes, bbRes] = await Promise.allSettled([
+            refreshSiteGames(),
+            syncBlackBearImpl(signal),
+          ]);
+          const leagueOk = Boolean(leagueRes.status === 'fulfilled' && leagueRes.value?.ok);
+          let blackbearOk = false;
+          let count = 0;
+          let blackbearError = '';
+          if (bbRes.status === 'fulfilled') {
+            const blackBearGames = bbRes.value;
+            library.update('blackbear', blackBearGames);
+            blackbearOk = true;
+            count = blackBearGames.length;
+          } else {
+            blackbearError = bbRes.reason instanceof BlackBearSyncError
+              ? bbRes.reason.message
+              : 'Could not sync BlackBear TV. Check your connection and browser, or paste a game link.';
+          }
+          if (!leagueOk && !blackbearOk) {
+            sendJson(res, 502, { ok: false, leagueOk: false, blackbearOk: false, error: blackbearError });
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            leagueOk,
+            blackbearOk,
+            count,
+            ...(blackbearError ? { blackbearError } : {}),
+          });
+        });
+        return;
+      }
+
+      if (pathname === '/api/sync-blackbear') {
+        await runGameSync(res, Boolean(body.automatic), async (signal) => {
+          try {
+            const blackBearGames = await syncBlackBearImpl(signal);
+            library.update('blackbear', blackBearGames);
+            sendJson(res, 200, { ok: true, count: blackBearGames.length });
+          } catch (err) {
+            sendJson(res, 502, { error: err instanceof BlackBearSyncError ? err.message : 'Could not sync BlackBear TV. Check your connection and browser, or paste a game link.' });
+          }
+        });
         return;
       }
 

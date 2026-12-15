@@ -1665,7 +1665,7 @@ npx playwright install chromium</pre>
           <ul class="clean">
             <li>Launch <strong>Foundry Hockey Studio</strong> via your Desktop shortcut (Windows) or <code translate="no">npm start</code> (source), then open the <strong>Settings</strong> tab to check binary health and FFmpeg <code translate="no">drawtext</code> support.</li>
             <li>Select your default <strong>Team</strong> (<code translate="no">TEAM_NAME</code> in <code translate="no">.env</code>) and optionally set a custom <strong>Videos folder</strong> (<code translate="no">VIDEOS_DIR</code>) using <strong>Browse…</strong>, <strong>Reset</strong>, and <strong>Save changes</strong>; click <strong>Open Videos Folder</strong> (here or in the system tray) anytime to view files.</li>
-            <li>Click <strong>Open BlackBear login</strong> once to sign in and store cookies in <code translate="no">.auth/browser-profile/</code>.</li>
+            <li>Click <strong>Open BlackBear login</strong> once to sign in — Studio detects the sign-in automatically and saves cookies in <code translate="no">.auth/browser-profile/</code> (or click <strong>Save session</strong> / close the browser manually).</li>
             <li><em>Optional (for API upload only):</em> Under <strong>YouTube OAuth (optional)</strong>, select your Google OAuth Desktop client JSON file and click <strong>Authorize YouTube</strong> — or skip OAuth completely and use <strong>Upload in browser</strong> in Stage 4B.</li>
             <li><em>Optional:</em> Configure Gemini, OpenRouter, or Z.ai keys in <code translate="no">.auth/ai.json</code> for AI fallback and goal tagging.</li>
           </ul>
@@ -1755,8 +1755,7 @@ npm run yt-auth</pre>
               <li>Select a game name under <strong>Available games</strong> to open the Download step. Choose <strong>Download &amp; prepare</strong> to download a game and find periods and goals automatically.</li>
               <li>Paste a BlackBear link or ID above the list and select <strong>Add game</strong>. For a download only, clear the checkbox under <strong>Download options</strong>.</li>
               <li>Search by opponent, month, date or game ID. Choose <strong>Show all games</strong> to include other teams. After the first sync, a <strong>New</strong> badge marks games found in the past seven days.</li>
-              <li>Studio saves both schedules between sessions. If you’re signed in, opening Games refreshes BlackBear listings that are at least six hours old. Choose <strong>Sync BlackBear TV</strong> to check both rinks now (up to 180 days and 300 events per rink).</li>
-              <li>Choose <strong>Refresh league games</strong> to update league IDs for advanced stats. Downloads work without a league ID. For a published game, choose <strong>Watch on YouTube</strong>.</li>
+              <li>Studio saves both schedules between sessions. If you’re signed in, opening Games refreshes listings when the last check is at least six hours old. Choose <strong>Refresh games</strong> to update the league schedule and both BlackBear rinks now (up to 180 days and 300 events per rink). Downloads work without a league ID. For a published game, choose <strong>Watch on YouTube</strong>.</li>
               <li>Each saved game tracks <strong>Downloaded</strong>, <strong>Edited</strong> and <strong>Uploaded</strong>. If opening a game stalls, Studio retries once after five seconds. Select <strong>Reload game</strong> to retry immediately.</li>
             </ul>
           </div>

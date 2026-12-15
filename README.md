@@ -151,7 +151,7 @@ npm start
 
 **Games** groups games by month. Search by team, date (for example, `2026-12-08` or `December`) or game ID. Available games default to your team. Choose **Show all games** to search other teams. Downloaded games show a video thumbnail. For published games, choose **Watch on YouTube**.
 
-Studio keeps a local copy of both schedules. When you open Games with a saved BlackBear login, Studio checks Jersey Shore and Howell if the last successful sync was at least six hours ago. **Sync BlackBear TV** checks immediately (up to 180 days and 300 events per rink). After the initial sync, newly discovered games show **New** for seven days. **Refresh league games** updates the league IDs used by advanced stats. You can download without a league ID.
+Studio keeps a local copy of both schedules. When you open Games with a saved BlackBear login, Studio refreshes listings if the last BlackBear check was at least six hours ago. **Refresh games** updates both the league schedule and BlackBear TV (past 180 days at Jersey Shore and Howell, up to 300 events per rink). After the initial sync, newly discovered games show **New** for seven days. You can download without a league ID.
 
 **Continue where you left off** is a shortcut to the active or most recently updated unfinished game. The same game stays in **My games**. The progress bar tracks **Downloaded**, **Edited** and **Uploaded** for each saved game. Select a saved game’s name to open step 1 or use its action button to resume. To add a game, paste a BlackBear link or ID above **Available games**. Under **Download options**, uncheck **Find periods and goals after download** for a download only. Automatic preparation leaves existing edit plans intact.
 
@@ -339,7 +339,7 @@ npm run analytics -- --export-v1 downloads/110413-validated.analytics.json --tea
 - **Windows SmartScreen says "Windows protected your PC":** Click **More info → Run anyway** when launching the installer (the open-source Windows installer is not code-signed yet).
 - **Changed Videos folder (`VIDEOS_DIR`) and older games disappeared from the list:** Existing files remain in your previous Videos folder and are not moved automatically. Move the files manually into the new folder (or click **Reset** + **Save changes** to switch back).
 - **`npm run analytics` says analysis plan not found:** Generate `<id>.plan.json` first with `npm run process -- downloads/<id>.mp4 --analyze-only`.
-- **BlackBear sign-in** — After signing in, choose **Signed in — save session** in Studio. Wait for the browser to close and Studio to continue. **Browser profile saved** means a profile exists on disk. BlackBear may still require you to sign in again if the session has expired.
+- **BlackBear sign-in** — Once you sign in inside the browser window, Studio detects the sign-in and saves your session automatically. If you're already signed in or Studio doesn't advance right away, click **Save session** or close the browser window. **Browser profile saved** means a profile exists on disk. BlackBear may still require you to sign in again if the session has expired.
 - **Download finds no stream / login expired:** Run `npm run login` again to refresh your `blackbearsports.tv` session, or run `npm run download -- <url> --headed` to see what the player is doing.
 - **YouTube `Error 403: access_denied`:** Make sure your Google account is listed under **Google Auth Platform → Audience → Test users** in Google Cloud Console.
 - **Need to adjust a cut or goal timestamp:** Edit `downloads/<id>.plan.json`, then re-run:

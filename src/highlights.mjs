@@ -4,9 +4,12 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   detectHardwareVideoEncoder,
+  hasDrawtextFilter,
   probeVideo,
   resolveBinary,
+  resolveDrawtextFontOption,
   runCommand,
+  tryResolveBinary,
 } from './ffmpeg.mjs';
 import { getVideoEncoderArgs } from './process.mjs';
 import { loadEnvFile, readConfiguredAiProviders } from './ai-providers.mjs';
@@ -25,10 +28,16 @@ export const DEFAULT_HIGHLIGHT_SETTINGS = {
   replayLeadSec: 2.5,
   replayTailSec: 1.5,
   replaySpeed: 0.5,
+  replayBadge: true,
+  replayStinger: true,
   sirenEnabled: true,
   sirenFile: '',
   sirenVolume: 0.55,
+  hornSmartDuck: true,
   rinkAudioDuck: 0.28,
+  defaultGoalCommOffsetSec: -1.5,
+  defaultMomentCommOffsetSec: -0.5,
+  analyzeClipsWithAi: true,
   commentaryMode: 'duo', // 'duo' | 'solo' | 'none'
   playByPlayVoice: 'Fenrir',
   colorVoice: 'Charon',
@@ -75,10 +84,15 @@ const USAGE_TEXT =
   '  --replay-lead <sec>              Seconds before moment for slow-mo replay (default: 2.5)\n' +
   '  --replay-tail <sec>              Seconds after moment for slow-mo replay (default: 1.5)\n' +
   '  --replay-speed <num>             Replay playback speed 0.25..1.0 (default: 0.5)\n' +
+  '  --no-replay-badge                Hide subtle corner REPLAY pill on slow-mo segments\n' +
+  '  --no-replay-stinger              Disable subtle broadcast whoosh entering slow-mo replay\n' +
+  '  --no-video-analysis              Skip attaching low-fps video clips during AI script generation\n' +
   '  --design-voices                  Design custom NHL-style Gemini TTS voices before rendering\n' +
   '  --no-siren                       Disable the goal horn on your team\'s goals\n' +
   '  --siren-file <path>              Custom goal horn/siren audio file (.wav/.mp3)\n' +
   '  --upscale <1080p|1440p|4k>       Upscale highlight output resolution\n' +
+  '  --short <momentId>               Export a single moment as a 9:16 vertical Short MP4\n' +
+  '  --chapters-out <path>            Write YouTube chapters .txt to a custom path\n' +
   '  --out <path>                     Custom output .mp4 path\n' +
   '  --keep-temp                      Keep intermediate clips in .tmp-highlights\n' +
   '  --no-hwaccel                     Force software libx264 encoding\n' +
@@ -130,10 +144,16 @@ export function normalizeHighlightSettings(raw = {}) {
     replayLeadSec: clampNum(src.replayLeadSec, 0.5, 10, DEFAULT_HIGHLIGHT_SETTINGS.replayLeadSec),
     replayTailSec: clampNum(src.replayTailSec, 0.5, 10, DEFAULT_HIGHLIGHT_SETTINGS.replayTailSec),
     replaySpeed: clampNum(src.replaySpeed, 0.25, 1.0, DEFAULT_HIGHLIGHT_SETTINGS.replaySpeed),
+    replayBadge: src.replayBadge !== false,
+    replayStinger: src.replayStinger !== false,
     sirenEnabled: src.sirenEnabled !== false,
     sirenFile: typeof src.sirenFile === 'string' ? src.sirenFile.trim() : '',
     sirenVolume: clampNum(src.sirenVolume, 0.05, 1.5, DEFAULT_HIGHLIGHT_SETTINGS.sirenVolume),
+    hornSmartDuck: src.hornSmartDuck !== false,
     rinkAudioDuck: clampNum(src.rinkAudioDuck, 0.05, 1.0, DEFAULT_HIGHLIGHT_SETTINGS.rinkAudioDuck),
+    defaultGoalCommOffsetSec: clampNum(src.defaultGoalCommOffsetSec, -6, 4, DEFAULT_HIGHLIGHT_SETTINGS.defaultGoalCommOffsetSec),
+    defaultMomentCommOffsetSec: clampNum(src.defaultMomentCommOffsetSec, -6, 4, DEFAULT_HIGHLIGHT_SETTINGS.defaultMomentCommOffsetSec),
+    analyzeClipsWithAi: src.analyzeClipsWithAi !== false,
     commentaryMode: mode,
     playByPlayVoice: String(src.playByPlayVoice || DEFAULT_HIGHLIGHT_SETTINGS.playByPlayVoice).trim() || DEFAULT_HIGHLIGHT_SETTINGS.playByPlayVoice,
     colorVoice: String(src.colorVoice || DEFAULT_HIGHLIGHT_SETTINGS.colorVoice).trim() || DEFAULT_HIGHLIGHT_SETTINGS.colorVoice,
@@ -285,6 +305,7 @@ export function buildInitialHighlightsProject({
       note: goalType ? `${goalType} goal` : '',
       leadSec: normalizedSettings.clipLeadSec,
       tailSec: normalizedSettings.clipTailSec,
+      commOffsetSec: normalizedSettings.defaultGoalCommOffsetSec,
       siren: isOurs,
       replay: normalizedSettings.replayEnabled,
     };
@@ -352,6 +373,9 @@ export function syncMomentsFromPlan(existingProject, plan = {}, meta = null, box
       note: prev?.note ?? (goalType ? `${goalType} goal` : ''),
       leadSec: clampNum(prev?.leadSec, 2, 25, settings.clipLeadSec),
       tailSec: clampNum(prev?.tailSec, 1, 20, settings.clipTailSec),
+      commOffsetSec: Number.isFinite(Number(prev?.commOffsetSec))
+        ? clampNum(prev.commOffsetSec, -6, 4, settings.defaultGoalCommOffsetSec)
+        : settings.defaultGoalCommOffsetSec,
       siren: prev && typeof prev.siren === 'boolean' ? prev.siren : isOurs,
       replay: prev && typeof prev.replay === 'boolean' ? prev.replay : settings.replayEnabled,
     };
@@ -1025,11 +1049,191 @@ function parseJsonFromLlmText(rawText) {
   }
 }
 
+export function enrichTimelineMomentsContext(timeline, { meta = null, boxscore = null, analytics = null } = {}) {
+  const result = new Map();
+  const scoringSummary = Array.isArray(meta?.scoringSummary) ? meta.scoringSummary : [];
+  const analyticsGoals = Array.isArray(analytics?.goals) ? analytics.goals : [];
+
+  const playerStatsMap = new Map();
+  for (const side of ['away', 'home']) {
+    for (const pl of boxscore?.[side]?.players || []) {
+      const nameKey = String(pl?.name || '').trim().toLowerCase();
+      if (!nameKey) continue;
+      playerStatsMap.set(nameKey, {
+        goals: Number(pl.goals) || 0,
+        assists: Number(pl.assists) || 0,
+        points: Number(pl.points) || (Number(pl.goals) || 0) + (Number(pl.assists) || 0),
+        pim: Number(pl.pim) || 0,
+        sog: Number(pl.sog) || 0,
+      });
+    }
+  }
+
+  const goalCountsByPlayer = new Map();
+  let goalOrdinal = 0;
+
+  for (const item of timeline || []) {
+    if (item?.kind !== 'moment' || !item.moment) continue;
+    const m = item.moment;
+    const isGoal = m.type === 'goal';
+    if (isGoal) goalOrdinal++;
+
+    const playerName = String(m.player || '').trim();
+    const playerLower = playerName.toLowerCase();
+    const teamKey = normalizeLeagueTeamName(m.team || '').toLowerCase();
+
+    let playerGoalNumberInGame = null;
+    let milestone = '';
+    if (isGoal && playerLower) {
+      const countKey = `${teamKey}|${playerLower}`;
+      playerGoalNumberInGame = (goalCountsByPlayer.get(countKey) || 0) + 1;
+      goalCountsByPlayer.set(countKey, playerGoalNumberInGame);
+      if (playerGoalNumberInGame === 2) milestone = '2nd goal of the game (hat-trick watch)';
+      else if (playerGoalNumberInGame === 3) milestone = 'HAT TRICK!';
+      else if (playerGoalNumberInGame >= 4) milestone = `${playerGoalNumberInGame}th goal of the game!`;
+    }
+
+    let matchedAnalyticsGoal = null;
+    if (isGoal && analyticsGoals.length > 0) {
+      let bestDist = Infinity;
+      for (const ag of analyticsGoals) {
+        const agTime = Number(ag?.rawTime);
+        if (Number.isFinite(agTime)) {
+          const dist = Math.abs(agTime - Number(m.rawTime));
+          if (dist <= 6 && dist < bestDist) {
+            bestDist = dist;
+            matchedAnalyticsGoal = ag;
+          }
+        }
+      }
+      if (!matchedAnalyticsGoal && goalOrdinal > 0 && analyticsGoals[goalOrdinal - 1]) {
+        const candidate = analyticsGoals[goalOrdinal - 1];
+        const candScorer = String(candidate?.scorer?.name || candidate?.scorer || '').trim().toLowerCase();
+        if (!playerLower || !candScorer || candScorer === playerLower) {
+          matchedAnalyticsGoal = candidate;
+        }
+      }
+    }
+
+    const assists = [];
+    if (matchedAnalyticsGoal?.primaryAssist?.name) assists.push(String(matchedAnalyticsGoal.primaryAssist.name).trim());
+    if (matchedAnalyticsGoal?.secondaryAssist?.name) assists.push(String(matchedAnalyticsGoal.secondaryAssist.name).trim());
+    if (assists.length === 0 && isGoal) {
+      const summaryMatch =
+        scoringSummary.find(
+          (s) =>
+            s &&
+            ((playerLower && String(s.scorer || '').trim().toLowerCase() === playerLower) ||
+              (m.clockTime && String(s.clockTime || '').trim() === String(m.clockTime || '').trim()))
+        ) || (goalOrdinal > 0 ? scoringSummary[goalOrdinal - 1] : null);
+      if (summaryMatch) {
+        if (Array.isArray(summaryMatch.assists)) {
+          for (const a of summaryMatch.assists) {
+            const s = String(typeof a === 'string' ? a : a?.name || '').trim();
+            if (s) assists.push(s);
+          }
+        } else {
+          if (summaryMatch.assist1) assists.push(String(summaryMatch.assist1).trim());
+          if (summaryMatch.assist2) assists.push(String(summaryMatch.assist2).trim());
+        }
+      }
+    }
+
+    const uniqueAssists = [...new Set(assists.filter(Boolean))];
+    const playerStats = playerLower ? playerStatsMap.get(playerLower) || null : null;
+
+    result.set(item.id, {
+      playerGoalNumberInGame,
+      milestone,
+      assists: uniqueAssists,
+      shotType: matchedAnalyticsGoal?.shotType ? String(matchedAnalyticsGoal.shotType).trim() : '',
+      shotZone: matchedAnalyticsGoal?.shotZone ? String(matchedAnalyticsGoal.shotZone).trim() : '',
+      shotDistanceFt: Number.isFinite(Number(matchedAnalyticsGoal?.shotDistanceFt))
+        ? Number(matchedAnalyticsGoal.shotDistanceFt)
+        : null,
+      playerStats,
+    });
+  }
+
+  return result;
+}
+
+export async function extractMomentClipsForAi({
+  ffmpegBin,
+  videoPath,
+  timeline,
+  cacheDir,
+  maxTotalBytes = 12 * 1024 * 1024,
+} = {}) {
+  const clips = new Map();
+  if (!ffmpegBin || !videoPath || !fs.existsSync(videoPath)) return clips;
+  const moments = (timeline || []).filter((item) => item?.kind === 'moment' && item.moment);
+  if (moments.length === 0) return clips;
+
+  const aiClipsDir = path.join(cacheDir || path.dirname(videoPath), 'ai-clips');
+  fs.mkdirSync(aiClipsDir, { recursive: true });
+  const resolvedVideo = path.resolve(videoPath);
+  let totalBytes = 0;
+
+  for (const item of moments) {
+    const start = Number(Math.max(0, Number(item.moment.rawTime) - 4).toFixed(2));
+    const dur = 6;
+    const hash = crypto
+      .createHash('sha256')
+      .update(`${resolvedVideo}|${start}|${dur}|640x2fps`)
+      .digest('hex')
+      .slice(0, 12);
+    const clipFile = path.join(aiClipsDir, `clip-${hash}.mp4`);
+
+    if (!fs.existsSync(clipFile) || fs.statSync(clipFile).size < 1000) {
+      await runCommand(ffmpegBin, [
+        '-y',
+        '-ss',
+        String(start),
+        '-t',
+        String(dur),
+        '-i',
+        resolvedVideo,
+        '-an',
+        '-vf',
+        'scale=640:-2:force_original_aspect_ratio=decrease,fps=2',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-crf',
+        '32',
+        '-pix_fmt',
+        'yuv420p',
+        '-movflags',
+        '+faststart',
+        clipFile,
+      ]);
+    }
+
+    const buf = fs.readFileSync(clipFile);
+    if (totalBytes + buf.length > maxTotalBytes) break;
+    totalBytes += buf.length;
+    clips.set(item.id, {
+      base64: buf.toString('base64'),
+      mimeType: 'video/mp4',
+      bytes: buf.length,
+      clipFile,
+    });
+  }
+
+  return clips;
+}
+
 export async function generateCommentaryScript({
   project,
   plan = {},
   meta = null,
   boxscore = null,
+  analytics = null,
+  videoPath = '',
+  cacheDir = '',
+  ffmpegBin = null,
   rootDir = getDataDir(),
   fetchImpl = globalThis.fetch,
   timeoutMs = 60_000,
@@ -1043,6 +1247,8 @@ export async function generateCommentaryScript({
       generatedAt: new Date().toISOString(),
       provider: 'none',
       model: 'none',
+      usedVideoAnalysis: false,
+      analyzedClipsCount: 0,
       segments: timeline.map((item) => ({
         id: item.id,
         title: item.title,
@@ -1060,6 +1266,7 @@ export async function generateCommentaryScript({
   const spokenAway = toSpokenTeamName(project?.awayTeam || 'Away');
   const spokenHome = toSpokenTeamName(project?.homeTeam || 'Home');
   const spokenOur = toSpokenTeamName(project?.ourTeam || '');
+  const enrichmentMap = enrichTimelineMomentsContext(timeline, { meta, boxscore, analytics });
 
   const boxscoreSummary = boxscore
     ? {
@@ -1069,6 +1276,26 @@ export async function generateCommentaryScript({
         homeGoalies: (boxscore.home?.goalies || []).map((g) => ({ name: g.name, shots: g.shots, ga: g.ga, savePct: g.savePct })),
       }
     : null;
+
+  let clipMap = new Map();
+  const hasGoogleProvider = providers.some((p) => p.provider === 'google_ai_studio');
+  if (settings.analyzeClipsWithAi !== false && hasGoogleProvider && videoPath && fs.existsSync(videoPath)) {
+    const ffBin = ffmpegBin || tryResolveBinary('ffmpeg');
+    if (ffBin) {
+      try {
+        console.log('[highlights] Extracting video clips for AI script vision...');
+        clipMap = await extractMomentClipsForAi({
+          ffmpegBin: ffBin,
+          videoPath,
+          timeline,
+          cacheDir: cacheDir || path.dirname(videoPath),
+        });
+      } catch (err) {
+        console.warn(`[highlights] Video clip extraction failed; continuing with text-only brief: ${err.message}`);
+        clipMap = new Map();
+      }
+    }
+  }
 
   const brief = {
     date: project?.date || '',
@@ -1084,6 +1311,7 @@ export async function generateCommentaryScript({
     timelineSegments: timeline.map((item) => {
       if (item.kind === 'moment') {
         const m = item.moment;
+        const extra = enrichmentMap.get(item.id) || {};
         return {
           id: item.id,
           kind: m.type,
@@ -1094,10 +1322,18 @@ export async function generateCommentaryScript({
           jersey: m.jersey || '',
           goalType: m.goalType || '',
           clockTime: m.clockTime || '',
+          assists: extra.assists?.length ? extra.assists : undefined,
+          playerGoalNumberInGame: extra.playerGoalNumberInGame || undefined,
+          milestone: extra.milestone || undefined,
+          shotType: extra.shotType || undefined,
+          shotZone: extra.shotZone || undefined,
+          shotDistanceFt: extra.shotDistanceFt || undefined,
+          playerStats: extra.playerStats || undefined,
           note: m.note || '',
           scoreBefore: `${spokenAway} ${item.scoreBefore.away} - ${item.scoreBefore.home} ${spokenHome}`,
           scoreAfter: `${spokenAway} ${item.scoreAfter.away} - ${item.scoreAfter.home} ${spokenHome}`,
           hasReplay: Boolean(m.replay),
+          hasAttachedVideoClip: clipMap.has(item.id),
           title: item.title,
           subtitle: item.subtitle,
         };
@@ -1125,21 +1361,61 @@ export async function generateCommentaryScript({
     `1. ${speakerRule}\n` +
     `2. In spoken "text", ALWAYS use the spoken team names (e.g., "${spokenAway}", "${spokenHome}" — pronounce "Sk8Balls" as "Skateballs", never spell out "S-k-8"). Keep visual "title" and "subtitle" clean.\n` +
     `3. Sound like real hockey broadcasters — use staccato buildup, urgent momentum shifts, and real hockey terminology ("kept in at the blue line", "in the slot", "top shelf", "bar down", "five-hole", "on the doorstep", "odd-man rush", "D-zone coverage", "puck-watching", "traffic in front", "robbed with the pad", "board battle"). Avoid stiff robotic phrasing.\n` +
-    `4. Keep lines tight and punchy (~10-18 words for PlayByPlay, ~12-20 words for Color; 1-2 lines per segment) so they land cleanly.\n` +
-    `5. For "intro": open like a live broadcast — announce the matchup, standings/last-5 form and favorite vs underdog storyline from preGameContext, and what to watch early.\n` +
-    `6. For "goal": PlayByPlay builds the play into an energetic goal call ("Kept in at the line — feeds Lewis in the slot — HE SHOOTS, HE SCORES! Skateballs lead two to one!"). If hasReplay is true, let Color break down the replay naturally ("Watch that release...", "Look at the screen out front...").\n` +
-    `7. For "save", "shot", "penalty", "hit", "chance": deliver sharp hockey play-by-play + witty/insightful Color reaction matching the note/player.\n` +
-    `8. For "period-break": recap the period-end score and have Color give a realistic coaching adjustment for the next period (D-zone coverage, net-front battles, breakaway speed, staying out of the box).\n` +
-    `9. For "outro": wrap up the final score and storyline like a broadcast sign-off.\n` +
-    `10. Put ONLY short turn-level delivery cues in "style" (e.g. "explosive, urgent, rising pitch", "warm, amused, chuckling", "calm, sharp analytical pace") — never long bio paragraphs or voice traits. Use inline <short pause> sparingly.\n` +
-    `11. Return ONLY valid JSON matching the requested schema with one segment per id in timelineSegments, in exact order.`;
+    `4. When video clips are attached for a segment (hasAttachedVideoClip: true), describe what ACTUALLY happens visually on the ice (rush lane, breakaway, screen, rebound, glove/pad save, one-timer, corner battle, net-front scramble) instead of inventing details. Also weave in any provided shotType, shotZone, assists, goalType (PP/SH/EN), or player milestone ("second of the night", "hat trick!") when present.\n` +
+    `5. Keep lines tight and punchy (~10-18 words for PlayByPlay, ~12-20 words for Color; 1-2 lines per segment) so they land cleanly.\n` +
+    `6. For "intro": open like a live broadcast — announce the matchup, standings/last-5 form and favorite vs underdog storyline from preGameContext, and what to watch early.\n` +
+    `7. For "goal": PlayByPlay builds the play into an energetic goal call ("Kept in at the line — feeds Lewis in the slot — HE SHOOTS, HE SCORES! Skateballs lead two to one!"). If hasReplay is true, let Color break down the replay naturally ("Watch that release...", "Look at the screen out front...").\n` +
+    `8. For "save", "shot", "penalty", "hit", "chance": deliver sharp hockey play-by-play + witty/insightful Color reaction matching the clip, note, and player.\n` +
+    `9. For "period-break": recap the period-end score and have Color give a realistic coaching adjustment for the next period (D-zone coverage, net-front battles, breakaway speed, staying out of the box).\n` +
+    `10. For "outro": wrap up the final score and storyline like a broadcast sign-off.\n` +
+    `11. Put ONLY short turn-level delivery cues in "style" (e.g. "explosive, urgent, rising pitch", "warm, amused, chuckling", "calm, sharp analytical pace") — never long bio paragraphs or voice traits. Use inline <short pause> sparingly.\n` +
+    `12. Return ONLY valid JSON matching the requested schema with one segment per id in timelineSegments, in exact order.`;
 
   const promptText = `Generate the broadcast commentary script JSON for this game:\n${JSON.stringify(brief, null, 2)}`;
+  const multimodalInput =
+    clipMap.size > 0
+      ? [
+          { type: 'text', text: promptText },
+          ...[...clipMap.entries()].flatMap(([segId, clip]) => [
+            { type: 'text', text: `Video clip for segment "${segId}" (mute, 2 fps):` },
+            { type: 'video', data: clip.base64, mime_type: clip.mimeType },
+          ]),
+        ]
+      : null;
 
   let parsed = null;
   let usedProvider = '';
   let usedModel = '';
+  let usedVideoAnalysis = false;
   let lastError = null;
+
+  const callGeminiInteractions = async (model, apiKey, inputPayload, reqTimeoutMs) => {
+    const res = await fetchImpl('https://generativelanguage.googleapis.com/v1/interactions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        model,
+        system_instruction: systemInstruction,
+        input: inputPayload,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: SCRIPT_RESPONSE_SCHEMA,
+        },
+      }),
+      signal: AbortSignal.timeout(reqTimeoutMs),
+    });
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      throw new Error(`HTTP ${res.status}: ${errTxt.slice(0, 240)}`);
+    }
+    const json = await res.json();
+    const text = extractInteractionText(json);
+    return parseJsonFromLlmText(text);
+  };
 
   for (const prov of providers) {
     if (prov.provider === 'google_ai_studio') {
@@ -1148,34 +1424,23 @@ export async function generateCommentaryScript({
         .filter((m) => !/^gemini-(?:2\.5|2\.0|1\.5)-/i.test(m) && !/-tts\b/i.test(m));
       const models = [...new Set(candidateModels.length > 0 ? candidateModels : ['gemini-4-hydrogen'])];
       for (const model of models) {
-        try {
-          const res = await fetchImpl('https://generativelanguage.googleapis.com/v1/interactions', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': prov.apiKey,
-            },
-            body: JSON.stringify({
-              model,
-              system_instruction: systemInstruction,
-              input: promptText,
-              response_format: {
-                type: 'text',
-                mime_type: 'application/json',
-                schema: SCRIPT_RESPONSE_SCHEMA,
-              },
-            }),
-            signal: AbortSignal.timeout(timeoutMs),
-          });
-          if (!res.ok) {
-            const errTxt = await res.text().catch(() => '');
-            throw new Error(`HTTP ${res.status}: ${errTxt.slice(0, 240)}`);
+        if (multimodalInput) {
+          try {
+            parsed = await callGeminiInteractions(model, prov.apiKey, multimodalInput, Math.max(timeoutMs, 120_000));
+            usedProvider = prov.provider;
+            usedModel = model;
+            usedVideoAnalysis = true;
+            break;
+          } catch (err) {
+            lastError = err;
+            console.warn(`[highlights] Multimodal script call failed on ${model}; retrying text-only: ${err.message}`);
           }
-          const json = await res.json();
-          const text = extractInteractionText(json);
-          parsed = parseJsonFromLlmText(text);
+        }
+        try {
+          parsed = await callGeminiInteractions(model, prov.apiKey, promptText, timeoutMs);
           usedProvider = prov.provider;
           usedModel = model;
+          usedVideoAnalysis = false;
           break;
         } catch (err) {
           lastError = err;
@@ -1256,6 +1521,8 @@ export async function generateCommentaryScript({
     generatedAt: new Date().toISOString(),
     provider: usedProvider,
     model: usedModel,
+    usedVideoAnalysis: Boolean(usedVideoAnalysis),
+    analyzedClipsCount: usedVideoAnalysis ? clipMap.size : 0,
     segments: normalizedSegments,
   };
 }
@@ -1532,6 +1799,34 @@ export async function ensureGoalHornWav(ffmpegBin, outPath, customFile = '') {
   return outPath;
 }
 
+export async function ensureReplayStingerWav(ffmpegBin, outPath) {
+  if (fs.existsSync(outPath) && fs.statSync(outPath).size > 1000) {
+    return outPath;
+  }
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const expr =
+    '(0.35*sin(2*PI*(160+280*t)*t)+0.22*sin(2*PI*(320+420*t)*t))' +
+    '*sin(PI*min(1,max(0,t/0.48)))*sin(PI*min(1,max(0,t/0.48)))';
+  await runCommand(ffmpegBin, [
+    '-y',
+    '-f',
+    'lavfi',
+    '-i',
+    `aevalsrc='${expr}':s=48000:d=0.48`,
+    '-f',
+    'lavfi',
+    '-i',
+    'anoisesrc=c=pink:r=48000:a=0.18:d=0.48',
+    '-filter_complex',
+    '[1:a]highpass=f=450,lowpass=f=1800,afade=t=in:st=0:d=0.16,afade=t=out:st=0.22:d=0.26[whoosh];' +
+      '[0:a][whoosh]amix=inputs=2:duration=first:normalize=0,highpass=f=140,lowpass=f=2400,alimiter=limit=0.85,aformat=sample_fmts=s16:channel_layouts=stereo[out]',
+    '-map',
+    '[out]',
+    outPath,
+  ]);
+  return outPath;
+}
+
 function getTargetDimensions(srcWidth, srcHeight, upscale) {
   if (upscale && UPSCALE_DIMENSIONS[upscale]) {
     return UPSCALE_DIMENSIONS[upscale];
@@ -1554,20 +1849,117 @@ function buildAtempoChain(speed) {
   return filters.join(',');
 }
 
-function buildOverlayFilters({
+function buildReplayBadgeFilters(width, height, hasDrawtext) {
+  if (!hasDrawtext) return [];
+  const fontOpt = resolveDrawtextFontOption();
+  const s = Math.max(0.5, height / 720);
+  const pillW = Math.round(134 * s);
+  const pillH = Math.round(36 * s);
+  const padX = Math.round(28 * s);
+  const padY = Math.round(24 * s);
+  const pillX = Math.max(8, width - pillW - padX);
+  const pillY = padY;
+  const dotSize = Math.max(6, Math.round(10 * s));
+  const dotX = pillX + Math.round(12 * s);
+  const dotY = pillY + Math.round((pillH - dotSize) / 2);
+  const txtX = dotX + dotSize + Math.round(10 * s);
+  const txtY = pillY + Math.round((pillH - Math.round(18 * s)) / 2);
+  const fontSize = Math.max(12, Math.round(19 * s));
+  const prefix = fontOpt ? (fontOpt.endsWith(':') ? fontOpt : `${fontOpt}:`) : '';
+  return [
+    `drawbox=x=${pillX}:y=${pillY}:w=${pillW}:h=${pillH}:color=black@0.68:t=fill`,
+    `drawbox=x=${dotX}:y=${dotY}:w=${dotSize}:h=${dotSize}:color=#ef4444@0.95:t=fill`,
+    `drawtext=${prefix}text='REPLAY':fontcolor=white@0.96:fontsize=${fontSize}:x=${txtX}:y=${txtY}`,
+  ];
+}
+
+function buildVideoFramingFilters({
+  inputPad,
+  outputPad,
+  tag,
   width,
   height,
-  item,
+  fps,
+  speed = 1,
   clipDur,
+  item,
+  isReplay = false,
+  vertical = false,
+  replayBadge = false,
+  hasDrawtext = false,
 }) {
-  const filters = [
-    `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
-  ];
-  if (item.kind === 'outro' && clipDur > 2) {
-    const fadeSt = Number((clipDur - 1.5).toFixed(2));
-    filters.push(`fade=t=out:st=${fadeSt}:d=1.5`);
+  const speedFilter = speed !== 1 ? `setpts=(PTS-STARTPTS)/${speed},` : '';
+  const badgeFilters = isReplay && replayBadge ? buildReplayBadgeFilters(width, height, hasDrawtext) : [];
+  const outroFade = !vertical && item.kind === 'outro' && clipDur > 2 ? [`fade=t=out:st=${Number((clipDur - 1.5).toFixed(2))}:d=1.5`] : [];
+
+  if (vertical) {
+    const post = [...badgeFilters, `trim=duration=${clipDur},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p`].join(',');
+    return [
+      `${inputPad}${speedFilter}fps=${fps},setsar=1,split=2[bgsrc_${tag}][fgsrc_${tag}]`,
+      `[bgsrc_${tag}]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=24:3,eq=brightness=-0.16:saturation=0.85[bg_${tag}]`,
+      `[fgsrc_${tag}]crop=iw*0.80:ih:iw*0.10:0,scale=${width}:-2:flags=lanczos[fg_${tag}]`,
+      `[bg_${tag}][fg_${tag}]overlay=(W-w)/2:(H-h)/2,${post}${outputPad}`,
+    ];
   }
-  return filters.join(',');
+
+  const parts = [
+    `${speedFilter}fps=${fps}`,
+    `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
+    ...badgeFilters,
+    ...outroFade,
+    `trim=duration=${clipDur},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p`,
+  ];
+  return [`${inputPad}${parts.join(',')}${outputPad}`];
+}
+
+function buildHornFilter(inputIdx, hornDelayMs, settings, hasComm) {
+  const fullV = Number(settings.sirenVolume) || 0.55;
+  if (settings.hornSmartDuck !== false && hasComm) {
+    const duckedV = Number((fullV * 0.34).toFixed(3));
+    return (
+      `[${inputIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,` +
+      `volume='if(lt(t,0.85),${fullV},if(lt(t,1.35),${fullV}-(${fullV}-${duckedV})*(t-0.85)/0.5,${duckedV}))':eval=frame,` +
+      `adelay=${hornDelayMs}|${hornDelayMs}[horn]`
+    );
+  }
+  return `[${inputIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${fullV},adelay=${hornDelayMs}|${hornDelayMs}[horn]`;
+}
+
+export function buildHighlightChaptersText(timeline, clipDurations = [], fadeSec = 0) {
+  const lines = [];
+  let cursorSec = 0;
+  const effectiveFade = Number(fadeSec) >= 0.1 ? Number(fadeSec) : 0;
+
+  for (let i = 0; i < (timeline || []).length; i++) {
+    const item = timeline[i];
+    const ts = i === 0 ? '00:00' : formatClockSec(cursorSec);
+    let label = item.title || item.id;
+    if (item.kind === 'intro') {
+      label = 'Pre-Game Intro';
+    } else if (item.kind === 'period-break') {
+      label = item.title || `End of Period ${item.period}`;
+    } else if (item.kind === 'outro') {
+      label = 'Final Wrap-Up';
+    } else if (item.kind === 'moment' && item.moment) {
+      const m = item.moment;
+      if (m.type === 'goal') {
+        const teamPart = m.team ? `${m.team} ` : '';
+        const scorePart = item.scoreAfter ? `(${item.scoreAfter.away}-${item.scoreAfter.home})` : '';
+        const playerPart = m.player ? ` - ${m.player}` : '';
+        label = `Goal - ${teamPart}${scorePart}${playerPart}`.replace(/\s{2,}/g, ' ').trim();
+      } else {
+        const typeName = MOMENT_TYPE_LABELS[m.type] || 'Highlight';
+        const teamPart = m.team ? ` - ${m.team}` : '';
+        const playerPart = m.player ? ` - ${m.player}` : '';
+        label = `${typeName}${teamPart}${playerPart}`;
+      }
+    }
+    lines.push(`${ts} ${label}`);
+    const dur = Math.max(0, Number(clipDurations[i]) || 0);
+    cursorSec = Math.max(0, cursorSec + dur - (i < timeline.length - 1 ? effectiveFade : 0));
+  }
+
+  return lines.length > 0 ? lines.join('\n') + '\n' : '';
 }
 
 export function computeMomentAudioTiming({
@@ -1577,13 +1969,22 @@ export function computeMomentAudioTiming({
   commentaryDur = 0,
   fadeSec = 0,
   isGoal = false,
+  commOffsetSec = null,
   maxLiveDur = Infinity,
 }) {
   const hasComm = Number(commentaryDur) > 0;
+  const hasExplicitOffset =
+    commOffsetSec !== null &&
+    commOffsetSec !== undefined &&
+    commOffsetSec !== '' &&
+    Number.isFinite(Number(commOffsetSec));
+  const offsetSec = hasExplicitOffset
+    ? clampNum(commOffsetSec, -6, 4, isGoal ? -1.5 : 0)
+    : isGoal
+      ? -1.5
+      : 0;
   const idealCommStart = hasComm
-    ? isGoal
-      ? Number(Math.max(0.25, momentOffset - 1.5).toFixed(2))
-      : Number(momentOffset.toFixed(2))
+    ? Number(Math.max(0.25, momentOffset + offsetSec).toFixed(2))
     : 0.45;
   const neededTotalDur = hasComm ? idealCommStart + commentaryDur + 0.9 + fadeSec : baseLiveDur + replayNetDur;
   const rawLiveDur = Math.max(baseLiveDur, neededTotalDur - replayNetDur);
@@ -1604,6 +2005,10 @@ async function renderSingleHighlightClip({
   commentaryWav,
   commentaryDur,
   hornWav,
+  stingerWav = null,
+  hasDrawtext = false,
+  vertical = false,
+  faststart = false,
   settings,
   width,
   height,
@@ -1637,13 +2042,22 @@ async function renderSingleHighlightClip({
     const baseLiveDur = Math.max(3, baseEnd - actualStart);
     const maxLiveEnd = Number.isFinite(item.segEnd) ? Math.min(item.segEnd, maxVidEnd) : maxVidEnd;
     const maxLiveDur = Math.max(3, maxLiveEnd - actualStart);
+    const isGoal = item.moment?.type === 'goal';
+    const rawOffset = item.moment?.commOffsetSec;
+    const momentCommOffset =
+      rawOffset !== null && rawOffset !== undefined && rawOffset !== '' && Number.isFinite(Number(rawOffset))
+        ? Number(rawOffset)
+        : isGoal
+          ? settings.defaultGoalCommOffsetSec
+          : settings.defaultMomentCommOffsetSec;
     const { liveDur, totalDur, commStartSec } = computeMomentAudioTiming({
       momentOffset,
       baseLiveDur,
       replayNetDur,
       commentaryDur: hasComm ? commentaryDur : 0,
       fadeSec,
-      isGoal: item.moment?.type === 'goal',
+      isGoal,
+      commOffsetSec: momentCommOffset,
       maxLiveDur,
     });
 
@@ -1654,23 +2068,38 @@ async function renderSingleHighlightClip({
     args.push('-ss', String(actualStart), '-t', String(liveDur), '-i', inputPath);
     args.push('-ss', String(replaySrcStart), '-t', String(replaySrcDur), '-i', inputPath);
 
-    const vLiveChain = buildOverlayFilters({
-      width,
-      height,
-      item: updatedItem,
-      clipDur: liveDur,
-    });
-    const vReplayChain = buildOverlayFilters({
-      width,
-      height,
-      item: updatedItem,
-      clipDur: replayOutDur,
-    });
-
     const xfadeOffset = Math.max(0.2, Number((liveDur - replayXfade).toFixed(3)));
     filterParts.push(
-      `[0:v]fps=${fps},${vLiveChain},trim=duration=${liveDur},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[vlive]`,
-      `[1:v]setpts=(PTS-STARTPTS)/${rSpeed},fps=${fps},${vReplayChain},trim=duration=${replayOutDur},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[vreplay]`,
+      ...buildVideoFramingFilters({
+        inputPad: '[0:v]',
+        outputPad: '[vlive]',
+        tag: 'live',
+        width,
+        height,
+        fps,
+        speed: 1,
+        clipDur: liveDur,
+        item: updatedItem,
+        isReplay: false,
+        vertical,
+        replayBadge: settings.replayBadge !== false,
+        hasDrawtext,
+      }),
+      ...buildVideoFramingFilters({
+        inputPad: '[1:v]',
+        outputPad: '[vreplay]',
+        tag: 'rep',
+        width,
+        height,
+        fps,
+        speed: rSpeed,
+        clipDur: replayOutDur,
+        item: updatedItem,
+        isReplay: true,
+        vertical,
+        replayBadge: settings.replayBadge !== false,
+        hasDrawtext,
+      }),
       `[vlive][vreplay]xfade=transition=fade:duration=${replayXfade}:offset=${xfadeOffset}[vout]`
     );
 
@@ -1702,12 +2131,21 @@ async function renderSingleHighlightClip({
     }
     const hasHorn = Boolean(hornWav && settings.sirenEnabled && item.moment?.siren);
     if (hasHorn) {
-      const hornDelayMs = Math.round(Math.max(0.2, momentOffset + 0.25) * 1000);
+      const hornOffsetSec = settings.hornSmartDuck !== false && hasComm ? 0.15 : 0.25;
+      const hornDelayMs = Math.round(Math.max(0.15, momentOffset + hornOffsetSec) * 1000);
       args.push('-i', hornWav);
-      filterParts.push(
-        `[${nextInputIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${settings.sirenVolume},adelay=${hornDelayMs}|${hornDelayMs}[horn]`
-      );
+      filterParts.push(buildHornFilter(nextInputIdx, hornDelayMs, settings, hasComm));
       mixLabels.push('[horn]');
+      nextInputIdx++;
+    }
+    const hasStinger = Boolean(stingerWav && settings.replayStinger !== false);
+    if (hasStinger) {
+      const stingerDelayMs = Math.round(Math.max(0, xfadeOffset - 0.12) * 1000);
+      args.push('-i', stingerWav);
+      filterParts.push(
+        `[${nextInputIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.32,adelay=${stingerDelayMs}|${stingerDelayMs}[stinger]`
+      );
+      mixLabels.push('[stinger]');
       nextInputIdx++;
     }
 
@@ -1720,7 +2158,7 @@ async function renderSingleHighlightClip({
     const baseStart = Number(item.rawStart) || 0;
     const baseEnd = Number(item.rawEnd) || baseStart + 8;
     const maxVidEnd = Number.isFinite(videoDuration) && videoDuration > 0 ? videoDuration : baseEnd + 30;
-    const fadeOutSec = item.kind === 'outro' ? 1.5 : 0;
+    const fadeOutSec = !vertical && item.kind === 'outro' ? 1.5 : 0;
 
     let actualStart = baseStart;
     let clipDur = Math.max(3, baseEnd - baseStart);
@@ -1751,6 +2189,13 @@ async function renderSingleHighlightClip({
       const momentOffset = Number(Math.max(0.5, item.moment.rawTime - actualStart).toFixed(2));
       const baseLiveDur = Math.max(3, baseEnd - actualStart);
       const isGoal = item.moment?.type === 'goal';
+      const rawOffset = item.moment?.commOffsetSec;
+      const momentCommOffset =
+        rawOffset !== null && rawOffset !== undefined && rawOffset !== '' && Number.isFinite(Number(rawOffset))
+          ? Number(rawOffset)
+          : isGoal
+            ? settings.defaultGoalCommOffsetSec
+            : settings.defaultMomentCommOffsetSec;
       const initialTiming = computeMomentAudioTiming({
         momentOffset,
         baseLiveDur,
@@ -1758,6 +2203,7 @@ async function renderSingleHighlightClip({
         commentaryDur: hasComm ? commentaryDur : 0,
         fadeSec,
         isGoal,
+        commOffsetSec: momentCommOffset,
       });
       const needed = initialTiming.totalDur;
       let actualEnd = actualStart + needed;
@@ -1780,6 +2226,7 @@ async function renderSingleHighlightClip({
           commentaryDur,
           fadeSec,
           isGoal,
+          commOffsetSec: momentCommOffset,
           maxLiveDur: clipDur,
         }).commStartSec;
       }
@@ -1787,25 +2234,38 @@ async function renderSingleHighlightClip({
 
     args.push('-ss', String(actualStart), '-t', String(clipDur), '-i', inputPath);
 
-    const vChain = buildOverlayFilters({
-      width,
-      height,
-      item: updatedItem,
-      clipDur,
-    });
-    filterParts.push(`[0:v]fps=${fps},${vChain},trim=duration=${clipDur},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[vout]`);
+    filterParts.push(
+      ...buildVideoFramingFilters({
+        inputPad: '[0:v]',
+        outputPad: '[vout]',
+        tag: 'main',
+        width,
+        height,
+        fps,
+        speed: 1,
+        clipDur,
+        item: updatedItem,
+        isReplay: false,
+        vertical,
+        replayBadge: false,
+        hasDrawtext,
+      })
+    );
 
     const hasHorn = Boolean(hornWav && item.kind === 'moment' && settings.sirenEnabled && item.moment?.siren);
     const commDelayMs = Math.round(commStartSec * 1000);
     const commEndSec = Number((commStartSec + commentaryDur + 0.3).toFixed(2));
+    const introFadeIn = item.kind === 'intro' ? 'afade=t=in:st=0:d=0.6,' : '';
 
     if (hasComm) {
       filterParts.push(
-        `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:${clipDur},asetpts=PTS-STARTPTS,` +
+        `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:${clipDur},asetpts=PTS-STARTPTS,${introFadeIn}` +
           `volume='if(between(t,${commStartSec},${commEndSec}),${duckVal},0.92)':eval=frame[rink]`
       );
     } else {
-      filterParts.push(`[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:${clipDur},asetpts=PTS-STARTPTS[rink]`);
+      filterParts.push(
+        `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:${clipDur},asetpts=PTS-STARTPTS${introFadeIn ? ',' + introFadeIn.slice(0, -1) : ''}[rink]`
+      );
     }
 
     const mixLabels = ['[rink]'];
@@ -1819,17 +2279,16 @@ async function renderSingleHighlightClip({
       nextInputIdx++;
     }
     if (hasHorn) {
-      const hornDelayMs = Math.round(Math.max(0.2, updatedItem.momentOffset + 0.25) * 1000);
+      const hornOffsetSec = settings.hornSmartDuck !== false && hasComm ? 0.15 : 0.25;
+      const hornDelayMs = Math.round(Math.max(0.15, updatedItem.momentOffset + hornOffsetSec) * 1000);
       args.push('-i', hornWav);
-      filterParts.push(
-        `[${nextInputIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${settings.sirenVolume},adelay=${hornDelayMs}|${hornDelayMs}[horn]`
-      );
+      filterParts.push(buildHornFilter(nextInputIdx, hornDelayMs, settings, hasComm));
       mixLabels.push('[horn]');
       nextInputIdx++;
     }
 
     const outroFade =
-      item.kind === 'outro' && clipDur > 2 ? `,afade=t=out:st=${Number((clipDur - 1.5).toFixed(2))}:d=1.5` : '';
+      !vertical && item.kind === 'outro' && clipDur > 2 ? `,afade=t=out:st=${Number((clipDur - 1.5).toFixed(2))}:d=1.5` : '';
     if (mixLabels.length === 1) {
       filterParts.push(`[rink]alimiter=limit=0.95${outroFade}[aout]`);
     } else {
@@ -1846,7 +2305,7 @@ async function renderSingleHighlightClip({
       '[vout]',
       '-map',
       '[aout]',
-      ...getVideoEncoderArgs(enc, settings.upscale || null),
+      ...getVideoEncoderArgs(enc, vertical ? null : settings.upscale || null),
       '-c:a',
       'aac',
       '-b:a',
@@ -1855,6 +2314,7 @@ async function renderSingleHighlightClip({
       '48000',
       '-ac',
       '2',
+      ...(faststart ? ['-movflags', '+faststart'] : []),
       outClipPath,
     ];
     await runCommand(ffmpegBin, cmdArgs);
@@ -1880,6 +2340,7 @@ export async function renderHighlightsVideo({
   boxscore = null,
   project,
   outPath,
+  chaptersOutPath = null,
   tempDir,
   cacheDir,
   apiKey = '',
@@ -1902,6 +2363,7 @@ export async function renderHighlightsVideo({
   const fps = probeVideoFps(ffprobeBin, inputPath);
   const { width, height } = getTargetDimensions(probed.width, probed.height, settings.upscale);
   const hwEncoder = hwaccel ? detectHardwareVideoEncoder(ffmpegBin) : null;
+  const hasDrawtext = hasDrawtextFilter(ffmpegBin);
 
   const scriptSegs = new Map((project?.script?.segments || []).map((s) => [s.id, s]));
   const voiceMap = new Map();
@@ -1921,7 +2383,6 @@ export async function renderHighlightsVideo({
       console.log(msg);
       onProgress?.(msg);
       if (!apiKey && seg.lines.some((l) => l.text)) {
-        // Allow cache hits or skip if no key & no cache; synthesizeCommentarySegment checks cache first!
         try {
           const res = await synthesizeCommentarySegment({
             segment: seg,
@@ -1959,6 +2420,15 @@ export async function renderHighlightsVideo({
     hornWav = await ensureGoalHornWav(ffmpegBin, hornDest, settings.sirenFile);
   }
 
+  let stingerWav = null;
+  const needsStinger =
+    settings.replayStinger !== false &&
+    timeline.some((item) => item.kind === 'moment' && item.moment?.replay);
+  if (needsStinger) {
+    const stingerDest = path.join(cacheDir, 'replay-stinger.wav');
+    stingerWav = await ensureReplayStingerWav(ffmpegBin, stingerDest);
+  }
+
   const clipFiles = [];
   for (let i = 0; i < timeline.length; i++) {
     const item = timeline[i];
@@ -1976,6 +2446,8 @@ export async function renderHighlightsVideo({
       commentaryWav: comm.wavPath,
       commentaryDur: comm.durationSec || 0,
       hornWav,
+      stingerWav,
+      hasDrawtext,
       settings,
       width,
       height,
@@ -1986,14 +2458,17 @@ export async function renderHighlightsVideo({
     clipFiles.push(clipPath);
   }
 
+  const durations = clipFiles.map((f) => Math.max(1, probeVideo(ffprobeBin, f).duration));
+  const minDur = Math.min(...durations);
+  const fadeSec =
+    clipFiles.length > 1 && settings.transitionSec > 0
+      ? Math.min(settings.transitionSec, Number((minDur * 0.35).toFixed(2)))
+      : 0;
+
   console.log(`[highlights] Stitching ${clipFiles.length} clips into final highlight reel...`);
   if (clipFiles.length === 1) {
     fs.copyFileSync(clipFiles[0], outPath);
   } else {
-    const durations = clipFiles.map((f) => Math.max(1, probeVideo(ffprobeBin, f).duration));
-    const minDur = Math.min(...durations);
-    const fadeSec = settings.transitionSec > 0 ? Math.min(settings.transitionSec, Number((minDur * 0.35).toFixed(2))) : 0;
-
     const stitchArgs = ['-y'];
     const filterParts = [];
     clipFiles.forEach((f, idx) => {
@@ -2060,11 +2535,149 @@ export async function renderHighlightsVideo({
     }
   }
 
+  const chaptersDest = chaptersOutPath || outPath.replace(/\.mp4$/i, '.chapters.txt');
+  if (chaptersDest) {
+    const chaptersTxt = buildHighlightChaptersText(timeline, durations, fadeSec);
+    if (chaptersTxt) {
+      fs.mkdirSync(path.dirname(chaptersDest), { recursive: true });
+      fs.writeFileSync(chaptersDest, chaptersTxt, 'utf8');
+      console.log(`[highlights] Saved YouTube chapters -> ${chaptersDest}`);
+    }
+  }
+
   if (!keepTemp && fs.existsSync(tempDir)) {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 
   console.log(`Done! Highlight reel: ${outPath}`);
+  return outPath;
+}
+
+export async function renderVerticalShort({
+  ffmpegBin,
+  ffprobeBin,
+  inputPath,
+  plan,
+  meta = null,
+  boxscore = null,
+  project,
+  momentId,
+  outPath,
+  tempDir,
+  cacheDir,
+  apiKey = '',
+  fetchImpl = globalThis.fetch,
+  hwaccel = true,
+  keepTemp = false,
+  onProgress = null,
+} = {}) {
+  const settings = normalizeHighlightSettings(project?.settings);
+  const fullTimeline = buildHighlightTimeline(project, plan, meta, boxscore);
+  let item = fullTimeline.find((t) => t.kind === 'moment' && t.id === momentId);
+
+  if (!item) {
+    const rawM = (project?.moments || []).find((m) => m?.id === momentId);
+    if (!rawM) throw new Error(`Moment "${momentId}" not found in highlights project.`);
+    const leadSec = clampNum(rawM.leadSec, 2, 25, settings.clipLeadSec);
+    const tailSec = clampNum(rawM.tailSec, 1, 20, settings.clipTailSec);
+    item = {
+      id: rawM.id,
+      kind: 'moment',
+      moment: { ...rawM, leadSec, tailSec },
+      period: rawM.period || 1,
+      segStart: 0,
+      segEnd: undefined,
+      rawStart: Math.max(0, Number(rawM.rawTime) - leadSec),
+      rawEnd: Number(rawM.rawTime) + tailSec,
+      awayScore: 0,
+      homeScore: 0,
+      scoreBefore: { away: 0, home: 0 },
+      scoreAfter: { away: 0, home: 0 },
+      title: MOMENT_TYPE_LABELS[rawM.type] || 'HIGHLIGHT',
+      subtitle: rawM.player || rawM.note || '',
+    };
+  }
+
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.mkdirSync(cacheDir, { recursive: true });
+  if (tempDir) fs.mkdirSync(tempDir, { recursive: true });
+
+  const probed = probeVideo(ffprobeBin, inputPath);
+  const fps = probeVideoFps(ffprobeBin, inputPath);
+  const hwEncoder = hwaccel ? detectHardwareVideoEncoder(ffmpegBin) : null;
+  const hasDrawtext = hasDrawtextFilter(ffmpegBin);
+
+  let comm = { wavPath: null, durationSec: 0 };
+  if (settings.commentaryMode !== 'none') {
+    const scriptSegs = new Map((project?.script?.segments || []).map((s) => [s.id, s]));
+    const seg =
+      scriptSegs.get(item.id) && scriptSegs.get(item.id).lines?.length > 0
+        ? scriptSegs.get(item.id)
+        : buildFallbackSegmentScript(item, project, settings.commentaryMode);
+    if (seg.lines?.some((l) => l.text)) {
+      try {
+        const msg = `[highlights] Generating voiceover (1/1): ${item.id}`;
+        console.log(msg);
+        onProgress?.(msg);
+        comm = await synthesizeCommentarySegment({
+          segment: seg,
+          settings,
+          cacheDir,
+          apiKey,
+          fetchImpl,
+          ffprobeBin,
+        });
+      } catch (err) {
+        if (!apiKey) {
+          console.warn(`[highlights] Skipping voiceover for ${item.id}: ${err.message}`);
+        } else {
+          throw err;
+        }
+      }
+    }
+  }
+
+  let hornWav = null;
+  if (settings.sirenEnabled && item.moment?.siren) {
+    const hornDest = path.join(cacheDir, settings.sirenFile ? 'goal-horn-custom.wav' : 'goal-horn-synth.wav');
+    hornWav = await ensureGoalHornWav(ffmpegBin, hornDest, settings.sirenFile);
+  }
+
+  let stingerWav = null;
+  if (settings.replayStinger !== false && item.moment?.replay) {
+    stingerWav = await ensureReplayStingerWav(ffmpegBin, path.join(cacheDir, 'replay-stinger.wav'));
+  }
+
+  const msg = `[highlights] Rendering clip (1/1): 9:16 Short (${item.id})`;
+  console.log(msg);
+  onProgress?.(msg);
+
+  await renderSingleHighlightClip({
+    ffmpegBin,
+    inputPath,
+    videoDuration: probed.duration,
+    item,
+    scriptSeg: null,
+    commentaryWav: comm.wavPath,
+    commentaryDur: comm.durationSec || 0,
+    hornWav,
+    stingerWav,
+    hasDrawtext,
+    vertical: true,
+    faststart: true,
+    settings,
+    width: 1080,
+    height: 1920,
+    fps,
+    encoderName: hwEncoder,
+    outClipPath: outPath,
+  });
+
+  if (!keepTemp && tempDir && fs.existsSync(tempDir)) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+
+  console.log(`Done! Vertical short: ${outPath}`);
   return outPath;
 }
 
@@ -2082,10 +2695,15 @@ function parseArgs(argv) {
     replayLead: null,
     replayTail: null,
     replaySpeed: null,
+    noReplayBadge: false,
+    noReplayStinger: false,
+    noVideoAnalysis: false,
     designVoices: false,
     noSiren: false,
     sirenFile: null,
     upscale: null,
+    short: null,
+    chaptersOut: null,
     out: null,
     keepTemp: false,
     hwaccel: true,
@@ -2103,10 +2721,15 @@ function parseArgs(argv) {
     else if (a === '--replay-lead' && argv[i + 1]) args.replayLead = argv[++i];
     else if (a === '--replay-tail' && argv[i + 1]) args.replayTail = argv[++i];
     else if (a === '--replay-speed' && argv[i + 1]) args.replaySpeed = argv[++i];
+    else if (a === '--no-replay-badge') args.noReplayBadge = true;
+    else if (a === '--no-replay-stinger') args.noReplayStinger = true;
+    else if (a === '--no-video-analysis') args.noVideoAnalysis = true;
     else if (a === '--design-voices') args.designVoices = true;
     else if (a === '--no-siren') args.noSiren = true;
     else if (a === '--siren-file' && argv[i + 1]) args.sirenFile = argv[++i];
     else if (a === '--upscale' && argv[i + 1]) args.upscale = argv[++i];
+    else if (a === '--short' && argv[i + 1]) args.short = argv[++i];
+    else if (a === '--chapters-out' && argv[i + 1]) args.chaptersOut = argv[++i];
     else if (a === '--out' && argv[i + 1]) args.out = argv[++i];
     else if (a === '--keep-temp') args.keepTemp = true;
     else if (a === '--no-hwaccel') args.hwaccel = false;
@@ -2134,6 +2757,7 @@ export function resolveTargetPaths(target, downloadsDir) {
     planPath: path.join(dir, `${id}.plan.json`),
     metaPath: path.join(dir, `${id}.meta.json`),
     boxscorePath: path.join(dir, `${id}.boxscore.json`),
+    analyticsJsonPath: path.join(dir, `${id}.analytics.json`),
     highlightsJsonPath: path.join(dir, `${id}.highlights.json`),
     highlightsVideoPath: path.join(dir, `${id}.highlights.mp4`),
   };
@@ -2162,6 +2786,7 @@ async function main() {
 
   const meta = readJsonSafe(paths.metaPath, null);
   const boxscore = readJsonSafe(paths.boxscorePath, null);
+  const analytics = readJsonSafe(paths.analyticsJsonPath, null);
   let project = readJsonSafe(paths.highlightsJsonPath, null);
 
   if (!project) {
@@ -2184,10 +2809,15 @@ async function main() {
   if (args.replayLead !== null) project.settings.replayLeadSec = Number(args.replayLead);
   if (args.replayTail !== null) project.settings.replayTailSec = Number(args.replayTail);
   if (args.replaySpeed !== null) project.settings.replaySpeed = Number(args.replaySpeed);
+  if (args.noReplayBadge) project.settings.replayBadge = false;
+  if (args.noReplayStinger) project.settings.replayStinger = false;
+  if (args.noVideoAnalysis) project.settings.analyzeClipsWithAi = false;
   if (args.noSiren) project.settings.sirenEnabled = false;
   if (args.sirenFile) project.settings.sirenFile = args.sirenFile;
   if (args.upscale) project.settings.upscale = args.upscale;
   project.settings = normalizeHighlightSettings(project.settings);
+
+  const cacheDir = path.join(paths.dir, '.tmp-highlights', paths.id);
 
   if (args.designVoices) {
     const providers = readConfiguredAiProviders({ rootDir });
@@ -2227,7 +2857,16 @@ async function main() {
     const hasExistingScript = Array.isArray(project.script?.segments) && project.script.segments.length > 0;
     if (args.scriptOnly || !hasExistingScript) {
       console.log('[highlights] Writing commentary script...');
-      project.script = await generateCommentaryScript({ project, plan, meta, boxscore, rootDir });
+      project.script = await generateCommentaryScript({
+        project,
+        plan,
+        meta,
+        boxscore,
+        analytics,
+        videoPath: paths.videoPath,
+        cacheDir,
+        rootDir,
+      });
       project.updatedAt = new Date().toISOString();
       fs.writeFileSync(paths.highlightsJsonPath, JSON.stringify(project, null, 2) + '\n', 'utf8');
       console.log(`Saved commentary script (${project.script.segments.length} segments) -> ${paths.highlightsJsonPath}`);
@@ -2241,9 +2880,32 @@ async function main() {
   const providers = readConfiguredAiProviders({ rootDir });
   const geminiKey = providers.find((p) => p.provider === 'google_ai_studio')?.apiKey || '';
 
-  const cacheDir = path.join(paths.dir, '.tmp-highlights', paths.id);
   const tempDir = path.join(cacheDir, `run-${Date.now()}`);
+
+  if (args.short) {
+    const safeMomentId = String(args.short).replace(/[^A-Za-z0-9_-]/g, '_');
+    const shortOutPath = args.out ? path.resolve(args.out) : path.join(paths.dir, `${paths.id}.short-${safeMomentId}.mp4`);
+    await renderVerticalShort({
+      ffmpegBin,
+      ffprobeBin,
+      inputPath: paths.videoPath,
+      plan,
+      meta,
+      boxscore,
+      project,
+      momentId: args.short,
+      outPath: shortOutPath,
+      tempDir,
+      cacheDir,
+      apiKey: geminiKey,
+      hwaccel: args.hwaccel,
+      keepTemp: args.keepTemp,
+    });
+    return;
+  }
+
   const outPath = args.out ? path.resolve(args.out) : paths.highlightsVideoPath;
+  const chaptersOutPath = args.chaptersOut ? path.resolve(args.chaptersOut) : null;
 
   await renderHighlightsVideo({
     ffmpegBin,
@@ -2254,6 +2916,7 @@ async function main() {
     boxscore,
     project,
     outPath,
+    chaptersOutPath,
     tempDir,
     cacheDir,
     apiKey: geminiKey,

@@ -10,6 +10,8 @@ export function buildHighlightsHtml({
   videoKind = 'raw',
   hasHighlightsVideo = false,
   highlightsVideoSizeMb = 0,
+  highlightsChaptersText = '',
+  shorts = [],
   studioToken = '',
   aiConfigured = false,
   geminiTtsConfigured = false,
@@ -44,6 +46,8 @@ export function buildHighlightsHtml({
     highlightsVideoUrl: `/api/games/${encodeURIComponent(id)}/video?kind=highlights`,
     hasHighlightsVideo: Boolean(hasHighlightsVideo),
     highlightsVideoSizeMb: Number(highlightsVideoSizeMb) || 0,
+    highlightsChaptersText: String(highlightsChaptersText || ''),
+    shorts: Array.isArray(shorts) ? shorts : [],
     duration: Number(plan?.duration) || 3600,
     segments: Array.isArray(plan?.segments) ? plan.segments : [],
     summary,
@@ -428,13 +432,14 @@ let segmentPreviewUrls = {};
 let highlightsVideoVersion = Date.now();
 
 function releaseHighlightPreviewVideo() {
-  const v = document.getElementById('highlightPreviewVideo');
-  if (!v) return;
-  try {
-    v.pause();
-    v.removeAttribute('src');
-    v.load();
-  } catch {}
+  const els = document.querySelectorAll('#highlightPreviewVideo, .short-preview-video');
+  els.forEach((v) => {
+    try {
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    } catch {}
+  });
 }
 
 const video = document.getElementById('gameVideo');
@@ -547,15 +552,17 @@ function renderMomentsList() {
         '<div class="row">' +
           '<label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-2)"><input type="checkbox" class="m-siren" ' + (m.siren ? 'checked' : '') + ' /> Horn</label>' +
           '<label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-2)"><input type="checkbox" class="m-replay" ' + (m.replay ? 'checked' : '') + ' /> Replay</label>' +
+          '<button type="button" class="sm m-short" ' + (activeJob ? 'disabled' : '') + ' title="Export as 9:16 vertical Short / Reel">9:16 Short</button>' +
           (m.source !== 'plan' ? '<button type="button" class="sm danger m-del">Remove</button>' : '') +
         '</div>' +
       '</div>' +
       '<div class="grid-3">' +
         '<label class="field">Team<input type="text" class="m-team" value="' + esc(m.team || '') + '" /></label>' +
         '<label class="field">Player<input type="text" class="m-player" value="' + esc(m.player || '') + '" list="rosterDatalist" /></label>' +
-        '<div class="grid-2">' +
+        '<div class="grid-3">' +
           '<label class="field">Lead (s)<input type="number" class="m-lead" min="2" max="25" value="' + esc(m.leadSec ?? 8) + '" /></label>' +
           '<label class="field">Tail (s)<input type="number" class="m-tail" min="1" max="20" value="' + esc(m.tailSec ?? 5) + '" /></label>' +
+          '<label class="field" title="Commentary start relative to moment (T-1.5 = starts 1.5s before)">Voice (s)<input type="number" class="m-comm-offset" step="0.25" min="-6" max="4" value="' + esc(m.commOffsetSec ?? (isGoal ? -1.5 : -0.5)) + '" /></label>' +
         '</div>' +
       '</div>' +
       '<label class="field">Commentary cue / note<input type="text" class="m-note" value="' + esc(m.note || '') + '" placeholder="Optional play detail for commentator" /></label>' +
@@ -573,7 +580,13 @@ function renderMomentsList() {
     card.querySelector('.m-player').addEventListener('input', (e) => { m.player = e.target.value; setDirty(true); });
     card.querySelector('.m-lead').addEventListener('change', (e) => { m.leadSec = Number(e.target.value) || 8; setDirty(true); });
     card.querySelector('.m-tail').addEventListener('change', (e) => { m.tailSec = Number(e.target.value) || 5; setDirty(true); });
+    card.querySelector('.m-comm-offset').addEventListener('change', (e) => {
+      const v = Number(e.target.value);
+      m.commOffsetSec = Number.isFinite(v) ? v : (isGoal ? -1.5 : -0.5);
+      setDirty(true);
+    });
     card.querySelector('.m-note').addEventListener('input', (e) => { m.note = e.target.value; setDirty(true); });
+    card.querySelector('.m-short')?.addEventListener('click', () => exportVerticalShort(m.id));
     card.querySelector('.m-del')?.addEventListener('click', () => { project.moments.splice(idx, 1); setDirty(true); renderMomentsList(); });
   });
 
@@ -631,6 +644,14 @@ function syncSetupInputsToProject() {
   if (repSpeedEl) s.replaySpeed = Number(repSpeedEl.value) || 0.5;
   const upEl = document.getElementById('setUpscale');
   if (upEl) s.upscale = upEl.value;
+  const analyzeChk = document.getElementById('setAnalyzeClips');
+  if (analyzeChk) s.analyzeClipsWithAi = analyzeChk.checked;
+  const badgeChk = document.getElementById('setReplayBadge');
+  if (badgeChk) s.replayBadge = badgeChk.checked;
+  const stingerChk = document.getElementById('setReplayStinger');
+  if (stingerChk) s.replayStinger = stingerChk.checked;
+  const smartDuckChk = document.getElementById('setHornSmartDuck');
+  if (smartDuckChk) s.hornSmartDuck = smartDuckChk.checked;
 }
 
 function renderTabBody() {
@@ -693,6 +714,7 @@ function renderTabBody() {
         '<span class="sub">Want authentic NHL-style voices? Create custom Gemini voices once &amp; reuse across games.</span>' +
         '<button type="button" id="btnDesignVoices" ' + (!BOOT.geminiTtsConfigured ? 'disabled title="Configure Google AI Studio API key in Settings"' : '') + '>' + (dv.playByPlay?.id ? 'Redesign Hockey Broadcast Voices' : 'Design Hockey Broadcast Voices') + '</button>' +
       '</div>' +
+      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setAnalyzeClips" ' + (s.analyzeClipsWithAi !== false ? 'checked' : '') + ' /> Analyze moment video clips with Gemini when writing script (accurate shot &amp; save descriptions)</label>' +
       (dv.playByPlay?.sampleFile || dv.color?.sampleFile
         ? '<div class="grid-2">' +
             (dv.playByPlay?.sampleFile ? '<div><div class="sub">Play-by-Play sample</div><audio controls style="width:100%;height:30px" src="/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/voice-sample/' + esc(dv.playByPlay.sampleFile) + '"></audio></div>' : '<div></div>') +
@@ -709,6 +731,10 @@ function renderTabBody() {
         '<label class="field">Replay tail (s)<input type="number" id="setReplayTail" step="0.5" min="0.5" max="10" value="' + esc(s.replayTailSec ?? 1.5) + '" /></label>' +
         '<label class="field">Replay speed<select id="setReplaySpeed">' + repSpeedOpts + '</select></label>' +
       '</div>' +
+      '<div class="grid-2">' +
+        '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setReplayBadge" ' + (s.replayBadge !== false ? 'checked' : '') + ' /> Show subtle REPLAY badge during slow-mo</label>' +
+        '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setReplayStinger" ' + (s.replayStinger !== false ? 'checked' : '') + ' /> Play broadcast whoosh entering replay</label>' +
+      '</div>' +
       '<hr style="border:none;border-top:1px solid var(--hairline);width:100%" />' +
       '<div class="grid-2">' +
         '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setSirenEnabled" ' + (s.sirenEnabled !== false ? 'checked' : '') + ' /> Play goal horn for our team&apos;s goals</label>' +
@@ -716,6 +742,7 @@ function renderTabBody() {
         '<label class="field">Custom horn file path (optional)<input type="text" id="setSirenFile" value="' + esc(s.sirenFile || '') + '" placeholder="Leave empty for built-in arena horn" /></label>' +
         '<label class="field">Horn volume<input type="number" id="setSirenVol" step="0.05" min="0.05" max="1.5" value="' + esc(s.sirenVolume ?? 0.55) + '" /></label>' +
       '</div>' +
+      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setHornSmartDuck" ' + (s.hornSmartDuck !== false ? 'checked' : '') + ' /> Smart-duck goal horn under commentary call</label>' +
       '<audio id="hornPreviewAudio" controls style="width:100%;display:none"></audio>' +
       '<div class="grid-3">' +
         '<label class="field">Default lead (s)<input type="number" id="setDefLead" min="2" max="25" value="' + esc(s.clipLeadSec ?? 8) + '" /></label>' +
@@ -917,8 +944,30 @@ function renderTabBody() {
         ? '<div class="stack" style="margin-top:6px">' +
             '<div class="row-between"><strong>Latest Highlight Video' + (BOOT.highlightsVideoSizeMb > 0 ? ' (' + BOOT.highlightsVideoSizeMb + ' MB)' : '') + '</strong><button type="button" class="sm" id="btnRevealHighlight">Show in folder</button></div>' +
             '<video id="highlightPreviewVideo" class="player" controls preload="metadata" src="' + esc(BOOT.highlightsVideoUrl) + '&t=' + highlightsVideoVersion + '"></video>' +
-          '</div>'
-        : '<div class="notice">No rendered highlight video yet. Click <strong>Render Highlight Video</strong> when your moments and script are ready.</div>');
+          '</div>' +
+          (BOOT.highlightsChaptersText
+            ? '<div class="stack" style="margin-top:10px">' +
+                '<div class="row-between"><strong>YouTube Chapters</strong><button type="button" class="sm" id="btnCopyChapters">Copy Chapters</button></div>' +
+                '<textarea id="hlChaptersText" rows="5" readonly class="mono" style="font-size:12px">' + esc(BOOT.highlightsChaptersText) + '</textarea>' +
+              '</div>'
+            : '')
+        : '<div class="notice">No rendered highlight video yet. Click <strong>Render Highlight Video</strong> when your moments and script are ready.</div>') +
+    (!activeJob && Array.isArray(BOOT.shorts) && BOOT.shorts.length > 0
+      ? '<div class="stack" style="margin-top:14px">' +
+          '<strong>9:16 Vertical Shorts / Reels (' + BOOT.shorts.length + ')</strong>' +
+          '<div class="grid-2">' +
+            BOOT.shorts.map((sh) =>
+              '<div class="card stack" style="padding:10px">' +
+                '<div class="row-between">' +
+                  '<strong class="mono" style="font-size:12px">' + esc(sh.momentId) + ' (' + esc(sh.sizeMb) + ' MB)</strong>' +
+                  '<button type="button" class="sm sh-reveal" data-fn="' + esc(sh.filename) + '">Show in folder</button>' +
+                '</div>' +
+                '<video class="player short-preview-video" controls preload="metadata" style="max-height:360px" src="' + esc(sh.url) + '?t=' + highlightsVideoVersion + '"></video>' +
+              '</div>'
+            ).join('') +
+          '</div>' +
+        '</div>'
+      : '');
 
   document.getElementById('btnRenderHighlights').addEventListener('click', startRender);
   document.getElementById('btnRevealHighlight')?.addEventListener('click', async () => {
@@ -927,6 +976,24 @@ function renderTabBody() {
     } catch (err) {
       showNotice(err.message, 'err');
     }
+  });
+  document.getElementById('btnCopyChapters')?.addEventListener('click', async () => {
+    const text = document.getElementById('hlChaptersText')?.value || '';
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+      showNotice('Copied highlight reel YouTube chapters to clipboard.', 'ok');
+    } catch {
+      showNotice('Could not access clipboard; select and copy the chapters manually.', 'warn');
+    }
+  });
+  host.querySelectorAll('.sh-reveal').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/short/reveal', { filename: btn.dataset.fn });
+      } catch (err) {
+        showNotice(err.message, 'err');
+      }
+    });
   });
 }
 
@@ -943,12 +1010,32 @@ async function saveProject() {
 async function generateScript() {
   try {
     syncSetupInputsToProject();
-    showNotice('Generating broadcast commentary script with AI...', '');
+    showNotice('Generating broadcast commentary script with AI (analyzing moment clips when available)...', '');
     const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/script', { project });
     if (d.project) project = d.project;
     setDirty(false);
-    showNotice('Generated commentary script (' + (project.script?.segments?.length || 0) + ' segments).', 'ok');
+    const clipInfo = d.script?.usedVideoAnalysis ? ' · analyzed ' + (d.script.analyzedClipsCount || 0) + ' video clips' : '';
+    showNotice('Generated commentary script (' + (project.script?.segments?.length || 0) + ' segments' + clipInfo + ').', 'ok');
     renderTabBody();
+  } catch (err) {
+    showNotice(err.message, 'err');
+  }
+}
+
+async function exportVerticalShort(momentId) {
+  try {
+    syncSetupInputsToProject();
+    releaseHighlightPreviewVideo();
+    const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/short', { momentId, project });
+    setDirty(false);
+    if (d.job) {
+      activeJob = d.job;
+      activeTab = 'render';
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'render'));
+      renderJobBanner();
+      renderMomentsList();
+      renderTabBody();
+    }
   } catch (err) {
     showNotice(err.message, 'err');
   }
@@ -1047,6 +1134,7 @@ document.getElementById('btnAddMoment').addEventListener('click', () => {
     note,
     leadSec: project.settings?.clipLeadSec || 8,
     tailSec: project.settings?.clipTailSec || 5,
+    commOffsetSec: type === 'goal' ? (project.settings?.defaultGoalCommOffsetSec ?? -1.5) : (project.settings?.defaultMomentCommOffsetSec ?? -0.5),
     siren,
     replay,
   });
@@ -1138,7 +1226,7 @@ if (typeof EventSource === 'function') {
       if (j.status === 'succeeded') {
         BOOT.hasHighlightsVideo = true;
         highlightsVideoVersion = Date.now();
-        showNotice('Highlight video rendered successfully!', 'ok');
+        showNotice('Highlight render complete!', 'ok');
         activeTab = 'render';
         document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'render'));
         fetch('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights')
@@ -1147,14 +1235,20 @@ if (typeof EventSource === 'function') {
             if (info && typeof info.hasHighlightsVideo === 'boolean') {
               BOOT.hasHighlightsVideo = info.hasHighlightsVideo;
               BOOT.highlightsVideoSizeMb = Number(info.highlightsVideoSizeMb) || 0;
+              if (typeof info.highlightsChaptersText === 'string') BOOT.highlightsChaptersText = info.highlightsChaptersText;
+              if (Array.isArray(info.shorts)) BOOT.shorts = info.shorts;
             }
           })
           .catch(() => {})
-          .finally(() => { renderTabBody(); });
+          .finally(() => {
+            renderMomentsList();
+            renderTabBody();
+          });
         return;
       } else if (j.status === 'failed') {
         showNotice('Highlight render failed: ' + (j.error || 'unknown error'), 'err');
       }
+      renderMomentsList();
       renderTabBody();
     }
   });

@@ -129,6 +129,7 @@ export function parseProgressFromLine(jobType, rawLine, context = {}) {
 
   if (jobType === 'highlights') {
     if (/Fetching standings/i.test(line)) return { pct: 5, phase: 'Fetching standings', detail: line };
+    if (/Extracting video clips/i.test(line)) return { pct: 10, phase: 'Analyzing video clips', detail: line };
     if (/Writing commentary script/i.test(line)) return { pct: 15, phase: 'Writing commentary script', detail: line };
     const voiceMatch = line.match(/Generating voiceover \((\d+)\/(\d+)\)/i);
     if (voiceMatch) {
@@ -150,6 +151,7 @@ export function parseProgressFromLine(jobType, rawLine, context = {}) {
       const curSec = Number(timeMatch[1]) * 3600 + Number(timeMatch[2]) * 60 + Number(timeMatch[3]);
       return { pct: 95, phase: 'Stitching highlight reel', detail: `t=${formatChapterTime(curSec)}` };
     }
+    if (/Done! Vertical short:/i.test(line)) return { pct: 100, phase: 'Short ready', detail: line };
     if (/Done! Highlight reel:/i.test(line)) return { pct: 100, phase: 'Highlights ready', detail: line };
     return null;
   }
@@ -206,7 +208,7 @@ function statSafe(filePath) {
 }
 
 const KNOWN_SUFFIX_RE =
-  /^([A-Za-z0-9_-]+)\.(edited\.mp4|highlights\.mp4|highlights\.json|mp4|meta\.json|plan\.json|chapters\.txt|annotations\.json|analytics\.json|analytics\.html|boxscore\.json)$/i;
+  /^([A-Za-z0-9_-]+)\.(edited\.mp4|highlights\.mp4|highlights\.json|highlights\.chapters\.txt|mp4|meta\.json|plan\.json|chapters\.txt|annotations\.json|analytics\.json|analytics\.html|boxscore\.json)$/i;
 const V1_EXPORT_FILE_RE = /^(\d+)-([a-z0-9-]+)\.json$/i;
 
 function scanV1Summaries(downloadsDir) {

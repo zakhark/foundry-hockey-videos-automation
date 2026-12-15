@@ -7,17 +7,21 @@ import test from 'node:test';
 
 import { probeVideo, resolveBinary, runCommand } from '../src/ffmpeg.mjs';
 import {
+  buildHighlightChaptersText,
   buildHighlightTimeline,
   buildInitialHighlightsProject,
   computeMomentAudioTiming,
   computeTtsCacheHash,
   designHockeyBroadcastVoices,
+  enrichTimelineMomentsContext,
   ensureGoalHornWav,
+  ensureReplayStingerWav,
   fetchLeagueStandingsContext,
   generateCommentaryScript,
   loadSavedHockeyVoices,
   normalizeHighlightSettings,
   renderHighlightsVideo,
+  renderVerticalShort,
   resolveTargetPaths,
   syncMomentsFromPlan,
   synthesizeCommentarySegment,
@@ -188,6 +192,54 @@ test('project initialization, syncing, spoken names, and non-overlapping timelin
   });
   assert.equal(saveTiming.commStartSec, 8.0);
   assert.ok(saveTiming.liveDur >= 8.0 + 9.0 + 0.9 + 0.6);
+
+  const customOffsetTiming = computeMomentAudioTiming({
+    momentOffset: 8.0,
+    baseLiveDur: 13.0,
+    replayNetDur: 0,
+    commentaryDur: 5.0,
+    fadeSec: 0.6,
+    isGoal: true,
+    commOffsetSec: -2.25,
+  });
+  assert.equal(customOffsetTiming.commStartSec, 5.75);
+
+  // Enrichment (streaks, hat-trick, analytics, boxscore) & YouTube chapters builder
+  const enrichPlan = {
+    teams: 'Sk8Balls vs Kodiaks',
+    segments: [{ start: 10, end: 500 }],
+    goals: [
+      { rawTime: 100, team: 'Sk8Balls', scoringSide: 'right', scorer: 'Corrigan Lewis' },
+      { rawTime: 220, team: 'Sk8Balls', scoringSide: 'right', scorer: 'Corrigan Lewis' },
+      { rawTime: 340, team: 'Sk8Balls', scoringSide: 'right', scorer: 'Corrigan Lewis' },
+    ],
+  };
+  const enrichProj = buildInitialHighlightsProject({ id: '99', plan: enrichPlan, teamOverride: 'Sk8Balls' });
+  const enrichTimeline = buildHighlightTimeline(enrichProj, enrichPlan);
+  const enriched = enrichTimelineMomentsContext(enrichTimeline, {
+    boxscore: { away: { players: [{ name: 'Corrigan Lewis', goals: 3, assists: 1, points: 4 }] } },
+    analytics: {
+      goals: [
+        {
+          rawTime: 100.5,
+          shotType: 'wrist',
+          shotZone: 'slot',
+          shotDistanceFt: 18,
+          primaryAssist: { name: 'Jerry Petrolito' },
+        },
+      ],
+    },
+  });
+  assert.equal(enriched.get('goal-1').playerGoalNumberInGame, 1);
+  assert.equal(enriched.get('goal-1').shotType, 'wrist');
+  assert.deepEqual(enriched.get('goal-1').assists, ['Jerry Petrolito']);
+  assert.match(enriched.get('goal-2').milestone, /2nd goal/);
+  assert.match(enriched.get('goal-3').milestone, /HAT TRICK/);
+
+  const chText = buildHighlightChaptersText(enrichTimeline, [10, 15, 14, 14, 8], 0.5);
+  assert.match(chText, /^00:00 Pre-Game Intro/m);
+  assert.match(chText, /^00:10 Goal - Sk8Balls \(1-0\) - Corrigan Lewis/m);
+  assert.match(chText, /^00:24 Goal - Sk8Balls \(2-0\) - Corrigan Lewis/m);
 });
 
 test('fetchLeagueStandingsContext parses standings.json, computes from games.json, and handles offline', async () => {
@@ -547,6 +599,11 @@ test('real FFmpeg end-to-end highlight render produces valid MP4 with commentary
     }
 
     const outPath = path.join(tmpDir, 'smoke.highlights.mp4');
+    const chaptersOutPath = path.join(tmpDir, 'smoke.highlights.chapters.txt');
+    const stingerPath = path.join(tmpDir, 'stinger.wav');
+    await ensureReplayStingerWav(ffmpegBin, stingerPath);
+    assert.ok(fs.existsSync(stingerPath) && fs.statSync(stingerPath).size > 5000);
+
     await renderHighlightsVideo({
       ffmpegBin,
       ffprobeBin,
@@ -554,17 +611,149 @@ test('real FFmpeg end-to-end highlight render produces valid MP4 with commentary
       plan,
       project,
       outPath,
+      chaptersOutPath,
       tempDir: path.join(tmpDir, 'work'),
       cacheDir,
       hwaccel: false,
     });
 
     assert.ok(fs.existsSync(outPath));
+    assert.ok(fs.existsSync(chaptersOutPath));
+    const chaptersTxt = fs.readFileSync(chaptersOutPath, 'utf8');
+    assert.match(chaptersTxt, /^00:00 Pre-Game Intro/m);
+    assert.match(chaptersTxt, /Goal - Sk8Balls/);
+
     const info = probeVideo(ffprobeBin, outPath);
     assert.equal(info.width, 640);
     assert.equal(info.height, 360);
     // 6.1s intro (4.5s comm + padding) + ~10.7s goal+replay + 4s period break + 4.5s save + 4s outro - xfades > 20s
     assert.ok(info.duration > 20, `expected highlight duration with replay & extended intro > 20s, got ${info.duration}`);
+
+    // Test 9:16 vertical Short export with replay + horn + stinger + badge
+    const shortPath = path.join(tmpDir, 'smoke.short-goal-1.mp4');
+    await renderVerticalShort({
+      ffmpegBin,
+      ffprobeBin,
+      inputPath: rawVideo,
+      plan,
+      project,
+      momentId: 'goal-1',
+      outPath: shortPath,
+      tempDir: path.join(tmpDir, 'work-short'),
+      cacheDir,
+      hwaccel: false,
+    });
+    assert.ok(fs.existsSync(shortPath));
+    const shortInfo = probeVideo(ffprobeBin, shortPath);
+    assert.equal(shortInfo.width, 1080);
+    assert.equal(shortInfo.height, 1920);
+    assert.ok(shortInfo.duration > 7, `expected vertical short duration > 7s, got ${shortInfo.duration}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('generateCommentaryScript attaches inline MP4 clips for Gemini multimodal analysis and falls back to text-only on error', async () => {
+  const ffmpegBin = resolveBinary('ffmpeg');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hockey-hl-multimodal-'));
+  try {
+    const rawVideo = path.join(tmpDir, 'game.mp4');
+    await runCommand(ffmpegBin, [
+      '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=10:duration=8',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=8',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+      rawVideo,
+    ]);
+
+    fs.mkdirSync(path.join(tmpDir, '.auth'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.auth', 'ai.json'),
+      JSON.stringify({
+        providers: [{ provider: 'google_ai_studio', apiKey: 'mm-key', priority: 1, models: ['gemini-4-hydrogen'] }],
+      })
+    );
+
+    const plan = {
+      date: '2026.12.14',
+      teams: 'Sk8Balls vs Clockwork Orange',
+      duration: 8,
+      segments: [{ start: 0, end: 8 }],
+      goals: [{ team: 'Sk8Balls', rawTime: 5, scorer: 'Corrigan Lewis' }],
+    };
+    const project = buildInitialHighlightsProject({ id: 'mm', plan, teamOverride: 'Sk8Balls' });
+
+    // 1. Multimodal succeeds and sends video/mp4 inline block
+    let capturedBody = null;
+    const script1 = await generateCommentaryScript({
+      project,
+      plan,
+      videoPath: rawVideo,
+      cacheDir: path.join(tmpDir, 'cache'),
+      ffmpegBin,
+      rootDir: tmpDir,
+      fetchImpl: async (url, init) => {
+        capturedBody = JSON.parse(init.body);
+        return {
+          ok: true,
+          json: async () => ({
+            outputs: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  segments: [
+                    { id: 'intro', title: 'Intro', subtitle: '', lines: [{ speaker: 'PlayByPlay', style: 'lively', text: 'Welcome!' }] },
+                    { id: 'goal-1', title: 'Goal!', subtitle: '', lines: [{ speaker: 'PlayByPlay', style: 'explosive', text: 'Lewis wires it home!' }] },
+                    { id: 'period-1-end', title: 'P1', subtitle: '', lines: [{ speaker: 'Color', style: 'calm', text: 'Tighten up.' }] },
+                    { id: 'outro', title: 'Final', subtitle: '', lines: [{ speaker: 'PlayByPlay', style: 'warm', text: 'Goodnight.' }] },
+                  ],
+                }),
+              },
+            ],
+          }),
+        };
+      },
+    });
+    assert.equal(script1.usedVideoAnalysis, true);
+    assert.equal(script1.analyzedClipsCount, 1);
+    assert.ok(Array.isArray(capturedBody.input));
+    assert.ok(capturedBody.input.some((part) => part.type === 'video' && part.mime_type === 'video/mp4' && part.data.length > 100));
+
+    // 2. If multimodal call fails with HTTP 400, falls back automatically to text-only on the same model
+    let callNum = 0;
+    const script2 = await generateCommentaryScript({
+      project,
+      plan,
+      videoPath: rawVideo,
+      cacheDir: path.join(tmpDir, 'cache'),
+      ffmpegBin,
+      rootDir: tmpDir,
+      fetchImpl: async (url, init) => {
+        callNum++;
+        const payload = JSON.parse(init.body);
+        if (Array.isArray(payload.input)) {
+          return { ok: false, status: 400, text: async () => 'video unsupported' };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            outputs: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  segments: [
+                    { id: 'goal-1', title: 'Goal!', subtitle: '', lines: [{ speaker: 'PlayByPlay', style: 'exciting', text: 'Scores!' }] },
+                  ],
+                }),
+              },
+            ],
+          }),
+        };
+      },
+    });
+    assert.equal(callNum, 2);
+    assert.equal(script2.usedVideoAnalysis, false);
+    assert.equal(script2.analyzedClipsCount, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -661,14 +850,25 @@ test('Studio server serves Highlights UI, compiles inline script, and handles Hi
   // 3b. Video endpoint serves .highlights.mp4 (not .edited.mp4) when kind=highlights&t=...
   fs.writeFileSync(path.join(downloadsDir, `${id}.edited.mp4`), 'edited-video-payload');
   fs.writeFileSync(path.join(downloadsDir, `${id}.highlights.mp4`), 'highlights-video-payload');
+  fs.writeFileSync(path.join(downloadsDir, `${id}.highlights.chapters.txt`), '00:00 Pre-Game Intro\n');
+  fs.writeFileSync(path.join(downloadsDir, `${id}.short-goal-1.mp4`), 'short-video-payload');
   const hlStreamRes = await fetch(`${studio.url}api/games/${id}/video?kind=highlights&t=12345`);
   assert.equal(hlStreamRes.status, 200);
   assert.equal(await hlStreamRes.text(), 'highlights-video-payload');
+
+  const shortBadRes = await fetch(`${studio.url}api/games/${id}/highlights/short/..evil.mp4`);
+  assert.equal(shortBadRes.status, 400);
+  const shortOkRes = await fetch(`${studio.url}api/games/${id}/highlights/short/${id}.short-goal-1.mp4`);
+  assert.equal(shortOkRes.status, 200);
+  assert.equal(await shortOkRes.text(), 'short-video-payload');
 
   // 4. GET & POST /api/games/:id/highlights
   const getRes = await (await fetch(`${studio.url}api/games/${id}/highlights`)).json();
   assert.equal(getRes.project.gameId, id);
   assert.equal(getRes.project.moments.length, 1);
+  assert.match(getRes.highlightsChaptersText, /00:00 Pre-Game Intro/);
+  assert.equal(getRes.shorts.length, 1);
+  assert.equal(getRes.shorts[0].momentId, 'goal-1');
 
   getRes.project.moments.push({
     id: 'm-hit-1',

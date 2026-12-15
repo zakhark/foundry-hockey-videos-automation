@@ -461,7 +461,32 @@ export async function startStudioServer({
     boxscorePath: path.join(currentDownloadsDir, `${id}.boxscore.json`),
     highlightsJsonPath: path.join(currentDownloadsDir, `${id}.highlights.json`),
     highlightsVideoPath: path.join(currentDownloadsDir, `${id}.highlights.mp4`),
+    highlightsChaptersPath: path.join(currentDownloadsDir, `${id}.highlights.chapters.txt`),
   });
+
+  const listHighlightShorts = (id) => {
+    if (!currentDownloadsDir || !fs.existsSync(currentDownloadsDir)) return [];
+    const prefix = `${id}.short-`;
+    const shorts = [];
+    for (const entry of fs.readdirSync(currentDownloadsDir)) {
+      if (!entry.startsWith(prefix) || !entry.endsWith('.mp4')) continue;
+      if (!/^[A-Za-z0-9_-]+\.short-([A-Za-z0-9_-]+)\.mp4$/.test(entry)) continue;
+      const momentId = entry.slice(prefix.length, -4);
+      const fullPath = path.join(currentDownloadsDir, entry);
+      try {
+        const st = fs.statSync(fullPath);
+        if (!st.isFile()) continue;
+        shorts.push({
+          filename: entry,
+          momentId,
+          sizeMb: Number((st.size / (1024 * 1024)).toFixed(1)),
+          mtimeMs: Math.round(st.mtimeMs),
+          url: `/api/games/${encodeURIComponent(id)}/highlights/short/${encodeURIComponent(entry)}`,
+        });
+      } catch {}
+    }
+    return shorts.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  };
 
   const loadOrInitHighlightsProject = (id) => {
     const p = gamePaths(id);
@@ -992,6 +1017,10 @@ export async function startStudioServer({
       const summary = scanSingleGame({ id, downloadsDir: currentDownloadsDir, siteGames: catalog }) || { id, teams: project.teams, date: project.date };
       const hasHighlightsVideo = fs.existsSync(p.highlightsVideoPath);
       const highlightsVideoSizeMb = hasHighlightsVideo ? Number((fs.statSync(p.highlightsVideoPath).size / (1024 * 1024)).toFixed(1)) : 0;
+      const highlightsChaptersText = fs.existsSync(p.highlightsChaptersPath)
+        ? fs.readFileSync(p.highlightsChaptersPath, 'utf8')
+        : '';
+      const shorts = listHighlightShorts(id);
       const providers = readConfiguredAiProviders({ rootDir });
       const aiConfigured = providers.length > 0;
       const geminiTtsConfigured = providers.some((prov) => prov.provider === 'google_ai_studio' && prov.apiKey);
@@ -1007,6 +1036,8 @@ export async function startStudioServer({
         videoKind,
         hasHighlightsVideo,
         highlightsVideoSizeMb,
+        highlightsChaptersText,
+        shorts,
         studioToken,
         aiConfigured,
         geminiTtsConfigured,
@@ -1319,7 +1350,50 @@ export async function startStudioServer({
       const highlightsVideoSizeMb = hasHighlightsVideo
         ? Number((fs.statSync(loaded.p.highlightsVideoPath).size / (1024 * 1024)).toFixed(1))
         : 0;
-      sendJson(res, 200, { project: loaded.project, hasHighlightsVideo, highlightsVideoSizeMb });
+      const highlightsChaptersText = fs.existsSync(loaded.p.highlightsChaptersPath)
+        ? fs.readFileSync(loaded.p.highlightsChaptersPath, 'utf8')
+        : '';
+      const shorts = listHighlightShorts(id);
+      sendJson(res, 200, {
+        project: loaded.project,
+        hasHighlightsVideo,
+        highlightsVideoSizeMb,
+        highlightsChaptersText,
+        shorts,
+      });
+      return;
+    }
+
+    const hlShortGetMatch = pathname.match(/^\/api\/games\/([^/]+)\/highlights\/short\/([^/]+)$/);
+    if (req.method === 'GET' && hlShortGetMatch) {
+      let id;
+      let filename;
+      try {
+        id = decodeURIComponent(hlShortGetMatch[1]);
+        filename = decodeURIComponent(hlShortGetMatch[2]);
+      } catch {
+        sendText(res, 400, 'Invalid request');
+        return;
+      }
+      if (
+        !isValidGameId(id) ||
+        !/^[A-Za-z0-9_-]+\.short-[A-Za-z0-9_-]+\.mp4$/.test(filename) ||
+        !filename.startsWith(`${id}.short-`)
+      ) {
+        sendText(res, 400, 'Invalid short filename');
+        return;
+      }
+      const filePath = path.join(currentDownloadsDir, filename);
+      if (!fs.existsSync(filePath)) {
+        sendText(res, 404, 'Short video not found');
+        return;
+      }
+      if (replacingVideoPaths.has(normalizePathKey(filePath))) {
+        res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '1' });
+        res.end('Video is being updated, please retry shortly');
+        return;
+      }
+      streamVideoWithRanges(req, res, filePath);
       return;
     }
 
@@ -2069,12 +2143,22 @@ export async function startStudioServer({
           return;
         }
         const updated = mergeHighlightsProjectUpdate(loaded.project, body.project);
+        const videoPath = fs.existsSync(loaded.p.rawPath)
+          ? loaded.p.rawPath
+          : fs.existsSync(loaded.p.editedPath)
+            ? loaded.p.editedPath
+            : '';
+        const analytics = readJsonSafe(loaded.p.analyticsJsonPath, null);
+        const cacheDir = path.join(currentDownloadsDir, '.tmp-highlights', id);
         try {
           const script = await generateCommentaryScript({
             project: updated,
             plan: loaded.plan,
             meta: loaded.meta,
             boxscore: loaded.boxscore,
+            analytics,
+            videoPath,
+            cacheDir,
             rootDir,
             fetchImpl,
           });
@@ -2210,7 +2294,8 @@ export async function startStudioServer({
         fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
 
         const staging = path.join(currentDownloadsDir, `.tmp-highlights-render-pid${process.pid}.${id}-${crypto.randomUUID()}.mp4`);
-        const args = [videoPath, '--render-only', '--out', staging];
+        const stagingChapters = staging.replace(/\.mp4$/, '.chapters.txt');
+        const args = [videoPath, '--render-only', '--out', staging, '--chapters-out', stagingChapters];
         try {
           const job = jobManager.start({
             type: 'highlights',
@@ -2225,6 +2310,78 @@ export async function startStudioServer({
               try {
                 if (job.status !== 'succeeded') return;
                 await replaceFileSafely(staging, loaded.p.highlightsVideoPath);
+                if (fs.existsSync(stagingChapters)) {
+                  await replaceFileSafely(stagingChapters, loaded.p.highlightsChaptersPath).catch(() => {});
+                }
+              } finally {
+                replacingVideoPaths.delete(destKey);
+                await fs.promises.rm(staging, { force: true }).catch(() => {});
+                await fs.promises.rm(stagingChapters, { force: true }).catch(() => {});
+              }
+            },
+          });
+          sendJson(res, 200, { ok: true, job, project: updated });
+        } catch (err) {
+          sendJson(res, err.statusCode || 500, { error: err.message });
+        }
+        return;
+      }
+
+      const hlShortPostMatch = pathname.match(/^\/api\/games\/([^/]+)\/highlights\/short$/);
+      if (hlShortPostMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(hlShortPostMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (!isValidGameId(id)) {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        const momentId = String(body.momentId || '').trim();
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(momentId)) {
+          sendJson(res, 400, { error: 'Invalid moment id' });
+          return;
+        }
+        const loaded = loadOrInitHighlightsProject(id);
+        if (!loaded) {
+          sendJson(res, 400, { error: 'Analysis plan (.plan.json) is required before rendering a short.' });
+          return;
+        }
+        const videoPath = fs.existsSync(loaded.p.rawPath)
+          ? loaded.p.rawPath
+          : fs.existsSync(loaded.p.editedPath)
+            ? loaded.p.editedPath
+            : '';
+        if (!videoPath) {
+          sendJson(res, 400, { error: 'Raw or edited video is required before rendering a short.' });
+          return;
+        }
+        if (!ensureJobIdle(res)) return;
+        const updated = mergeHighlightsProjectUpdate(loaded.project, body.project);
+        fs.mkdirSync(currentDownloadsDir, { recursive: true });
+        fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+
+        const safeMomentId = momentId.replace(/[^A-Za-z0-9_-]/g, '_');
+        const destShortPath = path.join(currentDownloadsDir, `${id}.short-${safeMomentId}.mp4`);
+        const staging = path.join(currentDownloadsDir, `.tmp-short-pid${process.pid}.${id}-${crypto.randomUUID()}.mp4`);
+        const args = [videoPath, '--render-only', '--short', momentId, '--out', staging];
+        try {
+          const job = jobManager.start({
+            type: 'highlights',
+            gameId: id,
+            label: `Exporting 9:16 Short (${safeMomentId})`,
+            scriptPath: path.join(SRC_DIR, 'highlights.mjs'),
+            args,
+            cwd: rootDir,
+            async onComplete(job) {
+              const destKey = normalizePathKey(destShortPath);
+              replacingVideoPaths.add(destKey);
+              try {
+                if (job.status !== 'succeeded') return;
+                await replaceFileSafely(staging, destShortPath);
               } finally {
                 replacingVideoPaths.delete(destKey);
                 await fs.promises.rm(staging, { force: true }).catch(() => {});
@@ -2235,6 +2392,34 @@ export async function startStudioServer({
         } catch (err) {
           sendJson(res, err.statusCode || 500, { error: err.message });
         }
+        return;
+      }
+
+      const hlShortRevealMatch = pathname.match(/^\/api\/games\/([^/]+)\/highlights\/short\/reveal$/);
+      if (hlShortRevealMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(hlShortRevealMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        const filename = String(body.filename || '').trim();
+        if (
+          !isValidGameId(id) ||
+          !/^[A-Za-z0-9_-]+\.short-[A-Za-z0-9_-]+\.mp4$/.test(filename) ||
+          !filename.startsWith(`${id}.short-`)
+        ) {
+          sendJson(res, 400, { error: 'Invalid short filename' });
+          return;
+        }
+        const filePath = path.join(currentDownloadsDir, filename);
+        if (!fs.existsSync(filePath)) {
+          sendJson(res, 404, { error: 'Short video not found.' });
+          return;
+        }
+        revealFileImpl(filePath);
+        sendJson(res, 200, { ok: true });
         return;
       }
 

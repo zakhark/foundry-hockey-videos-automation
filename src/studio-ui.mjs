@@ -808,7 +808,7 @@ function updateTopBar() {
     jobPill.textContent = j.label + pctStr;
     jobPill.onclick = () => {
       if (j.gameId) {
-        const stepMap = { download: 'download', analyze: 'process', render: 'process', upload: 'upload' };
+        const stepMap = { download: 'download', analyze: 'process', render: 'process', upload: 'upload', highlights: 'highlights' };
         goHash('#/game/' + encodeURIComponent(j.gameId) + '/' + (stepMap[j.type] || ''));
       } else {
         goHash('#/setup');
@@ -1177,7 +1177,7 @@ function finishJob(finished) {
       if (finished.type === 'download' && step === 'download') goHash(base + '/process');
       if (finished.type === 'render' && step === 'process') goHash(base + '/upload');
     }
-    const message = { login: 'BlackBear session saved.', download: 'Download complete.', analyze: 'Ready to review your edits.', upload: 'Upload complete.', render: 'Your video is ready to share.' }[finished.type];
+    const message = { login: 'BlackBear session saved.', download: 'Download complete.', analyze: 'Ready to review your edits.', upload: 'Upload complete.', render: 'Your video is ready to share.', highlights: 'Your highlight reel is ready.' }[finished.type];
     showGlobalAlert(here ? '' : message || 'Task complete.', 'ok');
   } else if (finished.status === 'failed') showGlobalAlert(jobMessage(finished), 'err');
   else if (finished.status === 'cancelled') showGlobalAlert(finished.label + ' cancelled', 'warn');
@@ -1743,6 +1743,39 @@ function renderGameStepBody(detail, step) {
     '</div>';
   }
 
+  if (step === 'highlights') {
+    const canOpenHighlights = Boolean(plan && (g.files.raw.exists || g.files.edited.exists));
+    const hl = detail.highlights;
+    const momentsList = Array.isArray(hl?.moments) ? hl.moments : [];
+    const includedMoments = momentsList.filter((m) => m.included !== false).length;
+    const scriptSegs = Array.isArray(hl?.script?.segments) ? hl.script.segments.length : 0;
+    const hlVid = g.files.highlightsVideo;
+    const isRenderingHl = appState.activeJob?.type === 'highlights' && appState.activeJob?.gameId === id;
+    return '<div class="card">' +
+      '<div class="row-flex" style="justify-content:space-between;margin-bottom:8px">' +
+        '<h3 style="margin:0">Highlight Reel &amp; AI Commentary</h3>' +
+        '<span class="badge warn">Experimental</span>' +
+      '</div>' +
+      '<div class="sub" style="margin-bottom:16px">Build a highlight reel from goals and interesting plays (saves, shots, penalties, hits) with two-person AI commentary and goal horns for your team.</div>' +
+      '<div class="grid-4" style="margin-bottom:20px">' +
+        '<div class="stat-box"><div class="stat-k">Plan goals</div><div class="stat-v">' + g.counts.planGoals + '</div></div>' +
+        '<div class="stat-box"><div class="stat-k">Highlight moments</div><div class="stat-v">' + (hl ? (includedMoments + ' / ' + momentsList.length) : g.counts.planGoals) + '</div></div>' +
+        '<div class="stat-box"><div class="stat-k">Script segments</div><div class="stat-v">' + scriptSegs + '</div></div>' +
+        '<div class="stat-box"><div class="stat-k">Highlight video</div><div class="stat-v" style="font-size:15px">' + (hlVid?.exists ? (hlVid.sizeMb + ' MB') : 'Not rendered') + '</div></div>' +
+      '</div>' +
+      (!canOpenHighlights ? '<div class="notice warn">Download the video and run Analyze in Step 2 before opening Highlights Studio</div>' : '') +
+      '<div class="row-flex" style="gap:12px">' +
+        '<a class="btn primary" href="/game/' + encodeURIComponent(id) + '/highlights/" style="' + (canOpenHighlights ? '' : 'pointer-events:none;opacity:0.45') + '"><span>Open Highlights Studio</span>' + ICONS.arrowRight + '</a>' +
+        (hlVid?.exists ? '<button type="button" class="sm" onclick="revealHighlightsVideo(\\'' + esc(id) + '\\')">' + ICONS.folder + '<span>Show in folder</span></button>' : '') +
+      '</div>' +
+      (isRenderingHl
+        ? '<div class="notice" style="margin-top:16px">Rendering highlight video...</div>'
+        : hlVid?.exists
+          ? '<div style="margin-top:16px"><video class="preview" controls preload="metadata" src="/api/games/' + encodeURIComponent(id) + '/video?kind=highlights&t=' + encodeURIComponent(String(hlVid.mtimeMs || 0)) + '"></video></div>'
+          : '') +
+    '</div>';
+  }
+
   if (step === 'analytics') {
     const canOpenValidator = Boolean(plan && (g.files.raw.exists || g.files.edited.exists));
     const aiProviders = (appState.setup?.aiConfig?.providers || []).filter((p) => p.enabled && p.hasKey);
@@ -2047,6 +2080,12 @@ window.runUploadStep = async function(id) {
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
 
+window.revealHighlightsVideo = async function(id) {
+  try {
+    await apiPost('/api/games/' + encodeURIComponent(id) + '/highlights/reveal', {});
+  } catch (err) { showGlobalAlert(err.message, 'err'); }
+};
+
 window.runExportV1Step = async function(id) {
   const host = document.getElementById('exportResultHost');
   try {
@@ -2132,7 +2171,7 @@ async function renderGameWizard(id, step) {
 
 function displayGame(id, step, detail, view) {
   const g = detail.summary;
-  const activeStep = ['download', 'process', 'upload', 'analytics', 'export'].includes(step) ? step : stepToTab(g.nextStep);
+  const activeStep = ['download', 'process', 'upload', 'highlights', 'analytics', 'export'].includes(step) ? step : stepToTab(g.nextStep);
   activeGameId = id;
   activeStepTab = activeStep;
   const stepDefs = [
@@ -2159,7 +2198,8 @@ function displayGame(id, step, detail, view) {
       (g.leagueGameNum ? '<span class="meta-line">League #' + g.leagueGameNum + (g.season ? ' · S' + g.season : '') + '</span>' : '') +
     '</div>' +
     stepperHtml +
-    '<div class="optional-tools sub">Optional <a href="#/game/' + encodeURIComponent(id) + '/analytics" ' + (activeStep === 'analytics' ? 'aria-current="page"' : '') + '>Goal analytics</a>' +
+    '<div class="optional-tools sub">Optional <a href="#/game/' + encodeURIComponent(id) + '/highlights" ' + (activeStep === 'highlights' ? 'aria-current="page"' : '') + '>Highlights (Experimental)</a>' +
+    '<a href="#/game/' + encodeURIComponent(id) + '/analytics" ' + (activeStep === 'analytics' ? 'aria-current="page"' : '') + '>Goal analytics</a>' +
     (['analytics','export'].includes(activeStep) ? '<a href="#/game/' + encodeURIComponent(id) + '/export" ' + (activeStep === 'export' ? 'aria-current="page"' : '') + '>Export game data</a>' : '') + '</div>' +
     '<div id="wizardJobHost">' + jobHtml + '</div>' +
     renderGameStepBody(detail, activeStep);

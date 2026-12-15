@@ -18,7 +18,8 @@
     "yt-auth": "node src/upload.mjs --auth",
     "upload": "node src/upload.mjs",
     "benchmark": "node src/benchmark.mjs",
-    "analytics": "node src/analytics.mjs"
+    "analytics": "node src/analytics.mjs",
+    "highlights": "node src/highlights.mjs"
   },
   "dependencies": {
     "googleapis": "^191.0.0",

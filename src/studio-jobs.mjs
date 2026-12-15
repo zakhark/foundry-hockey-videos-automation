@@ -127,6 +127,33 @@ export function parseProgressFromLine(jobType, rawLine, context = {}) {
     return null;
   }
 
+  if (jobType === 'highlights') {
+    if (/Fetching standings/i.test(line)) return { pct: 5, phase: 'Fetching standings', detail: line };
+    if (/Writing commentary script/i.test(line)) return { pct: 15, phase: 'Writing commentary script', detail: line };
+    const voiceMatch = line.match(/Generating voiceover \((\d+)\/(\d+)\)/i);
+    if (voiceMatch) {
+      const idx = Number(voiceMatch[1]);
+      const total = Math.max(1, Number(voiceMatch[2]));
+      const pct = Math.round(20 + (idx / total) * 35);
+      return { pct, phase: `Generating voiceover (${idx}/${total})`, detail: line };
+    }
+    const clipMatch = line.match(/Rendering clip \((\d+)\/(\d+)\)/i);
+    if (clipMatch) {
+      const idx = Number(clipMatch[1]);
+      const total = Math.max(1, Number(clipMatch[2]));
+      const pct = Math.round(55 + (idx / total) * 33);
+      return { pct, phase: `Rendering clip (${idx}/${total})`, detail: line };
+    }
+    if (/Stitching/i.test(line)) return { pct: 90, phase: 'Stitching highlight reel', detail: line };
+    const timeMatch = line.match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/);
+    if (timeMatch) {
+      const curSec = Number(timeMatch[1]) * 3600 + Number(timeMatch[2]) * 60 + Number(timeMatch[3]);
+      return { pct: 95, phase: 'Stitching highlight reel', detail: `t=${formatChapterTime(curSec)}` };
+    }
+    if (/Done! Highlight reel:/i.test(line)) return { pct: 100, phase: 'Highlights ready', detail: line };
+    return null;
+  }
+
   if (jobType === 'login' || jobType === 'yt-auth') {
     if (/Log in to blackbearsports\.tv|Sign in to blackbearsports\.tv|Press Enter here/i.test(line)) {
       return { pct: 50, phase: 'Waiting for sign-in', detail: line };
@@ -179,7 +206,7 @@ function statSafe(filePath) {
 }
 
 const KNOWN_SUFFIX_RE =
-  /^([A-Za-z0-9_-]+)\.(edited\.mp4|mp4|meta\.json|plan\.json|chapters\.txt|annotations\.json|analytics\.json|analytics\.html|boxscore\.json)$/i;
+  /^([A-Za-z0-9_-]+)\.(edited\.mp4|highlights\.mp4|highlights\.json|mp4|meta\.json|plan\.json|chapters\.txt|annotations\.json|analytics\.json|analytics\.html|boxscore\.json)$/i;
 const V1_EXPORT_FILE_RE = /^(\d+)-([a-z0-9-]+)\.json$/i;
 
 function scanV1Summaries(downloadsDir) {
@@ -254,6 +281,8 @@ function buildGameSummary({ id, downloadsDir, siteGames, v1All }) {
   const aJsonStat = statSafe(aJsonPath);
   const aHtmlStat = statSafe(path.join(downloadsDir, `${id}.analytics.html`));
   const boxStat = statSafe(path.join(downloadsDir, `${id}.boxscore.json`));
+  const hlJsonStat = statSafe(path.join(downloadsDir, `${id}.highlights.json`));
+  const hlVidStat = statSafe(path.join(downloadsDir, `${id}.highlights.mp4`));
 
   if (
     !rawStat.exists &&
@@ -264,7 +293,9 @@ function buildGameSummary({ id, downloadsDir, siteGames, v1All }) {
     !annStat.exists &&
     !aJsonStat.exists &&
     !aHtmlStat.exists &&
-    !boxStat.exists
+    !boxStat.exists &&
+    !hlJsonStat.exists &&
+    !hlVidStat.exists
   ) {
     return null;
   }
@@ -332,6 +363,8 @@ function buildGameSummary({ id, downloadsDir, siteGames, v1All }) {
     annStat.mtimeMs,
     aJsonStat.mtimeMs,
     aHtmlStat.mtimeMs,
+    hlJsonStat.mtimeMs,
+    hlVidStat.mtimeMs,
     ...v1Files.map((f) => f.mtimeMs)
   );
 
@@ -358,6 +391,8 @@ function buildGameSummary({ id, downloadsDir, siteGames, v1All }) {
       annotations: annStat.exists,
       analyticsJson: aJsonStat.exists,
       analyticsHtml: aHtmlStat.exists,
+      highlightsJson: hlJsonStat.exists,
+      highlightsVideo: hlVidStat,
       v1Files,
     },
     counts: {

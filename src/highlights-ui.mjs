@@ -319,6 +319,76 @@ export function buildHighlightsHtml({
     color: var(--text-2);
     white-space: pre-wrap;
   }
+  .mode-switcher {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 680px) { .mode-switcher { grid-template-columns: 1fr; } }
+  .mode-card {
+    height: auto;
+    padding: 11px 13px;
+    border-radius: 10px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--deep);
+    color: var(--text);
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 10px;
+    text-align: left;
+  }
+  .mode-card:hover:not(:disabled) { background: var(--raised); border-color: rgba(237, 237, 237, 0.28); }
+  .mode-card.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .mode-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    border: 2px solid var(--muted);
+    flex: 0 0 auto;
+    margin-top: 3px;
+    position: relative;
+  }
+  .mode-card.active .mode-dot {
+    border-color: var(--accent);
+    background: var(--accent);
+    box-shadow: inset 0 0 0 3px var(--deep);
+  }
+  .mode-title { font-size: 13px; font-weight: 600; display: block; line-height: 1.25; }
+  .mode-desc { font-size: 11px; color: var(--text-2); display: block; margin-top: 3px; font-weight: 400; line-height: 1.35; }
+  details.accordion {
+    border: 1px solid var(--hairline);
+    background: var(--deep);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  details.accordion > summary {
+    list-style: none;
+    cursor: pointer;
+    padding: 10px 13px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    user-select: none;
+  }
+  details.accordion > summary::-webkit-details-marker { display: none; }
+  details.accordion > summary:hover { background: rgba(255, 255, 255, 0.03); }
+  .acc-meta { display: inline-flex; align-items: center; gap: 8px; font-weight: 400; font-size: 12px; color: var(--text-2); }
+  .acc-chev { font-size: 11px; color: var(--muted); transition: transform 0.15s ease; }
+  details.accordion[open] > summary .acc-chev { transform: rotate(90deg); color: var(--text); }
+  .acc-body {
+    padding: 12px 13px;
+    border-top: 1px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
 </style>
 </head>
 <body>
@@ -411,12 +481,9 @@ export function buildHighlightsHtml({
   </section>
 
   <section class="card stack">
+    <div id="modeSwitcherHost" class="stack" style="gap:6px"></div>
     <div class="row-between">
-      <div class="tabs" role="tablist">
-        <button type="button" class="tab-btn active" data-tab="setup">1. Setup &amp; Context</button>
-        <button type="button" class="tab-btn" data-tab="script">2. Commentary Script</button>
-        <button type="button" class="tab-btn" data-tab="render">3. Render &amp; Watch</button>
-      </div>
+      <div id="workflowTabsHost" class="tabs" role="tablist"></div>
     </div>
     <div id="tabBodyHost" class="stack"></div>
   </section>
@@ -430,6 +497,77 @@ let dirty = false;
 let activeJob = null;
 let segmentPreviewUrls = {};
 let highlightsVideoVersion = Date.now();
+let lastAiCommentaryMode = project.settings?.commentaryMode === 'solo' ? 'solo' : 'duo';
+const openAccordions = new Set();
+
+function isLocalOnlyMode() {
+  return project.settings?.commentaryMode === 'none';
+}
+
+function setHighlightMode(targetMode) {
+  syncInputsToProject();
+  const s = project.settings || (project.settings = {});
+  if (targetMode === 'local') {
+    if (s.commentaryMode === 'duo' || s.commentaryMode === 'solo') {
+      lastAiCommentaryMode = s.commentaryMode;
+    }
+    s.commentaryMode = 'none';
+    if (activeTab === 'script') activeTab = 'render';
+  } else {
+    s.commentaryMode = lastAiCommentaryMode || 'duo';
+  }
+  setDirty(true);
+  renderWorkflowChrome();
+  renderMomentsList();
+  renderTabBody();
+}
+
+function renderWorkflowChrome() {
+  const localOnly = isLocalOnlyMode();
+  const modeHost = document.getElementById('modeSwitcherHost');
+  if (modeHost) {
+    modeHost.innerHTML =
+      '<div class="mode-switcher" role="radiogroup" aria-label="Highlight mode">' +
+        '<button type="button" class="mode-card' + (localOnly ? ' active' : '') + '" data-mode="local" aria-pressed="' + (localOnly ? 'true' : 'false') + '">' +
+          '<span class="mode-dot"></span>' +
+          '<span><span class="mode-title">Local Only (No AI)</span><span class="mode-desc">100% offline · Rink audio, goal horn &amp; slow-mo replays</span></span>' +
+        '</button>' +
+        '<button type="button" class="mode-card' + (!localOnly ? ' active' : '') + '" data-mode="ai" aria-pressed="' + (!localOnly ? 'true' : 'false') + '">' +
+          '<span class="mode-dot"></span>' +
+          '<span><span class="mode-title">AI Commentary</span><span class="mode-desc">' + (BOOT.aiConfigured ? 'Play-by-Play &amp; Color booth voiceover' : 'Requires AI provider key in Studio Settings') + '</span></span>' +
+        '</button>' +
+      '</div>';
+    modeHost.querySelectorAll('.mode-card').forEach((btn) => {
+      btn.addEventListener('click', () => setHighlightMode(btn.dataset.mode));
+    });
+  }
+
+  const tabsHost = document.getElementById('workflowTabsHost');
+  if (tabsHost) {
+    if (localOnly && activeTab === 'script') activeTab = 'render';
+    const tabs = localOnly
+      ? [
+          { key: 'setup', label: '1. Setup' },
+          { key: 'render', label: '2. Render &amp; Watch' },
+        ]
+      : [
+          { key: 'setup', label: '1. Setup' },
+          { key: 'script', label: '2. Commentary Script' },
+          { key: 'render', label: '3. Render &amp; Watch' },
+        ];
+    tabsHost.innerHTML = tabs
+      .map((t) => '<button type="button" class="tab-btn' + (activeTab === t.key ? ' active' : '') + '" data-tab="' + t.key + '">' + t.label + '</button>')
+      .join('');
+    tabsHost.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        syncInputsToProject();
+        activeTab = btn.dataset.tab;
+        renderWorkflowChrome();
+        renderTabBody();
+      });
+    });
+  }
+}
 
 function releaseHighlightPreviewVideo() {
   const els = document.querySelectorAll('#highlightPreviewVideo, .short-preview-video');
@@ -536,6 +674,7 @@ function renderMomentsList() {
     return;
   }
 
+  const localOnly = isLocalOnlyMode();
   host.innerHTML = moments.map((m, idx) => {
     const typeLabel = BOOT.momentTypeLabels[m.type] || m.type;
     const isGoal = m.type === 'goal';
@@ -559,19 +698,25 @@ function renderMomentsList() {
       '<div class="grid-3">' +
         '<label class="field">Team<input type="text" class="m-team" value="' + esc(m.team || '') + '" /></label>' +
         '<label class="field">Player<input type="text" class="m-player" value="' + esc(m.player || '') + '" list="rosterDatalist" /></label>' +
-        '<div class="grid-3">' +
-          '<label class="field">Lead (s)<input type="number" class="m-lead" min="2" max="25" value="' + esc(m.leadSec ?? 8) + '" /></label>' +
-          '<label class="field">Tail (s)<input type="number" class="m-tail" min="1" max="20" value="' + esc(m.tailSec ?? 5) + '" /></label>' +
-          '<label class="field" title="Commentary start relative to moment (T-1.5 = starts 1.5s before)">Voice (s)<input type="number" class="m-comm-offset" step="0.25" min="-6" max="4" value="' + esc(m.commOffsetSec ?? (isGoal ? -1.5 : -0.5)) + '" /></label>' +
-        '</div>' +
+        (localOnly
+          ? '<div class="grid-2">' +
+              '<label class="field">Lead (s)<input type="number" class="m-lead" min="2" max="25" value="' + esc(m.leadSec ?? 8) + '" /></label>' +
+              '<label class="field">Tail (s)<input type="number" class="m-tail" min="1" max="20" value="' + esc(m.tailSec ?? 5) + '" /></label>' +
+            '</div>'
+          : '<div class="grid-3">' +
+              '<label class="field">Lead (s)<input type="number" class="m-lead" min="2" max="25" value="' + esc(m.leadSec ?? 8) + '" /></label>' +
+              '<label class="field">Tail (s)<input type="number" class="m-tail" min="1" max="20" value="' + esc(m.tailSec ?? 5) + '" /></label>' +
+              '<label class="field" title="Commentary start relative to moment (T-1.5 = starts 1.5s before)">Voice (s)<input type="number" class="m-comm-offset" step="0.25" min="-6" max="4" value="' + esc(m.commOffsetSec ?? (isGoal ? -1.5 : -0.5)) + '" /></label>' +
+            '</div>') +
       '</div>' +
-      '<label class="field">Commentary cue / note<input type="text" class="m-note" value="' + esc(m.note || '') + '" placeholder="Optional play detail for commentator" /></label>' +
+      '<label class="field">' + (localOnly ? 'Note (optional)' : 'Commentary cue / note') + '<input type="text" class="m-note" value="' + esc(m.note || '') + '" placeholder="' + (localOnly ? 'Optional label for chapters / reference' : 'Optional play detail for commentator') + '" /></label>' +
     '</div>';
   }).join('');
 
   host.querySelectorAll('.moment-item').forEach((card) => {
     const idx = Number(card.dataset.idx);
     const m = project.moments[idx];
+    const isGoal = m.type === 'goal';
     card.querySelector('.m-inc').addEventListener('change', (e) => { m.included = e.target.checked; card.classList.toggle('excluded', !m.included); setDirty(true); updateMomentCount(); });
     card.querySelector('.m-seek').addEventListener('click', () => { seekVideo(Math.max(0, Number(m.rawTime) - 3)); video.play().catch(() => {}); });
     card.querySelector('.m-siren').addEventListener('change', (e) => { m.siren = e.target.checked; setDirty(true); renderMomentsList(); });
@@ -580,7 +725,7 @@ function renderMomentsList() {
     card.querySelector('.m-player').addEventListener('input', (e) => { m.player = e.target.value; setDirty(true); });
     card.querySelector('.m-lead').addEventListener('change', (e) => { m.leadSec = Number(e.target.value) || 8; setDirty(true); });
     card.querySelector('.m-tail').addEventListener('change', (e) => { m.tailSec = Number(e.target.value) || 5; setDirty(true); });
-    card.querySelector('.m-comm-offset').addEventListener('change', (e) => {
+    card.querySelector('.m-comm-offset')?.addEventListener('change', (e) => {
       const v = Number(e.target.value);
       m.commOffsetSec = Number.isFinite(v) ? v : (isGoal ? -1.5 : -0.5);
       setDirty(true);
@@ -599,15 +744,17 @@ function updateMomentCount() {
   document.getElementById('momentCountLabel').textContent = includedCount + ' / ' + moments.length + ' included';
 }
 
-function syncSetupInputsToProject() {
-  if (activeTab !== 'setup') return;
+function syncInputsToProject() {
   const s = project.settings || (project.settings = {});
   const ourSel = document.getElementById('setOurTeam');
   if (ourSel) project.ourTeam = ourSel.value;
   const ctxEl = document.getElementById('setIntroContext');
   if (ctxEl) project.introContext = ctxEl.value;
   const modeEl = document.getElementById('setCommMode');
-  if (modeEl) s.commentaryMode = modeEl.value;
+  if (modeEl) {
+    s.commentaryMode = modeEl.value;
+    if (modeEl.value === 'duo' || modeEl.value === 'solo') lastAiCommentaryMode = modeEl.value;
+  }
   const pbpEl = document.getElementById('setPbpVoice');
   if (pbpEl) s.playByPlayVoice = pbpEl.value;
   const colEl = document.getElementById('setColorVoice');
@@ -654,9 +801,21 @@ function syncSetupInputsToProject() {
   if (smartDuckChk) s.hornSmartDuck = smartDuckChk.checked;
 }
 
+function renderAccordion(key, title, summaryText, bodyHtml) {
+  const isOpen = openAccordions.has(key);
+  return '<details class="accordion" data-acc="' + esc(key) + '"' + (isOpen ? ' open' : '') + '>' +
+    '<summary>' +
+      '<span>' + title + '</span>' +
+      '<span class="acc-meta"><span>' + esc(summaryText) + '</span><span class="acc-chev">&#9654;</span></span>' +
+    '</summary>' +
+    '<div class="acc-body">' + bodyHtml + '</div>' +
+  '</details>';
+}
+
 function renderTabBody() {
   const host = document.getElementById('tabBodyHost');
   const s = project.settings || {};
+  const localOnly = isLocalOnlyMode();
 
   if (activeTab === 'setup') {
     const teamCandidates = Array.from(new Set([project.awayTeam, project.homeTeam, ...(BOOT.teams || [])].filter(Boolean)));
@@ -683,22 +842,13 @@ function renderTabBody() {
     const repSpeedVal = String(s.replaySpeed ?? 0.5);
     const repSpeedOpts = ['0.25', '0.5', '0.65', '0.75'].map((v) => '<option value="' + v + '"' + (v === repSpeedVal ? ' selected' : '') + '>' + v + 'x</option>').join('');
 
-    host.innerHTML =
-      '<div class="grid-2">' +
-        '<label class="field">Our Team (receives goal horn)<select id="setOurTeam">' + ourOpts + '</select></label>' +
-        '<div class="row" style="align-items:flex-end"><button type="button" id="btnApplyTeamSiren">Apply Horn to Our Team Goals</button></div>' +
-      '</div>' +
-      '<label class="field">Pre-game standings &amp; storyline (used by commentators in intro)' +
-        '<textarea id="setIntroContext" rows="4" placeholder="e.g. Sk8Balls sit 1st overall (5-0 in last 5); Kodiaks sit 12th (2-3 in last 5)...">' + esc(project.introContext || '') + '</textarea>' +
-      '</label>' +
-      '<div class="row"><button type="button" id="btnFetchStandings">Auto-fetch standings from league</button></div>' +
-      '<hr style="border:none;border-top:1px solid var(--hairline);width:100%" />' +
+    const aiSummary = (s.commentaryMode === 'solo' ? 'Solo' : 'Two-person') + ' · ' + (s.playByPlayVoice || 'Fenrir') + (s.commentaryMode === 'solo' ? '' : ' / ' + (s.colorVoice || 'Charon'));
+    const aiBody =
       '<div class="grid-2">' +
         '<label class="field">Commentary Booth' +
           '<select id="setCommMode">' +
-            '<option value="duo"' + (s.commentaryMode === 'duo' ? ' selected' : '') + '>Two-person booth (Play-by-Play + Color)</option>' +
+            '<option value="duo"' + (s.commentaryMode !== 'solo' ? ' selected' : '') + '>Two-person booth (Play-by-Play + Color)</option>' +
             '<option value="solo"' + (s.commentaryMode === 'solo' ? ' selected' : '') + '>Single Play-by-Play</option>' +
-            '<option value="none"' + (s.commentaryMode === 'none' ? ' selected' : '') + '>No AI commentary (rink audio + horn only)</option>' +
           '</select>' +
         '</label>' +
         '<label class="field">Gemini TTS Model' +
@@ -708,24 +858,22 @@ function renderTabBody() {
           '</select>' +
         '</label>' +
         '<label class="field">Play-by-Play Voice<select id="setPbpVoice">' + pbpOpts + '</select></label>' +
-        '<label class="field">Color Analyst Voice<select id="setColorVoice">' + colOpts + '</select></label>' +
+        '<label class="field"' + (s.commentaryMode === 'solo' ? ' style="opacity:0.45"' : '') + '>Color Analyst Voice<select id="setColorVoice"' + (s.commentaryMode === 'solo' ? ' disabled' : '') + '>' + colOpts + '</select></label>' +
       '</div>' +
+      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setAnalyzeClips" ' + (s.analyzeClipsWithAi !== false ? 'checked' : '') + ' /> Analyze moment video clips with Gemini when writing script</label>' +
       '<div class="row-between">' +
-        '<span class="sub">Want authentic NHL-style voices? Create custom Gemini voices once &amp; reuse across games.</span>' +
-        '<button type="button" id="btnDesignVoices" ' + (!BOOT.geminiTtsConfigured ? 'disabled title="Configure Google AI Studio API key in Settings"' : '') + '>' + (dv.playByPlay?.id ? 'Redesign Hockey Broadcast Voices' : 'Design Hockey Broadcast Voices') + '</button>' +
+        '<span class="sub">Create custom NHL-style Gemini voices once &amp; reuse across games.</span>' +
+        '<button type="button" class="sm" id="btnDesignVoices" ' + (!BOOT.geminiTtsConfigured ? 'disabled title="Configure Google AI Studio API key in Settings"' : '') + '>' + (dv.playByPlay?.id ? 'Redesign Broadcast Voices' : 'Design Broadcast Voices') + '</button>' +
       '</div>' +
-      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setAnalyzeClips" ' + (s.analyzeClipsWithAi !== false ? 'checked' : '') + ' /> Analyze moment video clips with Gemini when writing script (accurate shot &amp; save descriptions)</label>' +
       (dv.playByPlay?.sampleFile || dv.color?.sampleFile
         ? '<div class="grid-2">' +
             (dv.playByPlay?.sampleFile ? '<div><div class="sub">Play-by-Play sample</div><audio controls style="width:100%;height:30px" src="/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/voice-sample/' + esc(dv.playByPlay.sampleFile) + '"></audio></div>' : '<div></div>') +
             (dv.color?.sampleFile ? '<div><div class="sub">Color Analyst sample</div><audio controls style="width:100%;height:30px" src="/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/voice-sample/' + esc(dv.color.sampleFile) + '"></audio></div>' : '<div></div>') +
           '</div>'
-        : '') +
-      '<hr style="border:none;border-top:1px solid var(--hairline);width:100%" />' +
-      '<div class="grid-2">' +
-        '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setReplayEnabled" ' + (s.replayEnabled !== false ? 'checked' : '') + ' /> Enable slow-mo replay on goals by default</label>' +
-        '<div class="row" style="justify-content:flex-end"><button type="button" id="btnApplyGoalReplay">Apply Replay to All Goals</button></div>' +
-      '</div>' +
+        : '');
+
+    const replaySummary = (s.replayEnabled !== false ? 'On' : 'Off') + ' · ' + (s.replayLeadSec ?? 2.5) + 's/' + (s.replayTailSec ?? 1.5) + 's · ' + repSpeedVal + 'x';
+    const replayBody =
       '<div class="grid-3">' +
         '<label class="field">Replay lead (s)<input type="number" id="setReplayLead" step="0.5" min="0.5" max="10" value="' + esc(s.replayLeadSec ?? 2.5) + '" /></label>' +
         '<label class="field">Replay tail (s)<input type="number" id="setReplayTail" step="0.5" min="0.5" max="10" value="' + esc(s.replayTailSec ?? 1.5) + '" /></label>' +
@@ -734,16 +882,23 @@ function renderTabBody() {
       '<div class="grid-2">' +
         '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setReplayBadge" ' + (s.replayBadge !== false ? 'checked' : '') + ' /> Show subtle REPLAY badge during slow-mo</label>' +
         '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setReplayStinger" ' + (s.replayStinger !== false ? 'checked' : '') + ' /> Play broadcast whoosh entering replay</label>' +
-      '</div>' +
-      '<hr style="border:none;border-top:1px solid var(--hairline);width:100%" />' +
+      '</div>';
+
+    const hornSummary = (s.sirenEnabled !== false ? 'On' : 'Off') + ' · ' + (s.sirenFile ? 'Custom file' : 'Built-in horn') + ' · ' + Math.round(Number(s.sirenVolume ?? 0.55) * 100) + '%';
+    const hornBody =
       '<div class="grid-2">' +
-        '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setSirenEnabled" ' + (s.sirenEnabled !== false ? 'checked' : '') + ' /> Play goal horn for our team&apos;s goals</label>' +
-        '<div class="row" style="justify-content:flex-end"><button type="button" id="btnTestHorn">Test Goal Horn</button></div>' +
         '<label class="field">Custom horn file path (optional)<input type="text" id="setSirenFile" value="' + esc(s.sirenFile || '') + '" placeholder="Leave empty for built-in arena horn" /></label>' +
         '<label class="field">Horn volume<input type="number" id="setSirenVol" step="0.05" min="0.05" max="1.5" value="' + esc(s.sirenVolume ?? 0.55) + '" /></label>' +
       '</div>' +
-      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setHornSmartDuck" ' + (s.hornSmartDuck !== false ? 'checked' : '') + ' /> Smart-duck goal horn under commentary call</label>' +
-      '<audio id="hornPreviewAudio" controls style="width:100%;display:none"></audio>' +
+      (!localOnly
+        ? '<div class="grid-2">' +
+            '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setHornSmartDuck" ' + (s.hornSmartDuck !== false ? 'checked' : '') + ' /> Smart-duck goal horn under commentary call</label>' +
+            '<label class="field">Rink audio ducking (0.05–1.0)<input type="number" id="setRinkDuck" step="0.05" min="0.05" max="1" value="' + esc(s.rinkAudioDuck ?? 0.28) + '" /></label>' +
+          '</div>'
+        : '');
+
+    const timingSummary = 'Lead ' + (s.clipLeadSec ?? 8) + 's · Tail ' + (s.clipTailSec ?? 5) + 's · ' + (s.transitionSec ?? 0.6) + 's fade';
+    const timingBody =
       '<div class="grid-3">' +
         '<label class="field">Default lead (s)<input type="number" id="setDefLead" min="2" max="25" value="' + esc(s.clipLeadSec ?? 8) + '" /></label>' +
         '<label class="field">Default tail (s)<input type="number" id="setDefTail" min="1" max="20" value="' + esc(s.clipTailSec ?? 5) + '" /></label>' +
@@ -754,23 +909,54 @@ function renderTabBody() {
         '<label class="field">Period end clip min (s)<input type="number" id="setIntermissionSec" min="3" max="35" value="' + esc(s.intermissionCardSec ?? 8) + '" /></label>' +
         '<label class="field">Outro min (s)<input type="number" id="setOutroSec" min="4" max="45" value="' + esc(s.outroClipSec ?? 10) + '" /></label>' +
       '</div>' +
-      '<div class="sub">Clips automatically extend past minimum lengths whenever spoken commentary is longer so audio never cuts off.</div>' +
-      '<div class="grid-2">' +
-        '<label class="field">Rink audio ducking (0.05–1.0)<input type="number" id="setRinkDuck" step="0.05" min="0.05" max="1" value="' + esc(s.rinkAudioDuck ?? 0.28) + '" /></label>' +
-        '<label class="field">Output resolution' +
-          '<select id="setUpscale">' +
-            '<option value=""' + (!s.upscale ? ' selected' : '') + '>Original resolution</option>' +
-            '<option value="1080p"' + (s.upscale === '1080p' ? ' selected' : '') + '>1080p</option>' +
-            '<option value="1440p"' + (s.upscale === '1440p' ? ' selected' : '') + '>1440p</option>' +
-            '<option value="4k"' + (s.upscale === '4k' ? ' selected' : '') + '>4K</option>' +
-          '</select>' +
-        '</label>' +
-      '</div>' +
-      '<div class="row" style="justify-content:flex-end"><button type="button" id="btnSaveSetup" class="primary">Save Settings &amp; Moments</button></div>';
+      (!localOnly ? '<div class="sub">Clips automatically extend past minimum lengths whenever spoken commentary is longer so audio never cuts off.</div>' : '');
 
-    host.querySelectorAll('input, select, textarea').forEach((el) => el.addEventListener('change', () => { syncSetupInputsToProject(); setDirty(true); }));
+    host.innerHTML =
+      '<div class="grid-2">' +
+        '<label class="field">Our Team (receives goal horn)<select id="setOurTeam">' + ourOpts + '</select></label>' +
+        '<div class="row" style="align-items:flex-end"><button type="button" id="btnApplyTeamSiren">Apply Horn to Our Team Goals</button></div>' +
+      '</div>' +
+      '<div class="stack" style="gap:8px;padding:10px 12px;border:1px solid var(--hairline);border-radius:10px;background:var(--deep)">' +
+        '<div class="row-between">' +
+          '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setSirenEnabled" ' + (s.sirenEnabled !== false ? 'checked' : '') + ' /> Play goal horn for our team&apos;s goals</label>' +
+          '<button type="button" class="sm" id="btnTestHorn">Test Goal Horn</button>' +
+        '</div>' +
+        '<audio id="hornPreviewAudio" controls style="width:100%;display:none"></audio>' +
+        '<div class="row-between">' +
+          '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setReplayEnabled" ' + (s.replayEnabled !== false ? 'checked' : '') + ' /> Slow-motion replay on goals by default</label>' +
+          '<button type="button" class="sm" id="btnApplyGoalReplay">Apply Replay to All Goals</button>' +
+        '</div>' +
+      '</div>' +
+      (!localOnly
+        ? '<label class="field">Pre-game standings &amp; storyline (used by commentators in intro)' +
+            '<textarea id="setIntroContext" rows="3" placeholder="e.g. Sk8Balls sit 1st overall (5-0 in last 5); Kodiaks sit 12th (2-3 in last 5)...">' + esc(project.introContext || '') + '</textarea>' +
+          '</label>' +
+          '<div class="row"><button type="button" class="sm" id="btnFetchStandings">Auto-fetch standings from league</button></div>'
+        : '') +
+      (!localOnly ? renderAccordion('ai', 'AI Booth &amp; Voices', aiSummary, aiBody) : '') +
+      renderAccordion('replay', 'Slow-Mo Replay Settings', replaySummary, replayBody) +
+      renderAccordion('audio', localOnly ? 'Goal Horn Settings' : 'Goal Horn &amp; Audio Mix', hornSummary, hornBody) +
+      renderAccordion('timing', 'Clip Timing &amp; Transitions', timingSummary, timingBody) +
+      '<div class="row-between" style="margin-top:4px">' +
+        '<button type="button" id="btnSaveSetup" class="primary">Save Settings &amp; Moments</button>' +
+        '<button type="button" id="btnNextStep" class="accent">' + (localOnly ? 'Proceed to Render &amp; Watch &rarr;' : 'Next: Commentary Script &rarr;') + '</button>' +
+      '</div>';
+
+    host.querySelectorAll('details.accordion').forEach((det) => {
+      det.addEventListener('toggle', () => {
+        const k = det.dataset.acc;
+        if (!k) return;
+        if (det.open) openAccordions.add(k);
+        else openAccordions.delete(k);
+      });
+    });
+    host.querySelectorAll('input, select, textarea').forEach((el) => el.addEventListener('change', () => {
+      syncInputsToProject();
+      setDirty(true);
+      if (el.id === 'setCommMode') renderTabBody();
+    }));
     document.getElementById('btnApplyTeamSiren').addEventListener('click', () => {
-      syncSetupInputsToProject();
+      syncInputsToProject();
       const target = String(project.ourTeam || '').trim().toLowerCase();
       for (const m of project.moments || []) {
         if (m.type === 'goal') m.siren = Boolean(target && String(m.team || '').trim().toLowerCase() === target);
@@ -780,7 +966,7 @@ function renderTabBody() {
       showNotice('Updated goal horn flags for ' + (project.ourTeam || 'selected team'), 'ok');
     });
     document.getElementById('btnApplyGoalReplay').addEventListener('click', () => {
-      syncSetupInputsToProject();
+      syncInputsToProject();
       const enabled = Boolean(project.settings?.replayEnabled !== false);
       for (const m of project.moments || []) {
         if (m.type === 'goal') m.replay = enabled;
@@ -789,9 +975,9 @@ function renderTabBody() {
       renderMomentsList();
       showNotice((enabled ? 'Enabled' : 'Disabled') + ' slow-mo replay on all goals', 'ok');
     });
-    document.getElementById('btnDesignVoices').addEventListener('click', async () => {
+    document.getElementById('btnDesignVoices')?.addEventListener('click', async () => {
       try {
-        syncSetupInputsToProject();
+        syncInputsToProject();
         showNotice('Designing custom NHL Play-by-Play and Color Analyst voices via Gemini Voice Design...', '');
         const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/design-voices', {
           ttsModel: project.settings?.ttsModel || 'gemini-3.8-flash-tts',
@@ -808,9 +994,9 @@ function renderTabBody() {
         showNotice(err.message, 'err');
       }
     });
-    document.getElementById('btnFetchStandings').addEventListener('click', async () => {
+    document.getElementById('btnFetchStandings')?.addEventListener('click', async () => {
       try {
-        syncSetupInputsToProject();
+        syncInputsToProject();
         showNotice('Fetching standings from league site...', '');
         const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/standings', {
           ourTeam: project.ourTeam,
@@ -821,7 +1007,10 @@ function renderTabBody() {
           project.introContext = d.summaryText;
           document.getElementById('setIntroContext').value = d.summaryText;
           setDirty(true);
-          showNotice('Standings loaded from ' + (d.source || 'league'), 'ok');
+          const msg = d.isHistorical && d.asOfDate
+            ? 'Pre-game standings (entering ' + d.asOfDate + ') loaded from ' + (d.source || 'league')
+            : 'Current standings loaded from ' + (d.source || 'league') + ' (may include games after this date — edit if needed)';
+          showNotice(msg, 'ok');
         } else {
           showNotice('Standings not available automatically — type any pre-game notes in the box above.', 'warn');
         }
@@ -830,13 +1019,19 @@ function renderTabBody() {
       }
     });
     document.getElementById('btnTestHorn').addEventListener('click', () => {
-      syncSetupInputsToProject();
+      syncInputsToProject();
       const audio = document.getElementById('hornPreviewAudio');
       audio.style.display = 'block';
       audio.src = '/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/horn?ts=' + Date.now();
       audio.play().catch(() => {});
     });
     document.getElementById('btnSaveSetup').addEventListener('click', saveProject);
+    document.getElementById('btnNextStep').addEventListener('click', () => {
+      syncInputsToProject();
+      activeTab = isLocalOnlyMode() ? 'render' : 'script';
+      renderWorkflowChrome();
+      renderTabBody();
+    });
     return;
   }
 
@@ -925,18 +1120,35 @@ function renderTabBody() {
   // Render & Watch tab
   const moments = (project.moments || []).filter((m) => m.included !== false);
   const segCount = (project.script?.segments || []).length;
+  const statsHtml = localOnly
+    ? '<div class="grid-2">' +
+        '<div class="card" style="padding:12px"><div class="sub">Included moments</div><div class="mono" style="font-size:20px;margin-top:4px">' + moments.length + '</div></div>' +
+        '<div class="card" style="padding:12px"><div class="sub">Mode</div><div style="font-size:14px;margin-top:6px">Local Only (Rink Audio + Horn)</div></div>' +
+      '</div>'
+    : '<div class="grid-3">' +
+        '<div class="card" style="padding:12px"><div class="sub">Included moments</div><div class="mono" style="font-size:20px;margin-top:4px">' + moments.length + '</div></div>' +
+        '<div class="card" style="padding:12px"><div class="sub">Script segments</div><div class="mono" style="font-size:20px;margin-top:4px">' + segCount + '</div></div>' +
+        '<div class="card" style="padding:12px"><div class="sub">AI voiceover</div><div style="font-size:14px;margin-top:6px">' + (BOOT.geminiTtsConfigured ? 'Gemini 3.8 TTS ready' : 'Missing Google AI key') + '</div></div>' +
+      '</div>';
+
   host.innerHTML =
-    '<div class="grid-3">' +
-      '<div class="card" style="padding:12px"><div class="sub">Included moments</div><div class="mono" style="font-size:20px;margin-top:4px">' + moments.length + '</div></div>' +
-      '<div class="card" style="padding:12px"><div class="sub">Script segments</div><div class="mono" style="font-size:20px;margin-top:4px">' + segCount + '</div></div>' +
-      '<div class="card" style="padding:12px"><div class="sub">AI voiceover</div><div style="font-size:14px;margin-top:6px">' + (project.settings?.commentaryMode === 'none' ? 'Disabled' : BOOT.geminiTtsConfigured ? 'Gemini 3.8 TTS ready' : 'Missing Google AI key') + '</div></div>' +
-    '</div>' +
-    (!BOOT.geminiTtsConfigured && project.settings?.commentaryMode !== 'none'
-      ? '<div class="notice warn">Google AI Studio API key is not configured — rendering will skip missing voiceovers unless commentary mode is set to None or a key is added in Studio Settings.</div>'
+    statsHtml +
+    (!localOnly && !BOOT.geminiTtsConfigured
+      ? '<div class="notice warn">Google AI Studio API key is not configured — switch to <strong>Local Only (No AI)</strong> above, or add a key in Studio Settings.</div>'
       : '') +
-    '<div class="row-between">' +
-      '<span class="sub">Saves project &amp; runs FFmpeg + Gemini TTS in background</span>' +
-      '<button type="button" id="btnRenderHighlights" class="accent" ' + (activeJob ? 'disabled' : '') + '>Render Highlight Video</button>' +
+    '<div class="row-between" style="gap:12px">' +
+      '<label class="field" style="min-width:190px">Output resolution' +
+        '<select id="setUpscale">' +
+          '<option value=""' + (!s.upscale ? ' selected' : '') + '>Original resolution</option>' +
+          '<option value="1080p"' + (s.upscale === '1080p' ? ' selected' : '') + '>1080p</option>' +
+          '<option value="1440p"' + (s.upscale === '1440p' ? ' selected' : '') + '>1440p</option>' +
+          '<option value="4k"' + (s.upscale === '4k' ? ' selected' : '') + '>4K</option>' +
+        '</select>' +
+      '</label>' +
+      '<div class="row" style="align-items:flex-end;margin-left:auto">' +
+        '<span class="sub">' + (localOnly ? 'Local FFmpeg render (no AI calls)' : 'FFmpeg + Gemini TTS in background') + '</span>' +
+        '<button type="button" id="btnRenderHighlights" class="accent" ' + (activeJob ? 'disabled' : '') + '>Render Highlight Video</button>' +
+      '</div>' +
     '</div>' +
     (activeJob
       ? '<div class="notice">Rendering highlight video... The updated preview will appear here once finished.</div>'
@@ -969,6 +1181,7 @@ function renderTabBody() {
         '</div>'
       : '');
 
+  document.getElementById('setUpscale')?.addEventListener('change', () => { syncInputsToProject(); setDirty(true); });
   document.getElementById('btnRenderHighlights').addEventListener('click', startRender);
   document.getElementById('btnRevealHighlight')?.addEventListener('click', async () => {
     try {
@@ -998,18 +1211,19 @@ function renderTabBody() {
 }
 
 async function saveProject() {
-  syncSetupInputsToProject();
+  syncInputsToProject();
   const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights', { project });
   if (d.project) project = d.project;
   setDirty(false);
   showNotice('Saved highlights project.', 'ok');
+  renderWorkflowChrome();
   renderMomentsList();
   renderTabBody();
 }
 
 async function generateScript() {
   try {
-    syncSetupInputsToProject();
+    syncInputsToProject();
     showNotice('Generating broadcast commentary script with AI (analyzing moment clips when available)...', '');
     const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/script', { project });
     if (d.project) project = d.project;
@@ -1024,14 +1238,14 @@ async function generateScript() {
 
 async function exportVerticalShort(momentId) {
   try {
-    syncSetupInputsToProject();
+    syncInputsToProject();
     releaseHighlightPreviewVideo();
     const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/short', { momentId, project });
     setDirty(false);
     if (d.job) {
       activeJob = d.job;
       activeTab = 'render';
-      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'render'));
+      renderWorkflowChrome();
       renderJobBanner();
       renderMomentsList();
       renderTabBody();
@@ -1043,7 +1257,7 @@ async function exportVerticalShort(momentId) {
 
 async function startRender() {
   try {
-    syncSetupInputsToProject();
+    syncInputsToProject();
     releaseHighlightPreviewVideo();
     const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/render', { project });
     setDirty(false);
@@ -1077,15 +1291,6 @@ function renderJobBanner() {
     apiPost('/api/jobs/' + encodeURIComponent(activeJob.id) + '/cancel', {}).catch(() => {});
   });
 }
-
-document.querySelectorAll('.tab-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    syncSetupInputsToProject();
-    activeTab = btn.dataset.tab;
-    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-    renderTabBody();
-  });
-});
 
 document.getElementById('btnSaveAll').addEventListener('click', () => saveProject().catch((e) => showNotice(e.message, 'err')));
 document.getElementById('btnSeekBack5').addEventListener('click', () => seekVideo((video.currentTime || 0) - 5));
@@ -1228,7 +1433,7 @@ if (typeof EventSource === 'function') {
         highlightsVideoVersion = Date.now();
         showNotice('Highlight render complete!', 'ok');
         activeTab = 'render';
-        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'render'));
+        renderWorkflowChrome();
         fetch('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights')
           .then((r) => (r.ok ? r.json() : null))
           .then((info) => {
@@ -1255,6 +1460,7 @@ if (typeof EventSource === 'function') {
 }
 
 populateAddMomentForm();
+renderWorkflowChrome();
 renderMomentsList();
 renderTabBody();
 </script>

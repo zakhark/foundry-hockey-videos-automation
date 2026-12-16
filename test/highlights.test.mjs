@@ -11,6 +11,7 @@ import {
   buildHighlightTimeline,
   buildInitialHighlightsProject,
   computeMomentAudioTiming,
+  computeStandingsFromGames,
   computeTtsCacheHash,
   designHockeyBroadcastVoices,
   enrichTimelineMomentsContext,
@@ -20,6 +21,8 @@ import {
   generateCommentaryScript,
   loadSavedHockeyVoices,
   normalizeHighlightSettings,
+  parseLeagueHomepageStandingsHtml,
+  parseLeagueScheduleHtml,
   renderHighlightsVideo,
   renderVerticalShort,
   resolveTargetPaths,
@@ -298,7 +301,87 @@ test('fetchLeagueStandingsContext parses standings.json, computes from games.jso
   assert.equal(res2.ourTeamStanding.rank, 1);
   assert.equal(res2.opponentStanding.losses, 1);
 
-  // 3. Offline fallback never throws
+  // 3. Scoreless games.json does NOT coerce null scores into 0-0 ties; falls through to /schedule HTML with pre-game date cutoff
+  const scheduleHtmlSample = `
+    <tr data-teams="kodiaks sk8balls" data-href="games/77.html"><td class="num">77</td><td data-v="2026-11-16T00:00:00.000Z">Mon</td><td>8:00</td><td>JSA</td><td><a class="team" href="teams/sk8balls.html"><img src="x.png">Sk8Balls</a> @ <a class="team" href="teams/whalers.html">Whalers</a></td><td><a>5–2</a></td></tr>
+    <tr data-teams="flamingos sk8balls" data-href="games/78.html"><td class="num">78</td><td data-v="2026-11-20T00:00:00.000Z">Fri</td><td>8:00</td><td>JSA</td><td><a class="team" href="teams/sk8balls.html">Sk8Balls</a> @ <a class="team" href="teams/flamingos.html">Flamingos</a></td><td><a>2–3 OT</a></td></tr>
+    <tr data-teams="kodiaks flamingos" data-href="games/81.html"><td class="num">81</td><td data-v="2026-11-22T00:00:00.000Z">Sun</td><td>8:00</td><td>JSA</td><td><a class="team" href="teams/kodiaks.html">Kodiaks</a> @ <a class="team" href="teams/flamingos.html">Flamingos</a></td><td><a>4–2</a></td></tr>
+    <tr data-teams="kodiaks sk8balls" data-href="games/97.html"><td class="num">97</td><td data-v="2026-12-07T00:00:00.000Z">Mon</td><td>8:30</td><td>JSA</td><td><a class="team" href="teams/sk8balls.html">Sk8Balls</a> @ <a class="team" href="teams/kodiaks.html">Kodiaks</a></td><td><a>7–3</a></td></tr>
+    <tr data-teams="sk8balls green-goombas" data-href="games/107.html"><td class="num">107</td><td data-v="2026-12-18T00:00:00.000Z">Fri</td><td>9:00</td><td>JSA</td><td><a class="team" href="teams/sk8balls.html">Sk8Balls</a> @ <a class="team" href="teams/green-goombas.html">Green Goombas</a></td><td>Preview</td></tr>
+    <h2 id="changes">Schedule changes</h2>
+  `;
+  const parsedSchedule = parseLeagueScheduleHtml(scheduleHtmlSample);
+  assert.equal(parsedSchedule.length, 4);
+  assert.equal(parsedSchedule[1].extra, 'OT');
+
+  const resSchedule = await fetchLeagueStandingsContext({
+    siteUrl: 'https://league.example/',
+    awayTeam: 'Sk8Balls',
+    homeTeam: 'Kodiaks',
+    ourTeam: 'Sk8Balls',
+    gameDate: '2026-12-07',
+    fetchImpl: async (url) => {
+      if (url.endsWith('games.json')) {
+        return {
+          ok: true,
+          json: async () => ({
+            schema: 'games-v1',
+            season: 15,
+            games: [
+              { num: 77, date: '2026-11-16', away: 'Sk8Balls', home: 'Whalers', ttsGameId: 88328 },
+              { num: 97, date: '2026-12-07', away: 'Sk8Balls', home: 'Kodiaks', ttsGameId: 88343 },
+            ],
+          }),
+        };
+      }
+      if (url.endsWith('/schedule')) {
+        return { ok: true, text: async () => scheduleHtmlSample };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+  assert.equal(resSchedule.source, 'league-schedule');
+  assert.equal(resSchedule.isHistorical, true);
+  assert.equal(resSchedule.asOfDate, '2026-12-07');
+  assert.match(resSchedule.summaryText, /^Standings entering 2026-12-07:/);
+  // Game #97 on 2026-12-07 itself is excluded; Sk8Balls had 1W 0L 1OTL = 3 pts entering 12-07
+  assert.equal(resSchedule.ourTeamStanding.wins, 1);
+  assert.equal(resSchedule.ourTeamStanding.losses, 0);
+  assert.equal(resSchedule.ourTeamStanding.otl, 1);
+  assert.equal(resSchedule.ourTeamStanding.points, 3);
+  assert.equal(resSchedule.ourTeamStanding.last5, '1-0-1 (WO)');
+
+  // 4. League homepage standings table fallback when /schedule is unavailable
+  const homeHtmlSample = `
+    <table class="sortable pin-2">
+      <thead><tr><th>#</th><th>Team</th><th>GP</th><th>W</th><th>L</th><th>OTL</th><th>PTS</th><th>P%</th><th>GF</th><th>GA</th><th>DIFF</th><th>GF/G</th><th>GA/G</th><th>PIM</th><th>Streak</th><th>Last 5</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td><a class="team">Sk8Balls</a></td><td>15</td><td>13</td><td>1</td><td>1</td><td>27</td><td>90%</td><td>73</td><td>34</td><td>+39</td><td>4.87</td><td>2.27</td><td>8</td><td>W7</td><td><span class="form"><i>W</i><i>W</i><i>W</i><i>W</i><i>W</i></span></td></tr>
+        <tr><td>12</td><td><a class="team">Kodiaks</a></td><td>15</td><td>2</td><td>11</td><td>2</td><td>6</td><td>20%</td><td>35</td><td>90</td><td>-55</td><td>2.33</td><td>6.00</td><td>14</td><td>L1</td><td><span class="form"><i>L</i><i>L</i><i>W</i><i>W</i><i>L</i></span></td></tr>
+      </tbody>
+    </table>
+  `;
+  assert.equal(parseLeagueHomepageStandingsHtml(homeHtmlSample).length, 2);
+  const resHome = await fetchLeagueStandingsContext({
+    siteUrl: 'https://league.example/',
+    awayTeam: 'Sk8Balls',
+    homeTeam: 'Kodiaks',
+    ourTeam: 'Sk8Balls',
+    gameDate: '2026-12-07',
+    fetchImpl: async (url) => {
+      if (url === 'https://league.example/') {
+        return { ok: true, text: async () => homeHtmlSample };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+  assert.equal(resHome.source, 'league-standings');
+  assert.equal(resHome.isHistorical, false);
+  assert.equal(resHome.ourTeamStanding.wins, 13);
+  assert.equal(resHome.ourTeamStanding.last5, '5-0 (WWWWW)');
+  assert.equal(computeStandingsFromGames([{ date: '2026-11-01', away: 'A', home: 'B', awayScore: null, homeScore: null }]).length, 0);
+
+  // 5. Offline fallback never throws
   const res3 = await fetchLeagueStandingsContext({
     siteUrl: 'https://league.example/',
     awayTeam: 'Sk8Balls',
@@ -846,6 +929,13 @@ test('Studio server serves Highlights UI, compiles inline script, and handles Hi
   new Function(hlScripts[0]);
   assert.ok(!hlHtml.includes("highlightsVideoUrl) + '?t='"));
   assert.ok(hlHtml.includes("highlightsVideoUrl) + '&t='"));
+  assert.ok(hlHtml.includes('id="modeSwitcherHost"'));
+  assert.ok(hlHtml.includes('Local Only (No AI)'));
+  assert.ok(hlHtml.includes('AI Commentary'));
+  assert.ok(hlHtml.includes('<details class="accordion"'));
+  const renderTabIdx = hlHtml.indexOf('// Render & Watch tab');
+  const upscaleIdx = hlHtml.indexOf('id="setUpscale"');
+  assert.ok(renderTabIdx !== -1 && upscaleIdx > renderTabIdx, 'expected #setUpscale inside Render & Watch tab');
 
   // 3b. Video endpoint serves .highlights.mp4 (not .edited.mp4) when kind=highlights&t=...
   fs.writeFileSync(path.join(downloadsDir, `${id}.edited.mp4`), 'edited-video-payload');

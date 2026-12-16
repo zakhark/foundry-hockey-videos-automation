@@ -564,14 +564,20 @@ function formatStandingLine(team, row) {
   return bits.join(' ');
 }
 
-function computeStandingsFromGames(games = [], upToDate = '') {
+function parseScoreNumber(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+export function computeStandingsFromGames(games = [], upToDate = '') {
   const cutoff = normalizeIsoDate(upToDate || '') || '';
   const table = new Map();
   const ensureTeam = (name) => {
     const canon = normalizeLeagueTeamName(name);
     if (!canon) return null;
     if (!table.has(canon)) {
-      table.set(canon, { team: canon, gp: 0, wins: 0, losses: 0, ties: 0, points: 0, gf: 0, ga: 0, results: [] });
+      table.set(canon, { team: canon, gp: 0, wins: 0, losses: 0, otl: 0, ties: 0, points: 0, gf: 0, ga: 0, results: [] });
     }
     return table.get(canon);
   };
@@ -584,18 +590,20 @@ function computeStandingsFromGames(games = [], upToDate = '') {
     const gDate = normalizeIsoDate(g.date || '') || '';
     if (cutoff && gDate && gDate >= cutoff) continue;
 
-    let awayScore = g.awayScore ?? g.score?.away ?? null;
-    let homeScore = g.homeScore ?? g.score?.home ?? null;
-    if ((awayScore == null || homeScore == null) && typeof g.score === 'string') {
-      const m = g.score.match(/(\d+)\s*[-:]\s*(\d+)/);
+    let awayScore = parseScoreNumber(g.awayScore ?? g.score?.away);
+    let homeScore = parseScoreNumber(g.homeScore ?? g.score?.home);
+    let extra = String(g.extra || '').trim().toUpperCase();
+    if (!extra && g.overtime === true) extra = 'OT';
+
+    if ((awayScore === null || homeScore === null) && typeof g.score === 'string') {
+      const m = g.score.match(/(\d+)\s*[–—:-]\s*(\d+)(?:\s*(OT|SO))?/i);
       if (m) {
         awayScore = Number(m[1]);
         homeScore = Number(m[2]);
+        if (!extra && m[3]) extra = m[3].toUpperCase();
       }
     }
-    if (!Number.isFinite(Number(awayScore)) || !Number.isFinite(Number(homeScore))) continue;
-    awayScore = Number(awayScore);
-    homeScore = Number(homeScore);
+    if (awayScore === null || homeScore === null) continue;
 
     const awayRow = ensureTeam(g.away);
     const homeRow = ensureTeam(g.home);
@@ -608,18 +616,31 @@ function computeStandingsFromGames(games = [], upToDate = '') {
     homeRow.gf += homeScore;
     homeRow.ga += awayScore;
 
+    const isOtOrSo = extra === 'OT' || extra === 'SO';
     if (awayScore > homeScore) {
       awayRow.wins++;
       awayRow.points += 2;
       awayRow.results.push('W');
-      homeRow.losses++;
-      homeRow.results.push('L');
+      if (isOtOrSo) {
+        homeRow.otl++;
+        homeRow.points += 1;
+        homeRow.results.push('OTL');
+      } else {
+        homeRow.losses++;
+        homeRow.results.push('L');
+      }
     } else if (homeScore > awayScore) {
       homeRow.wins++;
       homeRow.points += 2;
       homeRow.results.push('W');
-      awayRow.losses++;
-      awayRow.results.push('L');
+      if (isOtOrSo) {
+        awayRow.otl++;
+        awayRow.points += 1;
+        awayRow.results.push('OTL');
+      } else {
+        awayRow.losses++;
+        awayRow.results.push('L');
+      }
     } else {
       awayRow.ties++;
       homeRow.ties++;
@@ -637,20 +658,102 @@ function computeStandingsFromGames(games = [], upToDate = '') {
     const recent5 = r.results.slice(-5);
     const w5 = recent5.filter((x) => x === 'W').length;
     const l5 = recent5.filter((x) => x === 'L').length;
-    const t5 = recent5.filter((x) => x === 'T').length;
+    const otOrTie5 = recent5.filter((x) => x === 'OTL' || x === 'T').length;
+    const rec5Str = recent5.map((x) => (x === 'OTL' ? 'O' : x)).join('');
     return {
       rank: idx + 1,
       team: r.team,
       gp: r.gp,
       wins: r.wins,
       losses: r.losses,
-      ties: r.ties,
+      ties: r.otl + r.ties,
+      otl: r.otl,
       points: r.points,
       gf: r.gf,
       ga: r.ga,
-      last5: recent5.length > 0 ? `${w5}-${l5}${t5 ? `-${t5}` : ''} (${recent5.join('')})` : '',
+      last5: recent5.length > 0 ? `${w5}-${l5}${otOrTie5 ? `-${otOrTie5}` : ''} (${rec5Str})` : '',
     };
   });
+}
+
+export function parseLeagueScheduleHtml(html) {
+  const src = String(html || '').split(/id=["']changes["']/i)[0];
+  const games = [];
+  const rowMatches = src.matchAll(/<tr[^>]*data-teams="[^"]+"[^>]*>([\s\S]*?)<\/tr>/gi);
+  for (const m of rowMatches) {
+    const tr = m[1];
+    const dateM = tr.match(/data-v="(\d{4}-\d{2}-\d{2})/i);
+    if (!dateM) continue;
+    const teams = [...tr.matchAll(/<a[^>]*class="team[^"]*"[^>]*>([\s\S]*?)<\/a>/gi)].map((x) =>
+      x[1].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim()
+    );
+    if (teams.length < 2) continue;
+    const tds = [...tr.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((x) =>
+      x[1].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim()
+    );
+    if (tds.length === 0) continue;
+    const resCell = tds[tds.length - 1];
+    const scoreM = resCell.match(/(\d+)\s*[–—-]\s*(\d+)(?:\s*(OT|SO))?/i);
+    if (!scoreM) continue;
+    const numM = tr.match(/<td[^>]*class="num"[^>]*>(\d+)<\/td>/i);
+    games.push({
+      num: numM ? Number(numM[1]) : 0,
+      date: dateM[1],
+      away: teams[0],
+      home: teams[1],
+      awayScore: Number(scoreM[1]),
+      homeScore: Number(scoreM[2]),
+      extra: (scoreM[3] || '').toUpperCase(),
+    });
+  }
+  return games;
+}
+
+export function parseLeagueHomepageStandingsHtml(html) {
+  const rows = [];
+  const tableM = String(html || '').match(/<table[^>]*class="[^"]*sortable[^"]*"[^>]*>([\s\S]*?)<\/table>/i);
+  if (!tableM) return rows;
+  const tbodyM = tableM[1].match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/i);
+  const body = tbodyM ? tbodyM[1] : tableM[1];
+  const trMatches = body.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi);
+  for (const m of trMatches) {
+    const tdHtmls = [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((x) => x[1]);
+    if (tdHtmls.length < 7) continue;
+    const plain = tdHtmls.map((c) => c.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim());
+    const rank = Number(plain[0]);
+    const team = normalizeLeagueTeamName(plain[1]);
+    const gp = Number(plain[2]);
+    const wins = Number(plain[3]);
+    const losses = Number(plain[4]);
+    const otl = Number(plain[5]);
+    const points = Number(plain[6]);
+    if (!Number.isFinite(rank) || !team || !Number.isFinite(wins) || !Number.isFinite(losses) || !Number.isFinite(points)) {
+      continue;
+    }
+    const lastCellHtml = tdHtmls[tdHtmls.length - 1] || '';
+    const formLetters = [...lastCellHtml.matchAll(/<i[^>]*>([A-Za-z]+)<\/i>/gi)].map((x) => x[1].trim().toUpperCase());
+    let last5 = '';
+    if (formLetters.length > 0) {
+      const w5 = formLetters.filter((x) => x === 'W').length;
+      const l5 = formLetters.filter((x) => x === 'L').length;
+      const ot5 = formLetters.filter((x) => x === 'O' || x === 'OTL' || x === 'T').length;
+      last5 = `${w5}-${l5}${ot5 ? `-${ot5}` : ''} (${formLetters.map((x) => (x === 'OTL' ? 'O' : x[0])).join('')})`;
+    }
+    const streak = tdHtmls.length >= 15 ? plain[tdHtmls.length - 2] : '';
+    rows.push({
+      rank,
+      team,
+      gp: Number.isFinite(gp) ? gp : null,
+      wins,
+      losses,
+      ties: Number.isFinite(otl) ? otl : 0,
+      otl: Number.isFinite(otl) ? otl : 0,
+      points,
+      streak,
+      last5,
+    });
+  }
+  return rows;
 }
 
 function parseStandingsJsonRows(raw) {
@@ -713,13 +816,14 @@ export async function fetchLeagueStandingsContext({
   timeoutMs = 8000,
 } = {}) {
   const baseUrl = normalizeSiteUrl(siteUrl || DEFAULT_SITE_URL);
+  const cutoff = normalizeIsoDate(gameDate || '') || '';
   const normAway = normalizeLeagueTeamName(awayTeam);
   const normHome = normalizeLeagueTeamName(homeTeam);
   const normOur = normalizeLeagueTeamName(ourTeam);
   const findTeam = (rows, name) =>
     rows.find((r) => name && normalizeLeagueTeamName(r.team).toLowerCase() === name.toLowerCase()) || null;
 
-  const finalize = (source, rows) => {
+  const finalize = (source, rows, { isHistorical = false } = {}) => {
     const awayRow = findTeam(rows, normAway);
     const homeRow = findTeam(rows, normHome);
     const ourRow = normOur ? findTeam(rows, normOur) : awayRow;
@@ -729,11 +833,16 @@ export async function fetchLeagueStandingsContext({
       awayRow ? formatStandingLine(normAway, awayRow) : '',
       homeRow ? formatStandingLine(normHome, homeRow) : '',
     ].filter(Boolean);
+    const asOfDate = isHistorical && cutoff ? cutoff : '';
+    const summaryText =
+      lines.length > 0 && asOfDate ? `Standings entering ${asOfDate}:\n${lines.join('\n')}` : lines.join('\n');
     return {
       source,
+      isHistorical: Boolean(asOfDate),
+      asOfDate,
       ourTeamStanding: ourRow,
       opponentStanding: oppRow,
-      summaryText: lines.join('\n'),
+      summaryText,
       rawStandings: rows,
     };
   };
@@ -751,33 +860,61 @@ export async function fetchLeagueStandingsContext({
     }
   };
 
+  const fetchTextSafe = async (url) => {
+    try {
+      const res = await fetchImpl(url, {
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok || typeof res.text !== 'function') return '';
+      return await res.text();
+    } catch {
+      return '';
+    }
+  };
+
   const standingsJson = await fetchJsonSafe(`${baseUrl}standings.json`);
   if (standingsJson) {
     const rows = parseStandingsJsonRows(standingsJson);
-    if (rows.length > 0) return finalize('standings.json', rows);
+    if (rows.length > 0) return finalize('standings.json', rows, { isHistorical: false });
   }
 
   const gamesJson = await fetchJsonSafe(`${baseUrl}games.json`);
   if (gamesJson && Array.isArray(gamesJson.games)) {
     const rows = computeStandingsFromGames(gamesJson.games, gameDate);
-    if (rows.length > 0) return finalize('games.json', rows);
+    if (rows.length > 0) return finalize('games.json', rows, { isHistorical: Boolean(cutoff) });
+  }
+
+  const scheduleHtml = await fetchTextSafe(`${baseUrl}schedule`);
+  if (scheduleHtml) {
+    const scheduleGames = parseLeagueScheduleHtml(scheduleHtml);
+    if (scheduleGames.length > 0) {
+      const rows = computeStandingsFromGames(scheduleGames, gameDate);
+      if (rows.length > 0) return finalize('league-schedule', rows, { isHistorical: Boolean(cutoff) });
+    }
+  }
+
+  const homeHtml = await fetchTextSafe(baseUrl);
+  if (homeHtml) {
+    const rows = parseLeagueHomepageStandingsHtml(homeHtml);
+    if (rows.length > 0) return finalize('league-standings', rows, { isHistorical: false });
   }
 
   if (boxscoreUrl) {
     try {
       const u = new URL(boxscoreUrl.replace(/([^:]\/)\/+/g, '$1'));
       const statsUrl = `${u.origin}/display-stats.php?league=1`;
-      const res = await fetchImpl(statsUrl, { signal: AbortSignal.timeout(timeoutMs) });
-      if (res.ok) {
-        const html = await res.text();
+      const html = await fetchTextSafe(statsUrl);
+      if (html) {
         const rows = parseTimeToScoreStandingsHtml(html);
-        if (rows.length > 0) return finalize('timetoscore', rows);
+        if (rows.length > 0) return finalize('timetoscore', rows, { isHistorical: false });
       }
     } catch {}
   }
 
   return {
     source: 'unavailable',
+    isHistorical: false,
+    asOfDate: '',
     ourTeamStanding: null,
     opponentStanding: null,
     summaryText: '',

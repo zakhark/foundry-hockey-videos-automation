@@ -30,6 +30,7 @@ export function parseArgs(argv) {
     description: null,
     chapters: null,
     privacy: 'unlisted',
+    target: null,
     yes: false,
     useUi: true,
   };
@@ -40,6 +41,7 @@ export function parseArgs(argv) {
     else if (a === '--manual') args.manual = true;
     else if (a === '--yes' || a === '-y') args.yes = true;
     else if (a === '--no-ui') args.useUi = false;
+    else if (a === '--target' && argv[i + 1]) args.target = String(argv[++i]).toLowerCase();
     else if (a === '--title' && argv[i + 1]) args.title = argv[++i];
     else if (a === '--description' && argv[i + 1]) args.description = argv[++i];
     else if (a === '--chapters' && argv[i + 1]) args.chapters = argv[++i];
@@ -71,7 +73,7 @@ export function buildFullDescription(extraDescription, chaptersText) {
   return parts.join('\n\n');
 }
 
-export function saveYoutubeMetadata(metaPath, { youtubeUrl, uploadSettings } = {}) {
+export function saveYoutubeMetadata(metaPath, { youtubeUrl, uploadSettings, isHighlights = false } = {}) {
   let existingMeta = {};
   if (fs.existsSync(metaPath)) {
     try {
@@ -82,15 +84,21 @@ export function saveYoutubeMetadata(metaPath, { youtubeUrl, uploadSettings } = {
   }
   const mergedMeta = { ...existingMeta };
   if (uploadSettings && typeof uploadSettings === 'object') {
-    mergedMeta.uploadSettings = uploadSettings;
+    if (isHighlights) mergedMeta.highlightsUploadSettings = uploadSettings;
+    else mergedMeta.uploadSettings = uploadSettings;
   }
   if (youtubeUrl) {
     const videoId = extractYoutubeVideoId(youtubeUrl);
     const normalizedUrl = videoId
       ? `https://www.youtube.com/watch?v=${videoId}`
       : normalizeYoutubeUrl(youtubeUrl);
-    if (videoId) mergedMeta.youtubeVideoId = videoId;
-    if (normalizedUrl) mergedMeta.youtubeUrl = normalizedUrl;
+    if (isHighlights) {
+      if (videoId) mergedMeta.highlightsYoutubeVideoId = videoId;
+      if (normalizedUrl) mergedMeta.highlightsYoutubeUrl = normalizedUrl;
+    } else {
+      if (videoId) mergedMeta.youtubeVideoId = videoId;
+      if (normalizedUrl) mergedMeta.youtubeUrl = normalizedUrl;
+    }
   }
   fs.mkdirSync(path.dirname(metaPath), { recursive: true });
   fs.writeFileSync(metaPath, JSON.stringify(mergedMeta, null, 2) + '\n', 'utf8');
@@ -176,11 +184,16 @@ function getAuthenticatedClient() {
   return oauth2Client;
 }
 
-function resolveMetadata(videoPath, args) {
+export function resolveMetadata(videoPath, args = {}) {
   const absVideo = path.resolve(videoPath);
-  const baseStem = absVideo.replace(/(\.edited)?\.[^.]+$/, '');
+  const isHighlights = args.target === 'highlights' || /\.highlights\.[^.]+$/i.test(absVideo);
+  const baseStem = absVideo.replace(/(\.(?:edited|highlights))?\.[^.]+$/, '');
   const planPath = `${baseStem}.plan.json`;
-  const chaptersPath = args.chapters ? path.resolve(args.chapters) : `${baseStem}.chapters.txt`;
+  const chaptersPath = args.chapters
+    ? path.resolve(args.chapters)
+    : isHighlights
+      ? `${baseStem}.highlights.chapters.txt`
+      : `${baseStem}.chapters.txt`;
 
   const plan = fs.existsSync(planPath) ? JSON.parse(fs.readFileSync(planPath, 'utf8')) : null;
 
@@ -189,6 +202,9 @@ function resolveMetadata(videoPath, args) {
     if (plan?.date && plan?.teams) title = `${plan.date} ${plan.teams}`;
     else if (plan?.teams) title = plan.teams;
     else title = path.basename(baseStem);
+    if (isHighlights && !/^\[Highlights\]\b/i.test(title)) {
+      title = `[Highlights] ${title}`;
+    }
   }
 
   const descParts = [];
@@ -203,6 +219,7 @@ function resolveMetadata(videoPath, args) {
     title,
     chaptersPath,
     description: descParts.join('\n\n'),
+    isHighlights,
   };
 }
 
@@ -325,7 +342,7 @@ async function confirmAndOverrideChapters(
   }
 }
 
-async function runManualCliUpload({ absVideo, metaPath, title, privacy, extraDescription, description }) {
+async function runManualCliUpload({ absVideo, metaPath, title, privacy, extraDescription, description, isHighlights = false }) {
   console.log('\n=== Manual Browser Upload ===');
   console.log(`Video file: ${absVideo}`);
   console.log(`Upload URL: ${YOUTUBE_UPLOAD_PAGE_URL}`);
@@ -365,6 +382,7 @@ async function runManualCliUpload({ absVideo, metaPath, title, privacy, extraDes
   saveYoutubeMetadata(metaPath, {
     youtubeUrl: enteredUrl || undefined,
     uploadSettings: { title, privacy, extraDescription: extraDescription || '' },
+    isHighlights,
   });
 
   if (enteredUrl) {
@@ -375,7 +393,7 @@ async function runManualCliUpload({ absVideo, metaPath, title, privacy, extraDes
 }
 
 async function uploadVideo(args) {
-  let { absVideo, baseStem, title, chaptersPath, description } = resolveMetadata(args.video, args);
+  let { absVideo, baseStem, title, chaptersPath, description, isHighlights } = resolveMetadata(args.video, args);
   const metaPath = `${baseStem}.meta.json`;
 
   if (!fs.existsSync(absVideo)) {
@@ -409,7 +427,7 @@ async function uploadVideo(args) {
       {
         oauthReady,
         uploadMode: useManual ? 'manual' : 'api',
-        existingYoutubeUrl: existingMeta.youtubeUrl || '',
+        existingYoutubeUrl: isHighlights ? (existingMeta.highlightsYoutubeUrl || '') : (existingMeta.youtubeUrl || ''),
       }
     );
     title = confirmed.title;
@@ -424,6 +442,7 @@ async function uploadVideo(args) {
           privacy: args.privacy,
           extraDescription: confirmed.extraDescription || '',
         },
+        isHighlights,
       });
       if (confirmed.action === 'manual_save') {
         console.log(`Saved YouTube URL -> ${metaPath}`);
@@ -440,6 +459,7 @@ async function uploadVideo(args) {
       privacy: args.privacy,
       extraDescription: args.description || '',
       description,
+      isHighlights,
     });
     return;
   } else if (!args.yes && process.stdin.isTTY) {
@@ -501,6 +521,7 @@ async function uploadVideo(args) {
         privacy: args.privacy,
         extraDescription: args.description || '',
       },
+      isHighlights,
     });
     console.log(`Saved YouTube URL -> ${metaPath}`);
   } catch (err) {

@@ -17,6 +17,7 @@ import {
   loadEnvFiles,
   mapRawTimeToEdited,
   normalizeSiteUrl,
+  normalizeYoutubeUrl,
 } from './analytics.mjs';
 import { createAnalyticsUiHandler } from './analytics-ui.mjs';
 import {
@@ -73,6 +74,7 @@ import {
   generateCommentaryScript,
   loadSavedHockeyVoices,
   normalizeHighlightSettings,
+  rewriteCommentarySegment,
   syncMomentsFromPlan,
   synthesizeCommentarySegment,
 } from './highlights.mjs';
@@ -163,7 +165,8 @@ function sendText(res, status, text, contentType = 'text/plain; charset=utf-8') 
 // Only Studio's UUID-named outputs qualify. Older releases omitted the owner PID.
 function cleanAbandonedRenders(dir) {
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  const pattern = /^\.tmp-render-(?:pid([1-9][0-9]{0,9})\.)?[A-Za-z0-9_-]{1,64}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.mp4$/;
+  const pattern =
+    /^\.tmp-(?:render|highlights-render|short)-(?:pid([1-9][0-9]{0,9})\.)?[A-Za-z0-9_-]{1,128}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.(?:mp4|chapters\.txt)$/;
   let names;
   try { names = fs.readdirSync(dir); } catch { return; }
   for (const name of names) {
@@ -244,6 +247,12 @@ function buildSuggestedTitle(summary, meta, plan) {
   const dateStr = summary?.date || plan?.date || meta?.date || '';
   const teamsStr = summary?.teams || plan?.teams || meta?.teams || `Game ${summary?.id || ''}`;
   return [dateStr, teamsStr].filter(Boolean).join(' - ');
+}
+
+function buildSuggestedHighlightsTitle(summary, meta, plan) {
+  const base = buildSuggestedTitle(summary, meta, plan);
+  if (!base) return '[Highlights]';
+  return /^\[Highlights\]\b/i.test(base) ? base : `[Highlights] ${base}`;
 }
 
 function getFileSig(filePath) {
@@ -1250,6 +1259,14 @@ export async function startStudioServer({
       const chapters = parseChaptersText(chaptersText);
       const uploadVideoKind = fs.existsSync(p.editedPath) ? 'edited' : fs.existsSync(p.rawPath) ? 'raw' : '';
       const uploadVideoPath = uploadVideoKind === 'edited' ? p.editedPath : uploadVideoKind === 'raw' ? p.rawPath : '';
+      const highlightsChaptersText = fs.existsSync(p.highlightsChaptersPath)
+        ? fs.readFileSync(p.highlightsChaptersPath, 'utf8')
+        : '';
+      const highlightsChapters = parseChaptersText(highlightsChaptersText);
+      const highlightsVideoPath = fs.existsSync(p.highlightsVideoPath) ? p.highlightsVideoPath : '';
+      const highlightsYoutubeUrl = normalizeYoutubeUrl(
+        meta?.highlightsYoutubeUrl || meta?.highlightsYoutubeVideoId || ''
+      );
       sendJson(res, 200, {
         summary,
         meta,
@@ -1262,6 +1279,12 @@ export async function startStudioServer({
         uploadSettings: meta?.uploadSettings || null,
         uploadVideoPath,
         uploadVideoKind,
+        highlightsChaptersText,
+        highlightsChapters,
+        suggestedHighlightsTitle: buildSuggestedHighlightsTitle(summary, meta, plan),
+        highlightsUploadSettings: meta?.highlightsUploadSettings || null,
+        highlightsVideoPath,
+        highlightsYoutubeUrl,
         highlights: readJsonSafe(p.highlightsJsonPath, null),
       });
       return;
@@ -1767,6 +1790,7 @@ export async function startStudioServer({
           sendJson(res, 400, { error: 'Invalid game id' });
           return;
         }
+        const isHighlights = body.target === 'highlights';
         const rawText = String(body.chaptersText || '');
         const chapters = parseChaptersText(rawText);
         if (chapters.length > 0) {
@@ -1777,21 +1801,39 @@ export async function startStudioServer({
           }
         }
         const p = gamePaths(id);
+        const chaptersFilePath = isHighlights ? p.highlightsChaptersPath : p.chaptersPath;
         fs.mkdirSync(currentDownloadsDir, { recursive: true });
-        fs.writeFileSync(p.chaptersPath, rawText.trim() ? rawText.trimEnd() + '\n' : '', 'utf8');
+        fs.writeFileSync(chaptersFilePath, rawText.trim() ? rawText.trimEnd() + '\n' : '', 'utf8');
 
         let uploadSettings = null;
         if (body.title !== undefined || body.privacy !== undefined || body.extraDescription !== undefined) {
           const existingMeta = readJsonSafe(p.metaPath, {}) || {};
-          uploadSettings = buildUpdatedUploadSettings(existingMeta.uploadSettings, body);
+          const prevSettings = isHighlights ? existingMeta.highlightsUploadSettings : existingMeta.uploadSettings;
+          uploadSettings = buildUpdatedUploadSettings(prevSettings, body);
           fs.writeFileSync(
             p.metaPath,
-            JSON.stringify({ ...existingMeta, uploadSettings }, null, 2) + '\n',
+            JSON.stringify(
+              {
+                ...existingMeta,
+                ...(isHighlights ? { highlightsUploadSettings: uploadSettings } : { uploadSettings }),
+              },
+              null,
+              2
+            ) + '\n',
             'utf8'
           );
         }
 
-        sendJson(res, 200, { ok: true, chapters, ...(uploadSettings ? { uploadSettings } : {}) });
+        if (isHighlights) {
+          sendJson(res, 200, {
+            ok: true,
+            target: 'highlights',
+            chapters,
+            ...(uploadSettings ? { highlightsUploadSettings: uploadSettings } : {}),
+          });
+        } else {
+          sendJson(res, 200, { ok: true, chapters, ...(uploadSettings ? { uploadSettings } : {}) });
+        }
         return;
       }
 
@@ -1810,8 +1852,10 @@ export async function startStudioServer({
           return;
         }
 
+        const isHighlights = body.target === 'highlights';
         const p = gamePaths(id);
-        let savedChaptersText = fs.existsSync(p.chaptersPath) ? fs.readFileSync(p.chaptersPath, 'utf8') : '';
+        const chaptersFilePath = isHighlights ? p.highlightsChaptersPath : p.chaptersPath;
+        let savedChaptersText = fs.existsSync(chaptersFilePath) ? fs.readFileSync(chaptersFilePath, 'utf8') : '';
         let savedChapters = parseChaptersText(savedChaptersText);
         let writeChapters = false;
 
@@ -1846,35 +1890,56 @@ export async function startStudioServer({
 
         fs.mkdirSync(currentDownloadsDir, { recursive: true });
         if (writeChapters) {
-          fs.writeFileSync(p.chaptersPath, savedChaptersText, 'utf8');
+          fs.writeFileSync(chaptersFilePath, savedChaptersText, 'utf8');
         }
 
         const existingMeta = readJsonSafe(p.metaPath, {}) || {};
         const nextMeta = { ...existingMeta };
-        let uploadSettings = existingMeta.uploadSettings || null;
+        let uploadSettings = (isHighlights ? existingMeta.highlightsUploadSettings : existingMeta.uploadSettings) || null;
         if (body.title !== undefined || body.privacy !== undefined || body.extraDescription !== undefined) {
-          uploadSettings = buildUpdatedUploadSettings(existingMeta.uploadSettings, body);
-          nextMeta.uploadSettings = uploadSettings;
+          uploadSettings = buildUpdatedUploadSettings(uploadSettings, body);
+          if (isHighlights) nextMeta.highlightsUploadSettings = uploadSettings;
+          else nextMeta.uploadSettings = uploadSettings;
         }
         if (isClear) {
-          delete nextMeta.youtubeVideoId;
-          delete nextMeta.youtubeUrl;
+          if (isHighlights) {
+            delete nextMeta.highlightsYoutubeVideoId;
+            delete nextMeta.highlightsYoutubeUrl;
+          } else {
+            delete nextMeta.youtubeVideoId;
+            delete nextMeta.youtubeUrl;
+          }
+        } else if (isHighlights) {
+          nextMeta.highlightsYoutubeVideoId = youtubeVideoId;
+          nextMeta.highlightsYoutubeUrl = youtubeUrl;
         } else {
           nextMeta.youtubeVideoId = youtubeVideoId;
           nextMeta.youtubeUrl = youtubeUrl;
         }
         fs.writeFileSync(p.metaPath, JSON.stringify(nextMeta, null, 2) + '\n', 'utf8');
 
-        invalidateAnalyticsHandler(id);
+        if (!isHighlights) invalidateAnalyticsHandler(id);
         broadcastSse('state', buildAppState());
-        sendJson(res, 200, {
-          ok: true,
-          youtubeVideoId,
-          youtubeUrl,
-          uploadSettings,
-          chaptersText: savedChaptersText,
-          chapters: savedChapters,
-        });
+        if (isHighlights) {
+          sendJson(res, 200, {
+            ok: true,
+            target: 'highlights',
+            highlightsYoutubeVideoId: youtubeVideoId,
+            highlightsYoutubeUrl: youtubeUrl,
+            highlightsUploadSettings: uploadSettings,
+            highlightsChaptersText: savedChaptersText,
+            highlightsChapters: savedChapters,
+          });
+        } else {
+          sendJson(res, 200, {
+            ok: true,
+            youtubeVideoId,
+            youtubeUrl,
+            uploadSettings,
+            chaptersText: savedChaptersText,
+            chapters: savedChapters,
+          });
+        }
         return;
       }
 
@@ -1892,8 +1957,13 @@ export async function startStudioServer({
           sendJson(res, 400, { error: 'Invalid game id' });
           return;
         }
+        const isHighlights = body.target === 'highlights';
         const p = gamePaths(id);
-        const videoPath = fs.existsSync(p.editedPath) ? p.editedPath : p.rawPath;
+        const videoPath = isHighlights
+          ? p.highlightsVideoPath
+          : fs.existsSync(p.editedPath)
+            ? p.editedPath
+            : p.rawPath;
         if (!fs.existsSync(videoPath)) {
           sendJson(res, 404, { error: 'No video file found on disk.' });
           return;
@@ -1924,17 +1994,27 @@ export async function startStudioServer({
           sendJson(res, 400, { error: 'Invalid game id' });
           return;
         }
+        const isHighlights = body.target === 'highlights';
         const p = gamePaths(id);
-        const videoPath = fs.existsSync(p.editedPath) ? p.editedPath : p.rawPath;
+        const videoPath = isHighlights
+          ? p.highlightsVideoPath
+          : fs.existsSync(p.editedPath)
+            ? p.editedPath
+            : p.rawPath;
         if (!fs.existsSync(videoPath)) {
-          sendJson(res, 400, { error: 'No video file found to upload.' });
+          sendJson(res, 400, {
+            error: isHighlights
+              ? 'Highlight video (.highlights.mp4) not found. Render highlights first.'
+              : 'No video file found to upload.',
+          });
           return;
         }
         const privacy = PRIVACY_VALUES.has(String(body.privacy || '').toLowerCase())
           ? String(body.privacy).toLowerCase()
           : 'unlisted';
 
-        let savedChaptersText = fs.existsSync(p.chaptersPath) ? fs.readFileSync(p.chaptersPath, 'utf8') : '';
+        const chaptersFilePath = isHighlights ? p.highlightsChaptersPath : p.chaptersPath;
+        let savedChaptersText = fs.existsSync(chaptersFilePath) ? fs.readFileSync(chaptersFilePath, 'utf8') : '';
         let savedChapters = parseChaptersText(savedChaptersText);
         let writeChapters = false;
 
@@ -1957,7 +2037,7 @@ export async function startStudioServer({
 
         if (writeChapters) {
           fs.mkdirSync(currentDownloadsDir, { recursive: true });
-          fs.writeFileSync(p.chaptersPath, savedChaptersText, 'utf8');
+          fs.writeFileSync(chaptersFilePath, savedChaptersText, 'utf8');
         }
 
         const uploadSettings = {
@@ -1969,37 +2049,58 @@ export async function startStudioServer({
         fs.mkdirSync(currentDownloadsDir, { recursive: true });
         fs.writeFileSync(
           p.metaPath,
-          JSON.stringify({ ...existingMeta, uploadSettings }, null, 2) + '\n',
+          JSON.stringify(
+            {
+              ...existingMeta,
+              ...(isHighlights ? { highlightsUploadSettings: uploadSettings } : { uploadSettings }),
+            },
+            null,
+            2
+          ) + '\n',
           'utf8'
         );
 
         const args = [videoPath, '--yes', '--privacy', privacy];
+        if (isHighlights) {
+          args.push('--target', 'highlights');
+        }
         if (uploadSettings.title) {
           args.push('--title', uploadSettings.title);
         }
         if (uploadSettings.extraDescription) {
           args.push('--description', uploadSettings.extraDescription);
         }
-        if (fs.existsSync(p.chaptersPath)) {
-          args.push('--chapters', p.chaptersPath);
+        if (fs.existsSync(chaptersFilePath)) {
+          args.push('--chapters', chaptersFilePath);
         }
 
         try {
           const job = jobManager.start({
             type: 'upload',
             gameId: id,
-            label: 'Sharing on YouTube',
+            label: isHighlights ? 'Sharing highlights on YouTube' : 'Sharing on YouTube',
             scriptPath: path.join(SRC_DIR, 'upload.mjs'),
             args,
             cwd: rootDir,
           });
-          sendJson(res, 200, {
-            ok: true,
-            job,
-            uploadSettings,
-            chaptersText: savedChaptersText,
-            chapters: savedChapters,
-          });
+          if (isHighlights) {
+            sendJson(res, 200, {
+              ok: true,
+              target: 'highlights',
+              job,
+              highlightsUploadSettings: uploadSettings,
+              highlightsChaptersText: savedChaptersText,
+              highlightsChapters: savedChapters,
+            });
+          } else {
+            sendJson(res, 200, {
+              ok: true,
+              job,
+              uploadSettings,
+              chaptersText: savedChaptersText,
+              chapters: savedChapters,
+            });
+          }
         } catch (err) {
           sendJson(res, err.statusCode || 500, { error: err.message });
         }
@@ -2168,6 +2269,82 @@ export async function startStudioServer({
           fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
           broadcastSse('state', buildAppState());
           sendJson(res, 200, { ok: true, project: updated, script });
+        } catch (err) {
+          sendJson(res, 400, { error: err.message });
+        }
+        return;
+      }
+
+      const hlRewriteSegMatch = pathname.match(/^\/api\/games\/([^/]+)\/highlights\/rewrite-segment$/);
+      if (hlRewriteSegMatch) {
+        let id;
+        try {
+          id = decodeURIComponent(hlRewriteSegMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        if (!isValidGameId(id)) {
+          sendJson(res, 400, { error: 'Invalid game id' });
+          return;
+        }
+        const segmentId = String(body.segmentId || '').trim();
+        if (!segmentId) {
+          sendJson(res, 400, { error: 'segmentId is required.' });
+          return;
+        }
+        const loaded = loadOrInitHighlightsProject(id);
+        if (!loaded) {
+          sendJson(res, 404, { error: `Analysis plan ${id}.plan.json not found.` });
+          return;
+        }
+        const updated = mergeHighlightsProjectUpdate(loaded.project, body.project);
+        const videoPath = fs.existsSync(loaded.p.rawPath)
+          ? loaded.p.rawPath
+          : fs.existsSync(loaded.p.editedPath)
+            ? loaded.p.editedPath
+            : '';
+        const analytics = readJsonSafe(loaded.p.analyticsJsonPath, null);
+        const cacheDir = path.join(currentDownloadsDir, '.tmp-highlights', id);
+        try {
+          const rewritten = await rewriteCommentarySegment({
+            project: updated,
+            plan: loaded.plan,
+            meta: loaded.meta,
+            boxscore: loaded.boxscore,
+            analytics,
+            segmentId,
+            instruction: String(body.instruction || '').trim(),
+            videoPath,
+            cacheDir,
+            rootDir,
+            fetchImpl,
+          });
+          if (!updated.script || typeof updated.script !== 'object') {
+            updated.script = {
+              generatedAt: new Date().toISOString(),
+              provider: rewritten.provider,
+              model: rewritten.model,
+              segments: [],
+            };
+          }
+          const segs = Array.isArray(updated.script.segments) ? [...updated.script.segments] : [];
+          const existingIdx = segs.findIndex((s) => s?.id === segmentId);
+          if (existingIdx >= 0) segs[existingIdx] = rewritten.segment;
+          else segs.push(rewritten.segment);
+          updated.script.segments = segs;
+          updated.updatedAt = new Date().toISOString();
+          fs.mkdirSync(currentDownloadsDir, { recursive: true });
+          fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+          broadcastSse('state', buildAppState());
+          sendJson(res, 200, {
+            ok: true,
+            segment: rewritten.segment,
+            project: updated,
+            provider: rewritten.provider,
+            model: rewritten.model,
+            usedVideoAnalysis: rewritten.usedVideoAnalysis,
+          });
         } catch (err) {
           sendJson(res, 400, { error: err.message });
         }

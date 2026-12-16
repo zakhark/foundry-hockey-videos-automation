@@ -4,12 +4,15 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
+import crypto from 'node:crypto';
 
 import { probeVideo, resolveBinary, runCommand } from '../src/ffmpeg.mjs';
 import {
   buildHighlightChaptersText,
   buildHighlightTimeline,
   buildInitialHighlightsProject,
+  computeHeadToHeadSummary,
   computeMomentAudioTiming,
   computeStandingsFromGames,
   computeTtsCacheHash,
@@ -26,6 +29,7 @@ import {
   renderHighlightsVideo,
   renderVerticalShort,
   resolveTargetPaths,
+  rewriteCommentarySegment,
   syncMomentsFromPlan,
   synthesizeCommentarySegment,
   toSpokenTeamName,
@@ -33,6 +37,7 @@ import {
 } from '../src/highlights.mjs';
 import { closeVideoStreamsForPath, streamVideoWithRanges } from '../src/review-ui.mjs';
 import { replaceFileSafely, startStudioServer } from '../src/studio.mjs';
+import { parseArgs as parseUploadArgs, resolveMetadata as resolveUploadMetadata, saveYoutubeMetadata } from '../src/upload.mjs';
 
 function makeSilentWavBuffer(durationSec = 0.6, sampleRate = 24000) {
   const numSamples = Math.max(100, Math.round(durationSec * sampleRate));
@@ -1142,4 +1147,459 @@ test('replaceFileSafely handles simulated EPERM via retry, rm+rename, copyFile f
       }),
     /Could not overwrite 131036\.highlights\.mp4.*Close any video player/
   );
+});
+
+test('includeBookendClips defaults off in local-only mode, respects overrides, and keeps chapters starting at 00:00', () => {
+  assert.equal(normalizeHighlightSettings({ commentaryMode: 'none' }).includeBookendClips, false);
+  assert.equal(normalizeHighlightSettings({ commentaryMode: 'duo' }).includeBookendClips, true);
+  assert.equal(normalizeHighlightSettings({ commentaryMode: 'solo' }).includeBookendClips, true);
+  assert.equal(normalizeHighlightSettings({ commentaryMode: 'none', includeBookendClips: true }).includeBookendClips, true);
+  assert.equal(normalizeHighlightSettings({ commentaryMode: 'duo', includeBookendClips: false }).includeBookendClips, false);
+
+  const plan = {
+    date: '2026-12-07',
+    teams: 'Sk8Balls vs Kodiaks',
+    duration: 3600,
+    segments: [
+      { start: 100, end: 1200 },
+      { start: 1300, end: 2400 },
+    ],
+    goals: [{ score: '0-1', scoringSide: 'right', team: 'Sk8Balls', rawTime: 200, scorer: 'Corrigan Lewis' }],
+  };
+  const project = buildInitialHighlightsProject({ id: 'bk', plan, settings: { commentaryMode: 'none' } });
+  const localTimeline = buildHighlightTimeline(project, plan);
+  assert.deepEqual(
+    localTimeline.map((item) => item.id),
+    ['goal-1']
+  );
+
+  const chaptersLocal = buildHighlightChaptersText(localTimeline, [13], 0.6);
+  assert.equal(chaptersLocal, '00:00 Goal - Sk8Balls (1-0) - Corrigan Lewis\n');
+
+  project.settings.includeBookendClips = true;
+  const withBookends = buildHighlightTimeline(project, plan);
+  assert.deepEqual(
+    withBookends.map((item) => item.id),
+    ['intro', 'goal-1', 'period-1-end', 'outro']
+  );
+});
+
+test('computeHeadToHeadSummary and fetchLeagueStandingsContext report accurate pre-game season series strictly before gameDate', async () => {
+  const games = [
+    { num: 1, date: '2026-10-12', away: 'Sk8Balls', home: 'Kodiaks', awayScore: 6, homeScore: 2, extra: '' },
+    { num: 2, date: '2026-11-09', away: 'Kodiaks', home: 'Sk8Balls', awayScore: 4, homeScore: 3, extra: 'OT' },
+    { num: 3, date: '2026-12-07', away: 'Sk8Balls', home: 'Kodiaks', awayScore: 5, homeScore: 1, extra: '' }, // target game day - excluded
+    { num: 4, date: '2026-12-14', away: 'Sk8Balls', home: 'Kodiaks', awayScore: 2, homeScore: 0, extra: '' }, // future - excluded
+  ];
+
+  const h2h = computeHeadToHeadSummary(games, 'Sk8Balls', 'Kodiaks', '2026-12-07');
+  assert.equal(h2h.gamesPlayed, 2);
+  assert.equal(h2h.awayWins, 1);
+  assert.equal(h2h.homeWins, 1);
+  assert.match(h2h.summaryLine, /^Season series: Tied 1-1 \(Sk8Balls 6-2 on 2026-10-12; Kodiaks 4-3 OT on 2026-11-09\)$/);
+
+  const firstMeeting = computeHeadToHeadSummary(games, 'Sk8Balls', 'Whalers', '2026-12-07');
+  assert.equal(firstMeeting.gamesPlayed, 0);
+  assert.equal(firstMeeting.summaryLine, 'Season series: First meeting this season.');
+
+  const ctx = await fetchLeagueStandingsContext({
+    siteUrl: 'https://league.example/',
+    awayTeam: 'Sk8Balls',
+    homeTeam: 'Kodiaks',
+    ourTeam: 'Sk8Balls',
+    gameDate: '2026-12-07',
+    fetchImpl: async (url) => {
+      if (url.endsWith('games.json')) return { ok: true, json: async () => ({ schema: 'games-v1', games }) };
+      return { ok: false };
+    },
+  });
+  assert.equal(ctx.isHistorical, true);
+  assert.equal(ctx.asOfDate, '2026-12-07');
+  assert.match(ctx.summaryText, /Standings entering 2026-12-07:/);
+  assert.match(ctx.summaryText, /Season series: Tied 1-1/);
+  assert.doesNotMatch(ctx.summaryText, /on 2026-12-07|2026-12-14/);
+});
+
+test('rewriteCommentarySegment and Studio /highlights/rewrite-segment update only the target segment with optional instruction', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hockey-hl-rewrite-'));
+  const downloadsDir = path.join(tmpDir, 'downloads');
+  fs.mkdirSync(downloadsDir, { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, '.env'), 'GEMINI_API_KEY=test-gem-key\nTEAM_NAME=Sk8Balls\n');
+
+  const id = '131036';
+  const plan = {
+    date: '2026-12-07',
+    teams: 'Sk8Balls vs Kodiaks',
+    duration: 3600,
+    segments: [{ start: 100, end: 1200 }],
+    goals: [{ score: '0-1', scoringSide: 'right', team: 'Sk8Balls', rawTime: 220, scorer: 'Corrigan Lewis' }],
+  };
+  fs.writeFileSync(path.join(downloadsDir, `${id}.mp4`), 'dummy');
+  fs.writeFileSync(path.join(downloadsDir, `${id}.meta.json`), JSON.stringify({ watchId: id, date: '2026-12-07', teams: 'Sk8Balls vs Kodiaks' }));
+  fs.writeFileSync(path.join(downloadsDir, `${id}.plan.json`), JSON.stringify(plan));
+
+  const project = buildInitialHighlightsProject({ id, plan, teamOverride: 'Sk8Balls' });
+  project.script = {
+    generatedAt: '2026-12-08T00:00:00Z',
+    provider: 'google_ai_studio',
+    model: 'gemini-4-hydrogen',
+    segments: [
+      { id: 'intro', title: 'Sk8Balls vs Kodiaks', subtitle: 'Open', lines: [{ speaker: 'PlayByPlay', style: 'upbeat', text: 'Original intro.' }] },
+      { id: 'goal-1', title: 'GOAL · Sk8Balls', subtitle: '1-0', lines: [{ speaker: 'PlayByPlay', style: 'excited', text: 'Original goal call.' }] },
+    ],
+  };
+  fs.writeFileSync(path.join(downloadsDir, `${id}.highlights.json`), JSON.stringify(project));
+
+  const seenBodies = [];
+  const fetchMock = async (url, init) => {
+    if (String(url).includes('generativelanguage.googleapis.com')) {
+      const parsedBody = JSON.parse(init.body);
+      seenBodies.push(parsedBody);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          steps: [
+            {
+              type: 'model_output',
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    id: 'wrong-id-ignored',
+                    title: 'GOAL · Sk8Balls · Lewis',
+                    subtitle: 'Breakaway finish',
+                    lines: [
+                      { speaker: 'PlayByPlay', style: 'explosive', text: 'Lewis breaks in alone — roofs it top shelf!' },
+                      { speaker: 'Color', style: 'analytical', text: 'Pure breakaway speed right through the slot.' },
+                    ],
+                  }),
+                },
+              ],
+            },
+          ],
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ schema: 'games-v1', games: [] }) };
+  };
+
+  try {
+    const direct = await rewriteCommentarySegment({
+      project,
+      plan,
+      segmentId: 'goal-1',
+      instruction: 'Mention the breakaway',
+      rootDir: tmpDir,
+      fetchImpl: fetchMock,
+    });
+    assert.equal(direct.segment.id, 'goal-1');
+    assert.equal(direct.segment.lines.length, 2);
+    assert.match(direct.segment.lines[0].text, /top shelf/);
+    assert.match(JSON.stringify(seenBodies[0]), /Mention the breakaway/);
+
+    const studio = await startStudioServer({
+      port: 0,
+      explicitPort: true,
+      openInBrowser: false,
+      rootDir: tmpDir,
+      downloadsDir,
+      fetchImpl: fetchMock,
+    });
+    try {
+      const res = await fetch(`${studio.url}api/games/${id}/highlights/rewrite-segment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token },
+        body: JSON.stringify({
+          project,
+          segmentId: 'goal-1',
+          instruction: 'Mention the breakaway',
+        }),
+      });
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.ok, true);
+      assert.equal(data.segment.id, 'goal-1');
+      assert.equal(data.project.script.segments[0].lines[0].text, 'Original intro.');
+      assert.match(data.project.script.segments[1].lines[0].text, /top shelf/);
+
+      const saved = JSON.parse(fs.readFileSync(path.join(downloadsDir, `${id}.highlights.json`), 'utf8'));
+      assert.equal(saved.script.segments[0].lines[0].text, 'Original intro.');
+      assert.match(saved.script.segments[1].lines[0].text, /top shelf/);
+    } finally {
+      await studio.close();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Studio startup cleans abandoned highlight render and short temp staging files older than 24h', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hockey-hl-cleanup-'));
+  const downloadsDir = path.join(tmpDir, 'downloads');
+  fs.mkdirSync(downloadsDir, { recursive: true });
+
+  const deadPid = 999991;
+  const oldTime = new Date(Date.now() - 26 * 60 * 60 * 1000);
+  const staleFiles = [
+    `.tmp-highlights-render-pid${deadPid}.131036-${crypto.randomUUID()}.mp4`,
+    `.tmp-highlights-render-pid${deadPid}.131036-${crypto.randomUUID()}.chapters.txt`,
+    `.tmp-short-pid${deadPid}.131036-goal-1-${crypto.randomUUID()}.mp4`,
+  ];
+  const keepRecent = `.tmp-highlights-render-pid${deadPid}.131036-${crypto.randomUUID()}.mp4`;
+  const keepLivePid = `.tmp-short-pid${process.pid}.131036-goal-1-${crypto.randomUUID()}.mp4`;
+
+  for (const name of [...staleFiles, keepLivePid]) {
+    const p = path.join(downloadsDir, name);
+    fs.writeFileSync(p, 'tmp');
+    fs.utimesSync(p, oldTime, oldTime);
+  }
+  fs.writeFileSync(path.join(downloadsDir, keepRecent), 'recent');
+
+  const studio = await startStudioServer({
+    port: 0,
+    explicitPort: true,
+    openInBrowser: false,
+    rootDir: tmpDir,
+    downloadsDir,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ schema: 'games-v1', games: [] }) }),
+  });
+
+  try {
+    for (const name of staleFiles) {
+      assert.equal(fs.existsSync(path.join(downloadsDir, name)), false, `expected stale file removed: ${name}`);
+    }
+    assert.equal(fs.existsSync(path.join(downloadsDir, keepRecent)), true, 'recent temp file should be kept');
+    assert.equal(fs.existsSync(path.join(downloadsDir, keepLivePid)), true, 'live PID temp file should be kept');
+  } finally {
+    await studio.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Highlights YouTube upload prefixes [Highlights], uses highlights chapters, preserves full-game URL, and works in Studio API + UI', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hockey-hl-upload-'));
+  const downloadsDir = path.join(tmpDir, 'downloads');
+  fs.mkdirSync(downloadsDir, { recursive: true });
+
+  const id = '131036';
+  const planPath = path.join(downloadsDir, `${id}.plan.json`);
+  const metaPath = path.join(downloadsDir, `${id}.meta.json`);
+  const hlVideoPath = path.join(downloadsDir, `${id}.highlights.mp4`);
+  const hlChaptersPath = path.join(downloadsDir, `${id}.highlights.chapters.txt`);
+
+  fs.writeFileSync(path.join(downloadsDir, `${id}.mp4`), 'raw-video');
+  fs.writeFileSync(path.join(downloadsDir, `${id}.edited.mp4`), 'edited-video');
+  fs.writeFileSync(hlVideoPath, 'highlights-video');
+  fs.writeFileSync(path.join(downloadsDir, `${id}.chapters.txt`), '00:00 Full Game Start\n05:00 Full Game Goal\n');
+  fs.writeFileSync(hlChaptersPath, '00:00 Pre-Game Intro\n00:12 Goal - Sk8Balls (1-0) - Lewis\n');
+  fs.writeFileSync(planPath, JSON.stringify({ date: '2026-12-07', teams: 'Sk8Balls vs Kodiaks', duration: 3600, segments: [], goals: [] }));
+  fs.writeFileSync(
+    metaPath,
+    JSON.stringify({
+      watchId: id,
+      date: '2026-12-07',
+      teams: 'Sk8Balls vs Kodiaks',
+      youtubeVideoId: 'fullGame123',
+      youtubeUrl: 'https://www.youtube.com/watch?v=fullGame123',
+      uploadSettings: { title: '2026-12-07 - Sk8Balls vs Kodiaks', privacy: 'unlisted', extraDescription: 'Full game' },
+    })
+  );
+
+  // 1. CLI resolveMetadata + saveYoutubeMetadata
+  const parsedArgs = parseUploadArgs([hlVideoPath, '--target', 'highlights', '--manual']);
+  assert.equal(parsedArgs.target, 'highlights');
+  const resolved = resolveUploadMetadata(hlVideoPath, parsedArgs);
+  assert.equal(resolved.isHighlights, true);
+  assert.equal(resolved.title, '[Highlights] 2026-12-07 Sk8Balls vs Kodiaks');
+  assert.equal(path.resolve(resolved.chaptersPath), path.resolve(hlChaptersPath));
+  assert.match(resolved.description, /00:00 Pre-Game Intro/);
+
+  saveYoutubeMetadata(metaPath, {
+    youtubeUrl: 'https://youtu.be/hlClip99999',
+    uploadSettings: { title: '[Highlights] Custom', privacy: 'public', extraDescription: 'Top moments' },
+    isHighlights: true,
+  });
+  const afterMetaSave = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  assert.equal(afterMetaSave.youtubeUrl, 'https://www.youtube.com/watch?v=fullGame123');
+  assert.equal(afterMetaSave.highlightsYoutubeUrl, 'https://www.youtube.com/watch?v=hlClip99999');
+  assert.equal(afterMetaSave.highlightsYoutubeVideoId, 'hlClip99999');
+  assert.equal(afterMetaSave.highlightsUploadSettings.title, '[Highlights] Custom');
+
+  // Reset highlights Youtube keys cleanly for Studio endpoint & UI tests
+  delete afterMetaSave.highlightsYoutubeUrl;
+  delete afterMetaSave.highlightsYoutubeVideoId;
+  delete afterMetaSave.highlightsUploadSettings;
+  fs.writeFileSync(metaPath, JSON.stringify(afterMetaSave));
+
+  // Configure mock YouTube OAuth files so API upload button is enabled in UI test
+  const authDir = path.join(tmpDir, '.auth');
+  fs.mkdirSync(authDir, { recursive: true });
+  fs.writeFileSync(path.join(authDir, 'youtube-client.json'), JSON.stringify({ installed: { client_id: 'cid', client_secret: 'csec' } }));
+  fs.writeFileSync(path.join(authDir, 'youtube-token.json'), JSON.stringify({ access_token: 'tok', refresh_token: 'rtok' }));
+
+  const startedJobs = [];
+  const mockJobManager = {
+    assertIdle() {},
+    subscribe() { return () => {}; },
+    getSnapshot() { return { activeJob: null, recentJobs: [] }; },
+    start(opts) {
+      const job = { id: 'hl-up-1', type: opts.type, gameId: opts.gameId, label: opts.label, status: 'running', logs: [] };
+      startedJobs.push(opts);
+      return job;
+    },
+    disposeAll() {},
+  };
+
+  const studio = await startStudioServer({
+    port: 0,
+    explicitPort: true,
+    openInBrowser: false,
+    rootDir: tmpDir,
+    downloadsDir,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ schema: 'games-v1', games: [] }) }),
+    jobManager: mockJobManager,
+  });
+
+  try {
+    const detailRes = await fetch(`${studio.url}api/games/${id}`);
+    const detail = await detailRes.json();
+    assert.equal(detail.suggestedTitle, '2026-12-07 - Sk8Balls vs Kodiaks');
+    assert.equal(detail.suggestedHighlightsTitle, '[Highlights] 2026-12-07 - Sk8Balls vs Kodiaks');
+    assert.equal(detail.highlightsVideoPath, hlVideoPath);
+    assert.match(detail.highlightsChaptersText, /00:00 Pre-Game Intro/);
+
+    // Save highlights YouTube URL manually — must keep full-game youtubeUrl intact
+    const ytRes = await fetch(`${studio.url}api/games/${id}/youtube-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token },
+      body: JSON.stringify({
+        target: 'highlights',
+        youtubeUrl: 'https://youtu.be/hlVidAbCd12',
+        title: '[Highlights] 2026-12-07 - Sk8Balls vs Kodiaks',
+        privacy: 'public',
+        chaptersText: '00:00 Intro\n00:10 Goal 1\n',
+      }),
+    });
+    const ytData = await ytRes.json();
+    assert.equal(ytRes.status, 200);
+    assert.equal(ytData.target, 'highlights');
+    assert.equal(ytData.highlightsYoutubeUrl, 'https://www.youtube.com/watch?v=hlVidAbCd12');
+
+    const metaCheck = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    assert.equal(metaCheck.youtubeUrl, 'https://www.youtube.com/watch?v=fullGame123');
+    assert.equal(metaCheck.highlightsYoutubeUrl, 'https://www.youtube.com/watch?v=hlVidAbCd12');
+
+    // Trigger highlights API upload
+    const upRes = await fetch(`${studio.url}api/games/${id}/upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Studio-Token': studio.token },
+      body: JSON.stringify({
+        target: 'highlights',
+        title: '[Highlights] 2026-12-07 - Sk8Balls vs Kodiaks',
+        privacy: 'unlisted',
+        extraDescription: 'Game highlights',
+        chaptersText: '00:00 Intro\n00:10 Goal 1\n',
+      }),
+    });
+    const upData = await upRes.json();
+    assert.equal(upRes.status, 200);
+    assert.equal(upData.target, 'highlights');
+    assert.equal(startedJobs.length, 1);
+    assert.equal(startedJobs[0].label, 'Sharing highlights on YouTube');
+    assert.equal(startedJobs[0].args[0], hlVideoPath);
+    assert.ok(startedJobs[0].args.includes('--target'));
+    assert.ok(startedJobs[0].args.includes('highlights'));
+    assert.ok(startedJobs[0].args.includes(hlChaptersPath));
+
+    // Studio UI VM check: switching target to highlights loads [Highlights] title and highlights chapters
+    const htmlRes = await fetch(studio.url);
+    const html = await htmlRes.text();
+    const scriptMatch = html.match(/<script>([\s\S]*)<\/script>\s*<\/body>/i);
+    assert.ok(scriptMatch, 'Studio UI script block missing');
+
+    const makeEl = (elId) => ({ id: elId, value: '', checked: false, style: {}, classList: { toggle() {}, add() {}, remove() {} }, addEventListener() {}, setAttribute() {}, getAttribute() { return null; } });
+    const staticEls = new Map(['btnTheme', 'btnRefreshAll', 'btnShutdown', 'globalAlert', 'mainView', 'doneOverlay', 'navGames', 'navSetup', 'ssePill', 'activeJobPill'].map((k) => [k, makeEl(k)]));
+    let mainHtml = '';
+    let dynamicEls = new Map();
+    const parseControls = (markup) => {
+      const m = new Map();
+      const dec = (v) => String(v ?? '').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+      for (const hit of markup.matchAll(/<input\b([^>]*)>/gi)) {
+        const idM = hit[1].match(/\bid="([^"]*)"/i);
+        const valM = hit[1].match(/\bvalue="([^"]*)"/i);
+        if (idM) m.set(idM[1], { id: idM[1], value: valM ? dec(valM[1]) : '', style: {} });
+      }
+      for (const hit of markup.matchAll(/<textarea\b([^>]*)>([\s\S]*?)<\/textarea>/gi)) {
+        const idM = hit[1].match(/\bid="([^"]*)"/i);
+        if (idM) m.set(idM[1], { id: idM[1], value: dec(hit[2]), style: {} });
+      }
+      for (const hit of markup.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>/gi)) {
+        const idM = hit[1].match(/\bid="([^"]*)"/i);
+        if (idM) m.set(idM[1], { id: idM[1], value: 'unlisted', style: {} });
+      }
+      return m;
+    };
+    Object.defineProperty(staticEls.get('mainView'), 'innerHTML', {
+      get() { return mainHtml; },
+      set(v) { mainHtml = String(v ?? ''); dynamicEls = parseControls(mainHtml); },
+    });
+    const sandbox = {
+      URL,
+      Object,
+      Array,
+      Map,
+      Set,
+      Promise,
+      Date,
+      Math,
+      Number,
+      String,
+      Boolean,
+      JSON,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      encodeURIComponent,
+      decodeURIComponent,
+      console,
+      localStorage: { getItem: () => null, setItem() {} },
+      navigator: { clipboard: { writeText: async () => {} } },
+      EventSource: class { addEventListener() {} },
+      fetch: async (u, opts) => {
+        const abs = new URL(u, studio.url).toString();
+        const headers = Object.assign({}, opts?.headers || {});
+        if (opts?.method === 'POST' && !headers['X-Studio-Token']) headers['X-Studio-Token'] = studio.token;
+        return fetch(abs, { ...opts, headers });
+      },
+      window: null,
+      document: {
+        documentElement: { setAttribute() {} },
+        getElementById: (elId) => staticEls.get(elId) || dynamicEls.get(elId) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+        createElement: () => makeEl('tmp'),
+        body: { appendChild() {}, removeChild() {} },
+      },
+      location: { hash: `#/game/${id}/upload/highlights`, reload() {} },
+    };
+    sandbox.window = sandbox;
+    sandbox.window.location = sandbox.location;
+    sandbox.window.addEventListener = () => {};
+    sandbox.window.scrollTo = () => {};
+    sandbox.window.history = { replaceState() {} };
+
+    vm.runInNewContext(scriptMatch[1], sandbox);
+    for (let i = 0; i < 40 && !mainHtml.includes('Upload Highlights to YouTube'); i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.match(mainHtml, /Upload Highlights to YouTube/);
+    assert.equal(sandbox.document.getElementById('ytTitle')?.value, '[Highlights] 2026-12-07 - Sk8Balls vs Kodiaks');
+    assert.match(sandbox.document.getElementById('ytChaptersText')?.value || '', /00:00 Intro/);
+  } finally {
+    await studio.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

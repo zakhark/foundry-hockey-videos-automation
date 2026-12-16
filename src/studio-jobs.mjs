@@ -285,6 +285,7 @@ function buildGameSummary({ id, downloadsDir, siteGames, v1All }) {
   const boxStat = statSafe(path.join(downloadsDir, `${id}.boxscore.json`));
   const hlJsonStat = statSafe(path.join(downloadsDir, `${id}.highlights.json`));
   const hlVidStat = statSafe(path.join(downloadsDir, `${id}.highlights.mp4`));
+  const hlChapStat = statSafe(path.join(downloadsDir, `${id}.highlights.chapters.txt`));
 
   if (
     !rawStat.exists &&
@@ -329,6 +330,7 @@ function buildGameSummary({ id, downloadsDir, siteGames, v1All }) {
   );
 
   const youtubeUrl = normalizeYoutubeUrl(meta?.youtubeUrl || meta?.youtubeVideoId || report?.game?.youtubeUrl || '');
+  const highlightsYoutubeUrl = normalizeYoutubeUrl(meta?.highlightsYoutubeUrl || meta?.highlightsYoutubeVideoId || '');
   const rawDate = siteMatch?.game?.date || plan?.date || meta?.date || report?.game?.date || '';
   const date = normalizeIsoDate(rawDate) || rawDate;
   const away = siteMatch?.game?.away || meta?.rightTeam || report?.boxscore?.away?.teamName || '';
@@ -384,6 +386,7 @@ function buildGameSummary({ id, downloadsDir, siteGames, v1All }) {
     ttsGameId,
     blackbearId,
     youtubeUrl,
+    highlightsYoutubeUrl,
     files: {
       raw: rawStat,
       edited: editedStat,
@@ -395,6 +398,7 @@ function buildGameSummary({ id, downloadsDir, siteGames, v1All }) {
       analyticsHtml: aHtmlStat.exists,
       highlightsJson: hlJsonStat.exists,
       highlightsVideo: hlVidStat,
+      highlightsChapters: hlChapStat.exists,
       v1Files,
     },
     counts: {

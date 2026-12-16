@@ -23,6 +23,7 @@ export const DEFAULT_HIGHLIGHT_SETTINGS = {
   introClipSec: 12,
   intermissionCardSec: 8,
   outroClipSec: 10,
+  includeBookendClips: null, // null = auto (false when commentaryMode === 'none', true otherwise)
   transitionSec: 0.6,
   replayEnabled: true,
   replayLeadSec: 2.5,
@@ -80,6 +81,8 @@ const USAGE_TEXT =
   '  --our-team <name>                Your team name (triggers goal siren; defaults to TEAM_NAME)\n' +
   '  --intro-context <text>           Pre-game standings / storyline text for the broadcast intro\n' +
   '  --mode <duo|solo|none>           Commentary style (default: duo)\n' +
+  '  --bookends                       Include intro, period-end, and outro clips\n' +
+  '  --no-bookends                    Skip intro, period-end, and outro clips (moments only)\n' +
   '  --no-replay                      Disable slow-motion replays on goals\n' +
   '  --replay-lead <sec>              Seconds before moment for slow-mo replay (default: 2.5)\n' +
   '  --replay-tail <sec>              Seconds after moment for slow-mo replay (default: 1.5)\n' +
@@ -131,6 +134,7 @@ function clampNum(val, min, max, fallback) {
 export function normalizeHighlightSettings(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const mode = ['duo', 'solo', 'none'].includes(src.commentaryMode) ? src.commentaryMode : DEFAULT_HIGHLIGHT_SETTINGS.commentaryMode;
+  const includeBookendClips = typeof src.includeBookendClips === 'boolean' ? src.includeBookendClips : mode !== 'none';
   const rawUpscale = String(src.upscale || '').trim().toLowerCase();
   const upscale = ['1080p', '1440p', '4k'].includes(rawUpscale) ? rawUpscale : '';
   return {
@@ -139,6 +143,7 @@ export function normalizeHighlightSettings(raw = {}) {
     introClipSec: clampNum(src.introClipSec, 4, 45, DEFAULT_HIGHLIGHT_SETTINGS.introClipSec),
     intermissionCardSec: clampNum(src.intermissionCardSec, 3, 35, DEFAULT_HIGHLIGHT_SETTINGS.intermissionCardSec),
     outroClipSec: clampNum(src.outroClipSec, 4, 45, DEFAULT_HIGHLIGHT_SETTINGS.outroClipSec),
+    includeBookendClips,
     transitionSec: clampNum(src.transitionSec, 0, 2, DEFAULT_HIGHLIGHT_SETTINGS.transitionSec),
     replayEnabled: src.replayEnabled !== false,
     replayLeadSec: clampNum(src.replayLeadSec, 0.5, 10, DEFAULT_HIGHLIGHT_SETTINGS.replayLeadSec),
@@ -417,21 +422,24 @@ export function buildHighlightTimeline(project, plan = {}, meta = null, boxscore
     .sort((a, b) => a.rawTime - b.rawTime);
 
   const timeline = [];
+  const includeBookends = settings.includeBookendClips !== false;
   const p1 = segments[0] || { start: 0, end: 30 };
-  const introStart = Math.max(0, Number(p1.start) || 0);
-  const introEnd = Math.min(Number(p1.end) || introStart + settings.introClipSec, introStart + settings.introClipSec);
-  timeline.push({
-    id: 'intro',
-    kind: 'intro',
-    title: project?.teams || `${awayTeam} vs ${homeTeam}`,
-    subtitle: [project?.date, meta?.location].filter(Boolean).join(' · ') || 'Game Highlights',
-    rawStart: introStart,
-    rawEnd: Math.max(introStart + 4, introEnd),
-    awayTeam,
-    homeTeam,
-    awayScore: 0,
-    homeScore: 0,
-  });
+  if (includeBookends) {
+    const introStart = Math.max(0, Number(p1.start) || 0);
+    const introEnd = Math.min(Number(p1.end) || introStart + settings.introClipSec, introStart + settings.introClipSec);
+    timeline.push({
+      id: 'intro',
+      kind: 'intro',
+      title: project?.teams || `${awayTeam} vs ${homeTeam}`,
+      subtitle: [project?.date, meta?.location].filter(Boolean).join(' · ') || 'Game Highlights',
+      rawStart: introStart,
+      rawEnd: Math.max(introStart + 4, introEnd),
+      awayTeam,
+      homeTeam,
+      awayScore: 0,
+      homeScore: 0,
+    });
+  }
 
   let awayScore = 0;
   let homeScore = 0;
@@ -509,7 +517,7 @@ export function buildHighlightTimeline(project, plan = {}, meta = null, boxscore
       });
     }
 
-    if (p < totalPeriods && (periodMoments.length > 0 || segments.length >= p)) {
+    if (includeBookends && p < totalPeriods && (periodMoments.length > 0 || segments.length >= p)) {
       const periodRawStart = Math.max(segStart, segEnd - settings.intermissionCardSec);
       const snapshotTime = Math.max(segStart, segEnd - 3);
       timeline.push({
@@ -532,21 +540,23 @@ export function buildHighlightTimeline(project, plan = {}, meta = null, boxscore
     }
   }
 
-  const lastSeg = segments[segments.length - 1] || { start: 0, end: Number(plan?.duration) || 60 };
-  const lastEnd = Math.max(10, Number(lastSeg.end) || 60);
-  const outroStart = Math.max(Number(lastSeg.start) || 0, lastEnd - settings.outroClipSec);
-  timeline.push({
-    id: 'outro',
-    kind: 'outro',
-    rawStart: Number(outroStart.toFixed(2)),
-    rawEnd: Number(lastEnd.toFixed(2)),
-    awayTeam,
-    homeTeam,
-    awayScore,
-    homeScore,
-    title: 'FINAL SCORE',
-    subtitle: `${awayTeam} ${awayScore}  -  ${homeScore} ${homeTeam}`,
-  });
+  if (includeBookends) {
+    const lastSeg = segments[segments.length - 1] || { start: 0, end: Number(plan?.duration) || 60 };
+    const lastEnd = Math.max(10, Number(lastSeg.end) || 60);
+    const outroStart = Math.max(Number(lastSeg.start) || 0, lastEnd - settings.outroClipSec);
+    timeline.push({
+      id: 'outro',
+      kind: 'outro',
+      rawStart: Number(outroStart.toFixed(2)),
+      rawEnd: Number(lastEnd.toFixed(2)),
+      awayTeam,
+      homeTeam,
+      awayScore,
+      homeScore,
+      title: 'FINAL SCORE',
+      subtitle: `${awayTeam} ${awayScore}  -  ${homeScore} ${homeTeam}`,
+    });
+  }
 
   return timeline;
 }
@@ -570,6 +580,121 @@ function parseScoreNumber(val) {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+function extractCompletedGameResult(g) {
+  let awayScore = parseScoreNumber(g?.awayScore ?? g?.score?.away);
+  let homeScore = parseScoreNumber(g?.homeScore ?? g?.score?.home);
+  let extra = String(g?.extra || '').trim().toUpperCase();
+  if (!extra && g?.overtime === true) extra = 'OT';
+
+  if ((awayScore === null || homeScore === null) && typeof g?.score === 'string') {
+    const m = g.score.match(/(\d+)\s*[–—:-]\s*(\d+)(?:\s*(OT|SO))?/i);
+    if (m) {
+      awayScore = Number(m[1]);
+      homeScore = Number(m[2]);
+      if (!extra && m[3]) extra = m[3].toUpperCase();
+    }
+  }
+  if (awayScore === null || homeScore === null) return null;
+  return { awayScore, homeScore, extra };
+}
+
+export function computeHeadToHeadSummary(games = [], awayTeam = '', homeTeam = '', upToDate = '') {
+  const normAway = normalizeLeagueTeamName(awayTeam);
+  const normHome = normalizeLeagueTeamName(homeTeam);
+  if (!normAway || !normHome || normAway.toLowerCase() === normHome.toLowerCase()) return null;
+
+  const cutoff = normalizeIsoDate(upToDate || '') || '';
+  const sorted = [...(Array.isArray(games) ? games : [])]
+    .filter((g) => g && g.away && g.home)
+    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (Number(a.num) || 0) - (Number(b.num) || 0));
+
+  let completedLeagueGames = 0;
+  let awayWins = 0;
+  let homeWins = 0;
+  let ties = 0;
+  const meetings = [];
+
+  for (const g of sorted) {
+    const gDate = normalizeIsoDate(g.date || '') || '';
+    if (cutoff && gDate && gDate >= cutoff) continue;
+    const res = extractCompletedGameResult(g);
+    if (!res) continue;
+    completedLeagueGames++;
+
+    const gAway = normalizeLeagueTeamName(g.away);
+    const gHome = normalizeLeagueTeamName(g.home);
+    const isDirect = gAway.toLowerCase() === normAway.toLowerCase() && gHome.toLowerCase() === normHome.toLowerCase();
+    const isReversed = gAway.toLowerCase() === normHome.toLowerCase() && gHome.toLowerCase() === normAway.toLowerCase();
+    if (!isDirect && !isReversed) continue;
+
+    const awayGoals = isDirect ? res.awayScore : res.homeScore;
+    const homeGoals = isDirect ? res.homeScore : res.awayScore;
+    const extraLabel = res.extra === 'OT' || res.extra === 'SO' ? ` ${res.extra}` : '';
+    const dateLabel = gDate || String(g.date || '').trim() || 'earlier';
+
+    let winner = '';
+    let loser = '';
+    let winnerScore = awayGoals;
+    let loserScore = homeGoals;
+    if (awayGoals > homeGoals) {
+      awayWins++;
+      winner = normAway;
+      loser = normHome;
+      winnerScore = awayGoals;
+      loserScore = homeGoals;
+    } else if (homeGoals > awayGoals) {
+      homeWins++;
+      winner = normHome;
+      loser = normAway;
+      winnerScore = homeGoals;
+      loserScore = awayGoals;
+    } else {
+      ties++;
+    }
+
+    meetings.push({
+      date: gDate || String(g.date || ''),
+      winner,
+      loser,
+      winnerScore,
+      loserScore,
+      extra: res.extra,
+      text: winner
+        ? `${winner} ${winnerScore}-${loserScore}${extraLabel} on ${dateLabel}`
+        : `Tied ${awayGoals}-${homeGoals}${extraLabel} on ${dateLabel}`,
+    });
+  }
+
+  if (meetings.length === 0) {
+    if (completedLeagueGames === 0) return null;
+    return {
+      gamesPlayed: 0,
+      awayWins: 0,
+      homeWins: 0,
+      ties: 0,
+      meetings: [],
+      summaryLine: 'Season series: First meeting this season.',
+    };
+  }
+
+  const tieSuffix = ties > 0 ? `-${ties}` : '';
+  const leadText =
+    awayWins > homeWins
+      ? `${normAway} lead ${awayWins}-${homeWins}${tieSuffix}`
+      : homeWins > awayWins
+        ? `${normHome} lead ${homeWins}-${awayWins}${tieSuffix}`
+        : `Tied ${awayWins}-${homeWins}${tieSuffix}`;
+  const recentTexts = meetings.slice(-3).map((m) => m.text).join('; ');
+  return {
+    gamesPlayed: meetings.length,
+    awayWins,
+    homeWins,
+    ties,
+    meetings,
+    summaryLine: `Season series: ${leadText} (${recentTexts})`,
+  };
+}
+
 export function computeStandingsFromGames(games = [], upToDate = '') {
   const cutoff = normalizeIsoDate(upToDate || '') || '';
   const table = new Map();
@@ -590,20 +715,9 @@ export function computeStandingsFromGames(games = [], upToDate = '') {
     const gDate = normalizeIsoDate(g.date || '') || '';
     if (cutoff && gDate && gDate >= cutoff) continue;
 
-    let awayScore = parseScoreNumber(g.awayScore ?? g.score?.away);
-    let homeScore = parseScoreNumber(g.homeScore ?? g.score?.home);
-    let extra = String(g.extra || '').trim().toUpperCase();
-    if (!extra && g.overtime === true) extra = 'OT';
-
-    if ((awayScore === null || homeScore === null) && typeof g.score === 'string') {
-      const m = g.score.match(/(\d+)\s*[–—:-]\s*(\d+)(?:\s*(OT|SO))?/i);
-      if (m) {
-        awayScore = Number(m[1]);
-        homeScore = Number(m[2]);
-        if (!extra && m[3]) extra = m[3].toUpperCase();
-      }
-    }
-    if (awayScore === null || homeScore === null) continue;
+    const res = extractCompletedGameResult(g);
+    if (!res) continue;
+    const { awayScore, homeScore, extra } = res;
 
     const awayRow = ensureTeam(g.away);
     const homeRow = ensureTeam(g.home);
@@ -823,15 +937,17 @@ export async function fetchLeagueStandingsContext({
   const findTeam = (rows, name) =>
     rows.find((r) => name && normalizeLeagueTeamName(r.team).toLowerCase() === name.toLowerCase()) || null;
 
-  const finalize = (source, rows, { isHistorical = false } = {}) => {
+  const finalize = (source, rows, { isHistorical = false, games = null } = {}) => {
     const awayRow = findTeam(rows, normAway);
     const homeRow = findTeam(rows, normHome);
     const ourRow = normOur ? findTeam(rows, normOur) : awayRow;
     const oppTeam = normOur && normOur.toLowerCase() === normAway.toLowerCase() ? normHome : normAway;
     const oppRow = findTeam(rows, oppTeam);
+    const headToHead = Array.isArray(games) ? computeHeadToHeadSummary(games, normAway, normHome, gameDate) : null;
     const lines = [
       awayRow ? formatStandingLine(normAway, awayRow) : '',
       homeRow ? formatStandingLine(normHome, homeRow) : '',
+      headToHead?.summaryLine || '',
     ].filter(Boolean);
     const asOfDate = isHistorical && cutoff ? cutoff : '';
     const summaryText =
@@ -842,6 +958,7 @@ export async function fetchLeagueStandingsContext({
       asOfDate,
       ourTeamStanding: ourRow,
       opponentStanding: oppRow,
+      headToHead,
       summaryText,
       rawStandings: rows,
     };
@@ -881,7 +998,7 @@ export async function fetchLeagueStandingsContext({
   const gamesJson = await fetchJsonSafe(`${baseUrl}games.json`);
   if (gamesJson && Array.isArray(gamesJson.games)) {
     const rows = computeStandingsFromGames(gamesJson.games, gameDate);
-    if (rows.length > 0) return finalize('games.json', rows, { isHistorical: Boolean(cutoff) });
+    if (rows.length > 0) return finalize('games.json', rows, { isHistorical: Boolean(cutoff), games: gamesJson.games });
   }
 
   const scheduleHtml = await fetchTextSafe(`${baseUrl}schedule`);
@@ -889,7 +1006,7 @@ export async function fetchLeagueStandingsContext({
     const scheduleGames = parseLeagueScheduleHtml(scheduleHtml);
     if (scheduleGames.length > 0) {
       const rows = computeStandingsFromGames(scheduleGames, gameDate);
-      if (rows.length > 0) return finalize('league-schedule', rows, { isHistorical: Boolean(cutoff) });
+      if (rows.length > 0) return finalize('league-schedule', rows, { isHistorical: Boolean(cutoff), games: scheduleGames });
     }
   }
 
@@ -1021,36 +1138,40 @@ function probeVideoFps(ffprobeBin, videoPath) {
   return 30;
 }
 
+const SEGMENT_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    id: { type: 'string' },
+    title: { type: 'string' },
+    subtitle: { type: 'string' },
+    lines: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          speaker: { type: 'string', enum: ['PlayByPlay', 'Color'] },
+          style: { type: 'string' },
+          text: { type: 'string' },
+        },
+        required: ['speaker', 'style', 'text'],
+      },
+    },
+  },
+  required: ['id', 'title', 'subtitle', 'lines'],
+};
+
 const SCRIPT_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
     segments: {
       type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          id: { type: 'string' },
-          title: { type: 'string' },
-          subtitle: { type: 'string' },
-          lines: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                speaker: { type: 'string', enum: ['PlayByPlay', 'Color'] },
-                style: { type: 'string' },
-                text: { type: 'string' },
-              },
-              required: ['speaker', 'style', 'text'],
-            },
-          },
-        },
-        required: ['id', 'title', 'subtitle', 'lines'],
-      },
+      items: SEGMENT_ITEM_SCHEMA,
     },
   },
   required: ['segments'],
 };
+
+const SINGLE_SEGMENT_RESPONSE_SCHEMA = SEGMENT_ITEM_SCHEMA;
 
 function defaultStyleForSpeaker(speaker) {
   return speaker === 'Color'
@@ -1362,137 +1483,13 @@ export async function extractMomentClipsForAi({
   return clips;
 }
 
-export async function generateCommentaryScript({
-  project,
-  plan = {},
-  meta = null,
-  boxscore = null,
-  analytics = null,
-  videoPath = '',
-  cacheDir = '',
-  ffmpegBin = null,
-  rootDir = getDataDir(),
-  fetchImpl = globalThis.fetch,
-  timeoutMs = 60_000,
-} = {}) {
-  const settings = normalizeHighlightSettings(project?.settings);
-  const timeline = buildHighlightTimeline(project, plan, meta, boxscore);
-  const mode = settings.commentaryMode;
-
-  if (mode === 'none') {
-    return {
-      generatedAt: new Date().toISOString(),
-      provider: 'none',
-      model: 'none',
-      usedVideoAnalysis: false,
-      analyzedClipsCount: 0,
-      segments: timeline.map((item) => ({
-        id: item.id,
-        title: item.title,
-        subtitle: item.subtitle,
-        lines: [],
-      })),
-    };
-  }
-
-  const providers = readConfiguredAiProviders({ rootDir });
-  if (providers.length === 0) {
-    throw new Error('No AI provider configured in .auth/ai.json or .env (GEMINI_API_KEY).');
-  }
-
-  const spokenAway = toSpokenTeamName(project?.awayTeam || 'Away');
-  const spokenHome = toSpokenTeamName(project?.homeTeam || 'Home');
-  const spokenOur = toSpokenTeamName(project?.ourTeam || '');
-  const enrichmentMap = enrichTimelineMomentsContext(timeline, { meta, boxscore, analytics });
-
-  const boxscoreSummary = boxscore
-    ? {
-        awaySog: boxscore.away?.sog ?? null,
-        homeSog: boxscore.home?.sog ?? null,
-        awayGoalies: (boxscore.away?.goalies || []).map((g) => ({ name: g.name, shots: g.shots, ga: g.ga, savePct: g.savePct })),
-        homeGoalies: (boxscore.home?.goalies || []).map((g) => ({ name: g.name, shots: g.shots, ga: g.ga, savePct: g.savePct })),
-      }
-    : null;
-
-  let clipMap = new Map();
-  const hasGoogleProvider = providers.some((p) => p.provider === 'google_ai_studio');
-  if (settings.analyzeClipsWithAi !== false && hasGoogleProvider && videoPath && fs.existsSync(videoPath)) {
-    const ffBin = ffmpegBin || tryResolveBinary('ffmpeg');
-    if (ffBin) {
-      try {
-        console.log('[highlights] Extracting video clips for AI script vision...');
-        clipMap = await extractMomentClipsForAi({
-          ffmpegBin: ffBin,
-          videoPath,
-          timeline,
-          cacheDir: cacheDir || path.dirname(videoPath),
-        });
-      } catch (err) {
-        console.warn(`[highlights] Video clip extraction failed; continuing with text-only brief: ${err.message}`);
-        clipMap = new Map();
-      }
-    }
-  }
-
-  const brief = {
-    date: project?.date || '',
-    location: meta?.location || '',
-    awayTeam: project?.awayTeam,
-    awayTeamSpoken: spokenAway,
-    homeTeam: project?.homeTeam,
-    homeTeamSpoken: spokenHome,
-    ourTeamSpoken: spokenOur,
-    preGameContext: project?.introContext || 'No standings provided; open with a lively matchup introduction.',
-    boxscoreSummary,
-    commentaryMode: mode,
-    timelineSegments: timeline.map((item) => {
-      if (item.kind === 'moment') {
-        const m = item.moment;
-        const extra = enrichmentMap.get(item.id) || {};
-        return {
-          id: item.id,
-          kind: m.type,
-          period: item.period,
-          clipDurationSec: Number((item.rawEnd - item.rawStart).toFixed(1)),
-          team: toSpokenTeamName(m.team),
-          player: m.player || '',
-          jersey: m.jersey || '',
-          goalType: m.goalType || '',
-          clockTime: m.clockTime || '',
-          assists: extra.assists?.length ? extra.assists : undefined,
-          playerGoalNumberInGame: extra.playerGoalNumberInGame || undefined,
-          milestone: extra.milestone || undefined,
-          shotType: extra.shotType || undefined,
-          shotZone: extra.shotZone || undefined,
-          shotDistanceFt: extra.shotDistanceFt || undefined,
-          playerStats: extra.playerStats || undefined,
-          note: m.note || '',
-          scoreBefore: `${spokenAway} ${item.scoreBefore.away} - ${item.scoreBefore.home} ${spokenHome}`,
-          scoreAfter: `${spokenAway} ${item.scoreAfter.away} - ${item.scoreAfter.home} ${spokenHome}`,
-          hasReplay: Boolean(m.replay),
-          hasAttachedVideoClip: clipMap.has(item.id),
-          title: item.title,
-          subtitle: item.subtitle,
-        };
-      }
-      return {
-        id: item.id,
-        kind: item.kind,
-        period: item.period ?? null,
-        nextPeriod: item.nextPeriod ?? null,
-        score: `${spokenAway} ${item.awayScore} - ${item.homeScore} ${spokenHome}`,
-        title: item.title,
-        subtitle: item.subtitle,
-      };
-    }),
-  };
-
+function buildBroadcastSystemInstruction(mode, spokenAway, spokenHome, finalRule) {
   const speakerRule =
     mode === 'duo'
       ? 'Use two veteran North American NHL TV broadcasters: "PlayByPlay" (crisp, fast, rhythmic play caller who explodes on scoring chances and goals) and "Color" (former pro hockey player turned sharp, witty analyst). Use natural 1-2 line banter.'
       : 'Use only speaker "PlayByPlay" for every line.';
 
-  const systemInstruction =
+  return (
     'You are an Emmy-caliber NHL television hockey broadcast writer creating authentic, vivid play-by-play and color commentary.\n' +
     `Rules:\n` +
     `1. ${speakerRule}\n` +
@@ -1506,11 +1503,87 @@ export async function generateCommentaryScript({
     `9. For "period-break": recap the period-end score and have Color give a realistic coaching adjustment for the next period (D-zone coverage, net-front battles, breakaway speed, staying out of the box).\n` +
     `10. For "outro": wrap up the final score and storyline like a broadcast sign-off.\n` +
     `11. Put ONLY short turn-level delivery cues in "style" (e.g. "explosive, urgent, rising pitch", "warm, amused, chuckling", "calm, sharp analytical pace") — never long bio paragraphs or voice traits. Use inline <short pause> sparingly.\n` +
-    `12. Return ONLY valid JSON matching the requested schema with one segment per id in timelineSegments, in exact order.`;
+    `12. ${finalRule}`
+  );
+}
 
-  const promptText = `Generate the broadcast commentary script JSON for this game:\n${JSON.stringify(brief, null, 2)}`;
+function buildBoxscoreBriefSummary(boxscore) {
+  if (!boxscore) return null;
+  return {
+    awaySog: boxscore.away?.sog ?? null,
+    homeSog: boxscore.home?.sog ?? null,
+    awayGoalies: (boxscore.away?.goalies || []).map((g) => ({ name: g.name, shots: g.shots, ga: g.ga, savePct: g.savePct })),
+    homeGoalies: (boxscore.home?.goalies || []).map((g) => ({ name: g.name, shots: g.shots, ga: g.ga, savePct: g.savePct })),
+  };
+}
+
+function buildTimelineBriefItem(item, { spokenAway, spokenHome, enrichmentMap, clipMap }) {
+  if (item.kind === 'moment') {
+    const m = item.moment;
+    const extra = enrichmentMap.get(item.id) || {};
+    return {
+      id: item.id,
+      kind: m.type,
+      period: item.period,
+      clipDurationSec: Number((item.rawEnd - item.rawStart).toFixed(1)),
+      team: toSpokenTeamName(m.team),
+      player: m.player || '',
+      jersey: m.jersey || '',
+      goalType: m.goalType || '',
+      clockTime: m.clockTime || '',
+      assists: extra.assists?.length ? extra.assists : undefined,
+      playerGoalNumberInGame: extra.playerGoalNumberInGame || undefined,
+      milestone: extra.milestone || undefined,
+      shotType: extra.shotType || undefined,
+      shotZone: extra.shotZone || undefined,
+      shotDistanceFt: extra.shotDistanceFt || undefined,
+      playerStats: extra.playerStats || undefined,
+      note: m.note || '',
+      scoreBefore: `${spokenAway} ${item.scoreBefore.away} - ${item.scoreBefore.home} ${spokenHome}`,
+      scoreAfter: `${spokenAway} ${item.scoreAfter.away} - ${item.scoreAfter.home} ${spokenHome}`,
+      hasReplay: Boolean(m.replay),
+      hasAttachedVideoClip: clipMap.has(item.id),
+      title: item.title,
+      subtitle: item.subtitle,
+    };
+  }
+  return {
+    id: item.id,
+    kind: item.kind,
+    period: item.period ?? null,
+    nextPeriod: item.nextPeriod ?? null,
+    score: `${spokenAway} ${item.awayScore} - ${item.homeScore} ${spokenHome}`,
+    title: item.title,
+    subtitle: item.subtitle,
+  };
+}
+
+function normalizeScriptLines(rawLines, mode) {
+  if (!Array.isArray(rawLines)) return [];
+  return rawLines
+    .filter((l) => l && String(l.text || '').trim())
+    .map((l) => {
+      const spk = mode === 'solo' ? 'PlayByPlay' : l.speaker === 'Color' ? 'Color' : 'PlayByPlay';
+      return {
+        speaker: spk,
+        style: String(l.style || defaultStyleForSpeaker(spk)).trim(),
+        text: String(l.text || '').trim(),
+      };
+    });
+}
+
+async function invokeCommentaryLlm({
+  providers,
+  settings,
+  systemInstruction,
+  promptText,
+  clipMap,
+  responseSchema,
+  fetchImpl,
+  timeoutMs,
+}) {
   const multimodalInput =
-    clipMap.size > 0
+    clipMap && clipMap.size > 0
       ? [
           { type: 'text', text: promptText },
           ...[...clipMap.entries()].flatMap(([segId, clip]) => [
@@ -1540,7 +1613,7 @@ export async function generateCommentaryScript({
         response_format: {
           type: 'text',
           mime_type: 'application/json',
-          schema: SCRIPT_RESPONSE_SCHEMA,
+          schema: responseSchema,
         },
       }),
       signal: AbortSignal.timeout(reqTimeoutMs),
@@ -1629,6 +1702,105 @@ export async function generateCommentaryScript({
   if (!parsed) {
     throw new Error(`Failed to generate commentary script: ${lastError?.message || 'All configured AI providers failed.'}`);
   }
+  return { parsed, usedProvider, usedModel, usedVideoAnalysis };
+}
+
+export async function generateCommentaryScript({
+  project,
+  plan = {},
+  meta = null,
+  boxscore = null,
+  analytics = null,
+  videoPath = '',
+  cacheDir = '',
+  ffmpegBin = null,
+  rootDir = getDataDir(),
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 60_000,
+} = {}) {
+  const settings = normalizeHighlightSettings(project?.settings);
+  const timeline = buildHighlightTimeline(project, plan, meta, boxscore);
+  const mode = settings.commentaryMode;
+
+  if (mode === 'none') {
+    return {
+      generatedAt: new Date().toISOString(),
+      provider: 'none',
+      model: 'none',
+      usedVideoAnalysis: false,
+      analyzedClipsCount: 0,
+      segments: timeline.map((item) => ({
+        id: item.id,
+        title: item.title,
+        subtitle: item.subtitle,
+        lines: [],
+      })),
+    };
+  }
+
+  const providers = readConfiguredAiProviders({ rootDir });
+  if (providers.length === 0) {
+    throw new Error('No AI provider configured in .auth/ai.json or .env (GEMINI_API_KEY).');
+  }
+
+  const spokenAway = toSpokenTeamName(project?.awayTeam || 'Away');
+  const spokenHome = toSpokenTeamName(project?.homeTeam || 'Home');
+  const spokenOur = toSpokenTeamName(project?.ourTeam || '');
+  const enrichmentMap = enrichTimelineMomentsContext(timeline, { meta, boxscore, analytics });
+  const boxscoreSummary = buildBoxscoreBriefSummary(boxscore);
+
+  let clipMap = new Map();
+  const hasGoogleProvider = providers.some((p) => p.provider === 'google_ai_studio');
+  if (settings.analyzeClipsWithAi !== false && hasGoogleProvider && videoPath && fs.existsSync(videoPath)) {
+    const ffBin = ffmpegBin || tryResolveBinary('ffmpeg');
+    if (ffBin) {
+      try {
+        console.log('[highlights] Extracting video clips for AI script vision...');
+        clipMap = await extractMomentClipsForAi({
+          ffmpegBin: ffBin,
+          videoPath,
+          timeline,
+          cacheDir: cacheDir || path.dirname(videoPath),
+        });
+      } catch (err) {
+        console.warn(`[highlights] Video clip extraction failed; continuing with text-only brief: ${err.message}`);
+        clipMap = new Map();
+      }
+    }
+  }
+
+  const brief = {
+    date: project?.date || '',
+    location: meta?.location || '',
+    awayTeam: project?.awayTeam,
+    awayTeamSpoken: spokenAway,
+    homeTeam: project?.homeTeam,
+    homeTeamSpoken: spokenHome,
+    ourTeamSpoken: spokenOur,
+    preGameContext: project?.introContext || 'No standings provided; open with a lively matchup introduction.',
+    boxscoreSummary,
+    commentaryMode: mode,
+    timelineSegments: timeline.map((item) => buildTimelineBriefItem(item, { spokenAway, spokenHome, enrichmentMap, clipMap })),
+  };
+
+  const systemInstruction = buildBroadcastSystemInstruction(
+    mode,
+    spokenAway,
+    spokenHome,
+    'Return ONLY valid JSON matching the requested schema with one segment per id in timelineSegments, in exact order.'
+  );
+  const promptText = `Generate the broadcast commentary script JSON for this game:\n${JSON.stringify(brief, null, 2)}`;
+
+  const { parsed, usedProvider, usedModel, usedVideoAnalysis } = await invokeCommentaryLlm({
+    providers,
+    settings,
+    systemInstruction,
+    promptText,
+    clipMap,
+    responseSchema: SCRIPT_RESPONSE_SCHEMA,
+    fetchImpl,
+    timeoutMs,
+  });
 
   const byId = new Map((Array.isArray(parsed.segments) ? parsed.segments : []).filter((s) => s?.id).map((s) => [s.id, s]));
   const normalizedSegments = timeline.map((item) => {
@@ -1636,16 +1808,7 @@ export async function generateCommentaryScript({
     if (!raw || !Array.isArray(raw.lines) || raw.lines.length === 0) {
       return buildFallbackSegmentScript(item, project, mode);
     }
-    const lines = raw.lines
-      .filter((l) => l && String(l.text || '').trim())
-      .map((l) => {
-        const spk = mode === 'solo' ? 'PlayByPlay' : l.speaker === 'Color' ? 'Color' : 'PlayByPlay';
-        return {
-          speaker: spk,
-          style: String(l.style || defaultStyleForSpeaker(spk)).trim(),
-          text: String(l.text || '').trim(),
-        };
-      });
+    const lines = normalizeScriptLines(raw.lines, mode);
     return {
       id: item.id,
       title: String(raw.title || item.title).trim(),
@@ -1661,6 +1824,153 @@ export async function generateCommentaryScript({
     usedVideoAnalysis: Boolean(usedVideoAnalysis),
     analyzedClipsCount: usedVideoAnalysis ? clipMap.size : 0,
     segments: normalizedSegments,
+  };
+}
+
+export async function rewriteCommentarySegment({
+  project,
+  plan = {},
+  meta = null,
+  boxscore = null,
+  analytics = null,
+  segmentId,
+  instruction = '',
+  videoPath = '',
+  cacheDir = '',
+  ffmpegBin = null,
+  rootDir = getDataDir(),
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 45_000,
+} = {}) {
+  const targetId = String(segmentId || '').trim();
+  if (!targetId) {
+    throw new Error('segmentId is required.');
+  }
+  const settings = normalizeHighlightSettings(project?.settings);
+  const mode = settings.commentaryMode === 'none' ? 'duo' : settings.commentaryMode;
+
+  const providers = readConfiguredAiProviders({ rootDir });
+  if (providers.length === 0) {
+    throw new Error('No AI provider configured in .auth/ai.json or .env (GEMINI_API_KEY).');
+  }
+
+  const timeline = buildHighlightTimeline(project, plan, meta, boxscore);
+  const timelineIdx = timeline.findIndex((t) => t.id === targetId);
+  const targetItem = timelineIdx >= 0 ? timeline[timelineIdx] : null;
+  const existingSegs = Array.isArray(project?.script?.segments) ? project.script.segments : [];
+  const existingIdx = existingSegs.findIndex((s) => s?.id === targetId);
+  const existingSeg = existingIdx >= 0 ? existingSegs[existingIdx] : null;
+
+  if (!targetItem && !existingSeg) {
+    throw new Error(`Segment "${targetId}" not found.`);
+  }
+
+  const spokenAway = toSpokenTeamName(project?.awayTeam || 'Away');
+  const spokenHome = toSpokenTeamName(project?.homeTeam || 'Home');
+  const spokenOur = toSpokenTeamName(project?.ourTeam || '');
+  const enrichmentMap = enrichTimelineMomentsContext(timeline, { meta, boxscore, analytics });
+
+  let clipMap = new Map();
+  const hasGoogleProvider = providers.some((p) => p.provider === 'google_ai_studio');
+  if (
+    settings.analyzeClipsWithAi !== false &&
+    hasGoogleProvider &&
+    targetItem?.kind === 'moment' &&
+    videoPath &&
+    fs.existsSync(videoPath)
+  ) {
+    const ffBin = ffmpegBin || tryResolveBinary('ffmpeg');
+    if (ffBin) {
+      try {
+        clipMap = await extractMomentClipsForAi({
+          ffmpegBin: ffBin,
+          videoPath,
+          timeline: [targetItem],
+          cacheDir: cacheDir || path.dirname(videoPath),
+        });
+      } catch (err) {
+        console.warn(`[highlights] Single-segment video extraction failed; rewriting from text brief: ${err.message}`);
+        clipMap = new Map();
+      }
+    }
+  }
+
+  const neighborSeg = (seg) =>
+    seg ? { id: seg.id, title: seg.title, lines: (seg.lines || []).map((l) => `${l.speaker}: ${l.text}`) } : null;
+  const prevNeighbor = timelineIdx > 0
+    ? existingSegs.find((s) => s?.id === timeline[timelineIdx - 1].id) || { id: timeline[timelineIdx - 1].id, title: timeline[timelineIdx - 1].title }
+    : existingIdx > 0
+      ? existingSegs[existingIdx - 1]
+      : null;
+  const nextNeighbor = timelineIdx >= 0 && timelineIdx + 1 < timeline.length
+    ? existingSegs.find((s) => s?.id === timeline[timelineIdx + 1].id) || { id: timeline[timelineIdx + 1].id, title: timeline[timelineIdx + 1].title }
+    : existingIdx >= 0 && existingIdx + 1 < existingSegs.length
+      ? existingSegs[existingIdx + 1]
+      : null;
+
+  const targetBrief = targetItem
+    ? buildTimelineBriefItem(targetItem, { spokenAway, spokenHome, enrichmentMap, clipMap })
+    : { id: targetId, title: existingSeg.title || targetId, subtitle: existingSeg.subtitle || '' };
+
+  const brief = {
+    date: project?.date || '',
+    location: meta?.location || '',
+    awayTeam: project?.awayTeam,
+    awayTeamSpoken: spokenAway,
+    homeTeam: project?.homeTeam,
+    homeTeamSpoken: spokenHome,
+    ourTeamSpoken: spokenOur,
+    preGameContext: project?.introContext || '',
+    boxscoreSummary: buildBoxscoreBriefSummary(boxscore),
+    commentaryMode: mode,
+    targetSegment: targetBrief,
+    currentDraft: existingSeg ? { title: existingSeg.title, subtitle: existingSeg.subtitle, lines: existingSeg.lines || [] } : null,
+    surroundingContext: {
+      previousSegment: neighborSeg(prevNeighbor),
+      nextSegment: neighborSeg(nextNeighbor),
+    },
+    rewriteInstruction: String(instruction || '').trim() || 'Write a fresh, punchy broadcast alternative that stays natural and accurate to the play.',
+  };
+
+  const systemInstruction = buildBroadcastSystemInstruction(
+    mode,
+    spokenAway,
+    spokenHome,
+    'You are rewriting ONLY targetSegment while keeping continuity with surroundingContext and honoring rewriteInstruction. Return ONLY valid JSON for that single segment matching the requested schema.'
+  );
+  const promptText = `Rewrite commentary lines for segment "${targetId}":\n${JSON.stringify(brief, null, 2)}`;
+
+  const { parsed, usedProvider, usedModel, usedVideoAnalysis } = await invokeCommentaryLlm({
+    providers,
+    settings,
+    systemInstruction,
+    promptText,
+    clipMap,
+    responseSchema: SINGLE_SEGMENT_RESPONSE_SCHEMA,
+    fetchImpl,
+    timeoutMs,
+  });
+
+  const candidate = Array.isArray(parsed?.segments) ? (parsed.segments.find((s) => s?.id === targetId) || parsed.segments[0]) : parsed;
+  const fallbackItem = targetItem || { id: targetId, title: existingSeg?.title || targetId, subtitle: existingSeg?.subtitle || '', kind: 'moment', moment: { type: 'other' } };
+  const lines = normalizeScriptLines(candidate?.lines, mode);
+  const finalLines =
+    lines.length > 0
+      ? lines
+      : existingSeg?.lines?.length
+        ? existingSeg.lines
+        : buildFallbackSegmentScript(fallbackItem, project, mode).lines;
+
+  return {
+    segment: {
+      id: targetId,
+      title: String(candidate?.title || targetItem?.title || existingSeg?.title || targetId).trim(),
+      subtitle: String(candidate?.subtitle || targetItem?.subtitle || existingSeg?.subtitle || '').trim(),
+      lines: finalLines,
+    },
+    provider: usedProvider,
+    model: usedModel,
+    usedVideoAnalysis: Boolean(usedVideoAnalysis),
   };
 }
 
@@ -2489,7 +2799,7 @@ export async function renderHighlightsVideo({
   const settings = normalizeHighlightSettings(project?.settings);
   const timeline = buildHighlightTimeline(project, plan, meta, boxscore);
   if (timeline.length === 0) {
-    throw new Error('No highlight timeline segments to render.');
+    throw new Error('No highlight moments selected to render. Enable at least one moment or turn on intro/outro clips.');
   }
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
@@ -2828,6 +3138,7 @@ function parseArgs(argv) {
     ourTeam: null,
     introContext: null,
     mode: null,
+    bookends: null,
     noReplay: false,
     replayLead: null,
     replayTail: null,
@@ -2854,6 +3165,8 @@ function parseArgs(argv) {
     else if (a === '--our-team' && argv[i + 1]) args.ourTeam = argv[++i];
     else if (a === '--intro-context' && argv[i + 1]) args.introContext = argv[++i];
     else if (a === '--mode' && argv[i + 1]) args.mode = argv[++i];
+    else if (a === '--bookends') args.bookends = true;
+    else if (a === '--no-bookends') args.bookends = false;
     else if (a === '--no-replay') args.noReplay = true;
     else if (a === '--replay-lead' && argv[i + 1]) args.replayLead = argv[++i];
     else if (a === '--replay-tail' && argv[i + 1]) args.replayTail = argv[++i];
@@ -2941,7 +3254,14 @@ async function main() {
   }
 
   if (args.introContext !== null) project.introContext = args.introContext;
-  if (args.mode) project.settings.commentaryMode = args.mode;
+  if (args.mode) {
+    const prevMode = project.settings.commentaryMode;
+    project.settings.commentaryMode = args.mode;
+    if (args.bookends === null && args.mode !== prevMode) {
+      project.settings.includeBookendClips = args.mode !== 'none';
+    }
+  }
+  if (args.bookends !== null) project.settings.includeBookendClips = args.bookends;
   if (args.noReplay) project.settings.replayEnabled = false;
   if (args.replayLead !== null) project.settings.replayLeadSec = Number(args.replayLead);
   if (args.replayTail !== null) project.settings.replayTailSec = Number(args.replayTail);

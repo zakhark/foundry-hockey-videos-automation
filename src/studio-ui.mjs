@@ -693,9 +693,26 @@ let sseConnected = false;
 
 function getGameForm(id) {
   if (!gameFormState[id]) {
-    gameFormState[id] = { process: {}, upload: {} };
+    gameFormState[id] = { process: {}, upload: {}, uploadHighlights: {}, uploadTarget: 'full' };
   }
   return gameFormState[id];
+}
+
+function isHighlightsUploadSelected(id) {
+  const form = getGameForm(id);
+  const detail = gameDetailsCache[id];
+  const hasHl = Boolean(detail?.summary?.files?.highlightsVideo?.exists || detail?.highlightsVideoPath);
+  return form.uploadTarget === 'highlights' && (hasHl || parseRoute().target === 'highlights');
+}
+
+function currentUploadContext(id) {
+  const form = getGameForm(id);
+  const isHl = isHighlightsUploadSelected(id);
+  return {
+    isHl,
+    target: isHl ? 'highlights' : 'full',
+    up: isHl ? form.uploadHighlights : form.upload,
+  };
 }
 
 function snapshotCurrentStepForm() {
@@ -722,7 +739,7 @@ function snapshotCurrentStepForm() {
     const chapEl = document.getElementById('ytChaptersText');
     const manualEl = document.getElementById('ytManualUrl');
     if (!titleEl && !privEl && !descEl && !chapEl && !manualEl) return;
-    const up = getGameForm(activeGameId).upload;
+    const up = currentUploadContext(activeGameId).up;
     if (titleEl) up.title = titleEl.value;
     if (privEl) up.privacy = privEl.value;
     if (descEl) up.extraDescription = descEl.value;
@@ -739,7 +756,12 @@ function parseRoute() {
   if (h === 'setup') return { page: 'setup' };
   const parts = h.split('/').filter(Boolean);
   if (parts[0] === 'game' && parts[1]) {
-    return { page: 'game', id: decodeURIComponent(parts[1]), step: parts[2] || '' };
+    return {
+      page: 'game',
+      id: decodeURIComponent(parts[1]),
+      step: parts[2] || '',
+      target: parts[2] === 'upload' && parts[3] === 'highlights' ? 'highlights' : '',
+    };
   }
   return { page: 'dashboard' };
 }
@@ -1135,6 +1157,7 @@ window.startQuickBbLogin = async function() {
 // Run exactly the same transition when a snapshot or a status check recovers a finish.
 const finishedIds = new Set(appState.recentJobs.map(job => job.id));
 const previousChapters = new Map();
+const previousHighlightsChapters = new Map();
 let stateVersion = 0;
 let awaitingSnapshot = false;
 let checkingJob = false;
@@ -1163,6 +1186,11 @@ function finishJob(finished) {
       if (typeof old === 'string') previousChapters.set(id, old);
       else if (finished.status === 'succeeded' && !previousChapters.has(id)) previousChapters.set(id, null);
     }
+    if (finished.type === 'highlights') {
+      const oldHl = gameDetailsCache[id]?.highlightsChaptersText;
+      if (typeof oldHl === 'string') previousHighlightsChapters.set(id, oldHl);
+      else if (finished.status === 'succeeded' && !previousHighlightsChapters.has(id)) previousHighlightsChapters.set(id, null);
+    }
     delete gameDetailsCache[id];
   }
   if (finished.type === 'login' && welcomeStep === 2) {
@@ -1188,6 +1216,7 @@ function clearGameViews() {
   currentLoad = null;
   activeGameId = null;
   previousChapters.clear();
+  previousHighlightsChapters.clear();
   Object.keys(gameDetailsCache).forEach(k => delete gameDetailsCache[k]);
   Object.keys(gameFormState).forEach(k => delete gameFormState[k]);
 }
@@ -1254,6 +1283,12 @@ async function fetchGameDetail(id, signal) {
       delete gameFormState[id].upload.chaptersText;
     }
     previousChapters.delete(id);
+  }
+  if (previousHighlightsChapters.has(id)) {
+    if (previousHighlightsChapters.get(id) !== d.highlightsChaptersText && gameFormState[id]?.uploadHighlights) {
+      delete gameFormState[id].uploadHighlights.chaptersText;
+    }
+    previousHighlightsChapters.delete(id);
   }
   gameDetailsCache[id] = d;
   return d;
@@ -1643,39 +1678,52 @@ function renderGameStepBody(detail, step) {
   }
 
   if (step === 'upload') {
-    const vidKind = g.files.edited.exists ? 'edited' : g.files.raw.exists ? 'raw' : '';
+    const formState = getGameForm(id);
+    const hasHlVid = Boolean(g.files.highlightsVideo?.exists);
+    const isHl = formState.uploadTarget === 'highlights' && (hasHlVid || parseRoute().target === 'highlights');
+    const vidKind = isHl ? (hasHlVid ? 'highlights' : '') : (g.files.edited.exists ? 'edited' : g.files.raw.exists ? 'raw' : '');
     const ytAuthOk = Boolean(appState.setup?.youtubeClient?.ok && appState.setup?.youtubeToken?.ok);
-    const chaps = detail.chapters || [];
+    const chaps = isHl ? (detail.highlightsChapters || []) : (detail.chapters || []);
     const chapButtons = chaps.map((c) =>
       '<button type="button" class="chap-chip" onclick="seekPreviewPlayer(\\'' + esc(c.time) + '\\')"><span class="chap-ts">' + esc(c.time) + '</span><span>' + esc(c.label) + '</span></button>'
     ).join('');
-    const formUp = getGameForm(id).upload;
+    const formUp = isHl ? formState.uploadHighlights : formState.upload;
     const uploadMode = formUp.mode || (ytAuthOk ? 'api' : 'manual');
-    const savedUp = detail.uploadSettings || {};
-    const titleVal = formUp.title ?? (savedUp.title || detail.suggestedTitle || '');
+    const savedUp = (isHl ? detail.highlightsUploadSettings : detail.uploadSettings) || {};
+    const titleVal = formUp.title ?? (savedUp.title || (isHl ? detail.suggestedHighlightsTitle : detail.suggestedTitle) || '');
     const privacyVal = formUp.privacy ?? savedUp.privacy ?? 'unlisted';
     const extraDescVal = formUp.extraDescription ?? savedUp.extraDescription ?? '';
-    const chaptersVal = formUp.chaptersText ?? detail.chaptersText ?? '';
-    const manualUrlVal = formUp.manualUrl ?? g.youtubeUrl ?? '';
-    const relVideoFile = detail.uploadVideoPath || (vidKind ? id + (vidKind === 'edited' ? '.edited.mp4' : '.mp4') : '');
+    const chaptersVal = formUp.chaptersText ?? (isHl ? detail.highlightsChaptersText : detail.chaptersText) ?? '';
+    const savedYtUrl = isHl ? (detail.highlightsYoutubeUrl || g.highlightsYoutubeUrl || '') : (g.youtubeUrl || '');
+    const manualUrlVal = formUp.manualUrl ?? savedYtUrl;
+    const relVideoFile = isHl
+      ? (detail.highlightsVideoPath || (hasHlVid ? id + '.highlights.mp4' : ''))
+      : (detail.uploadVideoPath || (vidKind ? id + (vidKind === 'edited' ? '.edited.mp4' : '.mp4') : ''));
     const privacyOpts = [
       { value: 'unlisted', label: 'unlisted (recommended for review)' },
       { value: 'public', label: 'public' },
       { value: 'private', label: 'private' },
     ].map((o) => '<option value="' + o.value + '"' + (o.value === privacyVal ? ' selected' : '') + '>' + o.label + '</option>').join('');
 
+    const targetSwitcherHtml = (hasHlVid || isHl)
+      ? '<div class="seg-tabs" style="margin-bottom:14px">' +
+          '<button type="button" class="seg-tab' + (!isHl ? ' active' : '') + '" onclick="setUploadTarget(\\'' + esc(id) + '\\', \\'full\\')">Full game' + (g.files.edited.exists ? ' (' + esc(g.files.edited.sizeMb) + ' MB)' : '') + '</button>' +
+          '<button type="button" class="seg-tab' + (isHl ? ' active' : '') + '" onclick="setUploadTarget(\\'' + esc(id) + '\\', \\'highlights\\')">Highlight reel' + (hasHlVid ? ' (' + esc(g.files.highlightsVideo.sizeMb) + ' MB)' : '') + '</button>' +
+        '</div>'
+      : '';
+
     const modeSwitcherHtml =
       '<div class="row-flex" style="justify-content:space-between;margin-bottom:14px">' +
-        '<h3 style="margin:0">Upload to YouTube</h3>' +
+        '<h3 style="margin:0">' + (isHl ? 'Upload Highlights to YouTube' : 'Upload to YouTube') + '</h3>' +
         '<div class="seg-tabs">' +
           '<button type="button" class="seg-tab' + (uploadMode === 'manual' ? ' active' : '') + '" onclick="setUploadMode(\\'' + esc(id) + '\\', \\'manual\\')">Upload in browser</button>' +
           '<button type="button" class="seg-tab' + (uploadMode === 'api' ? ' active' : '') + '" onclick="setUploadMode(\\'' + esc(id) + '\\', \\'api\\')">API upload</button>' +
         '</div>' +
       '</div>';
 
-    const savedUrlBannerHtml = g.youtubeUrl
+    const savedUrlBannerHtml = savedYtUrl
       ? '<div class="notice ok" style="display:flex;justify-content:space-between;align-items:center;gap:12px">' +
-          '<span>YouTube URL saved: <a href="' + esc(g.youtubeUrl) + '" target="_blank" rel="noopener">' + esc(g.youtubeUrl) + '</a></span>' +
+          '<span>' + (isHl ? 'Highlights YouTube URL saved: ' : 'YouTube URL saved: ') + '<a href="' + esc(savedYtUrl) + '" target="_blank" rel="noopener">' + esc(savedYtUrl) + '</a></span>' +
           '<button type="button" class="sm" onclick="clearManualYoutubeUrl(\\'' + esc(id) + '\\')">Clear</button>' +
         '</div>'
       : '';
@@ -1684,7 +1732,7 @@ function renderGameStepBody(detail, step) {
       '<div class="manual-box">' +
         '<div class="manual-step">' +
           '<div class="manual-step-head"><span class="manual-step-num">1</span><span>Open YouTube &amp; select your video file</span></div>' +
-          '<div class="sub">' + (relVideoFile ? ('File: <code>' + esc(relVideoFile) + '</code>') : 'Render or download the game video first.') + '</div>' +
+          '<div class="sub">' + (relVideoFile ? ('File: <code>' + esc(relVideoFile) + '</code>') : (isHl ? 'Render the highlight reel first.' : 'Render or download the game video first.')) + '</div>' +
           '<div class="row-flex" style="gap:8px">' +
             '<a class="btn primary sm" href="https://www.youtube.com/upload" target="_blank" rel="noopener"><span>Open YouTube Upload</span>' + ICONS.external + '</a>' +
             '<button type="button" class="sm" onclick="revealUploadVideo(\\'' + esc(id) + '\\')" ' + (!vidKind ? 'disabled' : '') + '>' + ICONS.folder + '<span>Show in folder</span></button>' +
@@ -1702,7 +1750,7 @@ function renderGameStepBody(detail, step) {
         '</div>' +
         '<div class="manual-step">' +
           '<div class="manual-step-head"><span class="manual-step-num">3</span><span>Save your YouTube URL</span></div>' +
-          '<div class="sub">YouTube Studio shows the <code>youtu.be/...</code> video link as soon as uploading starts. Paste it here so Goal Analytics links straight to each goal.</div>' +
+          '<div class="sub">' + (isHl ? 'YouTube Studio shows the <code>youtu.be/...</code> video link as soon as uploading starts. Paste it here to save your highlight reel link alongside this game.' : 'YouTube Studio shows the <code>youtu.be/...</code> video link as soon as uploading starts. Paste it here so Goal Analytics links straight to each goal.') + '</div>' +
           '<div class="row-flex" style="gap:8px">' +
             '<input id="ytManualUrl" type="text" value="' + esc(manualUrlVal) + '" placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=..." style="flex:1;min-width:220px" />' +
             '<button type="button" class="primary sm" onclick="saveManualYoutubeUrl(\\'' + esc(id) + '\\')">Save URL</button>' +
@@ -1716,19 +1764,30 @@ function renderGameStepBody(detail, step) {
         : '') +
       '<div class="row-flex" style="justify-content:space-between">' +
         '<button type="button" onclick="saveChaptersOnly(\\'' + esc(id) + '\\')">Save chapters</button>' +
-        '<button type="button" class="primary" onclick="runUploadStep(\\'' + esc(id) + '\\')" ' + (!vidKind || !ytAuthOk || busy ? 'disabled' : '') + '>' + (g.youtubeUrl ? 'Upload new copy' : 'Upload to YouTube') + '</button>' +
+        '<button type="button" class="primary" onclick="runUploadStep(\\'' + esc(id) + '\\')" ' + (!vidKind || !ytAuthOk || busy ? 'disabled' : '') + '>' + (savedYtUrl ? 'Upload new copy' : (isHl ? 'Upload highlights to YouTube' : 'Upload to YouTube')) + '</button>' +
       '</div>';
 
-    return (vidKind === 'edited' ? '<div class="notice ok row-flex" style="justify-content:space-between"><strong>Your game is ready</strong><button class="sm" onclick="openAppFolder()">Open videos folder</button></div>' : '') +
+    const readyBannerHtml = isHl && hasHlVid
+      ? '<div class="notice ok row-flex" style="justify-content:space-between"><strong>Your highlight reel is ready</strong><button class="sm" onclick="openAppFolder()">Open videos folder</button></div>'
+      : (!isHl && vidKind === 'edited')
+        ? '<div class="notice ok row-flex" style="justify-content:space-between"><strong>Your game is ready</strong><button class="sm" onclick="openAppFolder()">Open videos folder</button></div>'
+        : '';
+
+    const previewSrc = vidKind
+      ? '/api/games/' + encodeURIComponent(id) + '/video?kind=' + vidKind + (isHl && g.files.highlightsVideo?.mtimeMs ? ('&t=' + encodeURIComponent(String(g.files.highlightsVideo.mtimeMs))) : '')
+      : '';
+
+    return readyBannerHtml +
       '<div class="grid-2">' +
       '<div class="card">' +
-        '<h3>Video preview (' + (vidKind === 'edited' ? 'edited' : vidKind === 'raw' ? 'raw' : 'missing') + ')</h3>' +
+        '<h3>Video preview (' + (vidKind === 'highlights' ? 'highlights' : vidKind === 'edited' ? 'edited' : vidKind === 'raw' ? 'raw' : 'missing') + ')</h3>' +
         (vidKind
-          ? '<video class="preview" id="uploadPreviewVid" controls preload="metadata" src="/api/games/' + encodeURIComponent(id) + '/video?kind=' + vidKind + '"></video>' +
+          ? '<video class="preview" id="uploadPreviewVid" controls preload="metadata" src="' + previewSrc + '"></video>' +
             (chapButtons ? '<div class="sub" style="margin-top:12px">Click a chapter timestamp to seek</div><div class="chap-list">' + chapButtons + '</div>' : '')
-          : '<div class="notice warn">No video file found on disk — complete Step 1 or Step 2 first</div>') +
+          : '<div class="notice warn">' + (isHl ? 'No highlight reel rendered yet — open Highlights Studio to render it first.' : 'No video file found on disk — complete Step 1 or Step 2 first') + '</div>') +
       '</div>' +
       '<div class="card">' +
+        targetSwitcherHtml +
         modeSwitcherHtml +
         savedUrlBannerHtml +
         '<div class="field"><label for="ytTitle">YouTube title</label><input id="ytTitle" type="text" value="' + esc(titleVal) + '" /></div>' +
@@ -1767,6 +1826,8 @@ function renderGameStepBody(detail, step) {
       '<div class="row-flex" style="gap:12px">' +
         '<a class="btn primary" href="/game/' + encodeURIComponent(id) + '/highlights/" style="' + (canOpenHighlights ? '' : 'pointer-events:none;opacity:0.45') + '"><span>Open Highlights Studio</span>' + ICONS.arrowRight + '</a>' +
         (hlVid?.exists ? '<button type="button" class="sm" onclick="revealHighlightsVideo(\\'' + esc(id) + '\\')">' + ICONS.folder + '<span>Show in folder</span></button>' : '') +
+        (hlVid?.exists ? '<a class="btn sm" href="#/game/' + encodeURIComponent(id) + '/upload/highlights"><span>Share on YouTube</span>' + ICONS.arrowRight + '</a>' : '') +
+        (g.highlightsYoutubeUrl ? '<a class="btn sm" href="' + esc(g.highlightsYoutubeUrl) + '" target="_blank" rel="noopener noreferrer">Watch Highlights on YouTube ↗</a>' : '') +
       '</div>' +
       (isRenderingHl
         ? '<div class="notice" style="margin-top:16px">Rendering highlight video...</div>'
@@ -1959,7 +2020,13 @@ async function copyTextToClipboard(text, btnEl) {
 
 window.setUploadMode = function(id, mode) {
   snapshotCurrentStepForm();
-  getGameForm(id).upload.mode = mode === 'manual' ? 'manual' : 'api';
+  currentUploadContext(id).up.mode = mode === 'manual' ? 'manual' : 'api';
+  render();
+};
+
+window.setUploadTarget = function(id, target) {
+  snapshotCurrentStepForm();
+  getGameForm(id).uploadTarget = target === 'highlights' ? 'highlights' : 'full';
   render();
 };
 
@@ -1973,7 +2040,8 @@ window.copyUploadDescription = function(btn) {
 
 window.copyUploadVideoPath = function(id, btn) {
   const detail = gameDetailsCache[id];
-  const filePath = detail?.uploadVideoPath || '';
+  const { isHl } = currentUploadContext(id);
+  const filePath = isHl ? (detail?.highlightsVideoPath || '') : (detail?.uploadVideoPath || '');
   if (!filePath) {
     showGlobalAlert('No video file path available on disk', 'err');
     return;
@@ -1984,7 +2052,8 @@ window.copyUploadVideoPath = function(id, btn) {
 window.revealUploadVideo = async function(id) {
   try {
     showGlobalAlert('');
-    const result = await apiPost('/api/games/' + encodeURIComponent(id) + '/reveal-video', {});
+    const { isHl } = currentUploadContext(id);
+    const result = await apiPost('/api/games/' + encodeURIComponent(id) + '/reveal-video', isHl ? { target: 'highlights' } : {});
     if (result.fallbackFile) showGlobalAlert('If Explorer did not highlight the video, look for ' + result.fallbackFile + '.', 'warn');
   } catch (err) {
     showGlobalAlert('Could not open folder: ' + err.message, 'err');
@@ -1995,7 +2064,7 @@ window.saveManualYoutubeUrl = async function(id) {
   try {
     showGlobalAlert('');
     snapshotCurrentStepForm();
-    const up = getGameForm(id).upload;
+    const { isHl, up } = currentUploadContext(id);
     const rawUrl = String(document.getElementById('ytManualUrl')?.value ?? up.manualUrl ?? '').trim();
     const d = await apiPost('/api/games/' + encodeURIComponent(id) + '/youtube-url', {
       youtubeUrl: rawUrl,
@@ -2003,11 +2072,13 @@ window.saveManualYoutubeUrl = async function(id) {
       privacy: document.getElementById('ytPrivacy')?.value ?? up.privacy ?? 'unlisted',
       extraDescription: String(document.getElementById('ytExtraDesc')?.value ?? up.extraDescription ?? '').trim(),
       chaptersText: document.getElementById('ytChaptersText')?.value ?? up.chaptersText ?? '',
+      ...(isHl ? { target: 'highlights' } : {}),
     });
-    up.manualUrl = d.youtubeUrl || rawUrl;
+    const savedUrl = isHl ? (d.highlightsYoutubeUrl || rawUrl) : (d.youtubeUrl || rawUrl);
+    up.manualUrl = savedUrl;
     delete gameDetailsCache[id];
     await fetchState();
-    showGlobalAlert('Saved YouTube URL: ' + (d.youtubeUrl || rawUrl), 'ok');
+    showGlobalAlert('Saved ' + (isHl ? 'Highlights ' : '') + 'YouTube URL: ' + savedUrl, 'ok');
   } catch (err) {
     showGlobalAlert(err.message, 'err');
   }
@@ -2017,13 +2088,19 @@ window.clearManualYoutubeUrl = async function(id) {
   try {
     showGlobalAlert('');
     snapshotCurrentStepForm();
-    await apiPost('/api/games/' + encodeURIComponent(id) + '/youtube-url', { clear: true });
-    if (gameFormState[id]?.upload) {
+    const { isHl } = currentUploadContext(id);
+    await apiPost('/api/games/' + encodeURIComponent(id) + '/youtube-url', {
+      clear: true,
+      ...(isHl ? { target: 'highlights' } : {}),
+    });
+    if (isHl && gameFormState[id]?.uploadHighlights) {
+      gameFormState[id].uploadHighlights.manualUrl = '';
+    } else if (!isHl && gameFormState[id]?.upload) {
       gameFormState[id].upload.manualUrl = '';
     }
     delete gameDetailsCache[id];
     await fetchState();
-    showGlobalAlert('Cleared saved YouTube URL', 'ok');
+    showGlobalAlert('Cleared saved ' + (isHl ? 'Highlights ' : '') + 'YouTube URL', 'ok');
   } catch (err) {
     showGlobalAlert(err.message, 'err');
   }
@@ -2033,7 +2110,7 @@ window.saveChaptersOnly = async function(id) {
   try {
     showGlobalAlert('');
     snapshotCurrentStepForm();
-    const up = getGameForm(id).upload;
+    const { isHl, up } = currentUploadContext(id);
     const text = document.getElementById('ytChaptersText').value;
     const title = String(document.getElementById('ytTitle')?.value ?? up.title ?? '').trim();
     const privacy = document.getElementById('ytPrivacy')?.value ?? up.privacy ?? 'unlisted';
@@ -2043,14 +2120,21 @@ window.saveChaptersOnly = async function(id) {
       title,
       privacy,
       extraDescription,
+      ...(isHl ? { target: 'highlights' } : {}),
     });
     up.chaptersText = text;
     if (gameDetailsCache[id]) {
-      gameDetailsCache[id].chaptersText = text;
-      gameDetailsCache[id].chapters = d.chapters || [];
-      if (d.uploadSettings) gameDetailsCache[id].uploadSettings = d.uploadSettings;
+      if (isHl) {
+        gameDetailsCache[id].highlightsChaptersText = text;
+        gameDetailsCache[id].highlightsChapters = d.chapters || [];
+        if (d.highlightsUploadSettings) gameDetailsCache[id].highlightsUploadSettings = d.highlightsUploadSettings;
+      } else {
+        gameDetailsCache[id].chaptersText = text;
+        gameDetailsCache[id].chapters = d.chapters || [];
+        if (d.uploadSettings) gameDetailsCache[id].uploadSettings = d.uploadSettings;
+      }
     }
-    showGlobalAlert('Saved upload draft and ' + id + '.chapters.txt', 'ok');
+    showGlobalAlert('Saved upload draft and ' + id + (isHl ? '.highlights.chapters.txt' : '.chapters.txt'), 'ok');
     render();
   } catch (err) { showGlobalAlert(err.message, 'err'); }
 };
@@ -2058,7 +2142,7 @@ window.saveChaptersOnly = async function(id) {
 window.runUploadStep = async function(id) {
   try {
     showGlobalAlert('');
-    const up = getGameForm(id).upload;
+    const { isHl, up } = currentUploadContext(id);
     up.title = document.getElementById('ytTitle').value;
     up.privacy = document.getElementById('ytPrivacy').value;
     up.extraDescription = document.getElementById('ytExtraDesc').value;
@@ -2068,11 +2152,18 @@ window.runUploadStep = async function(id) {
       privacy: up.privacy,
       extraDescription: up.extraDescription.trim(),
       chaptersText: up.chaptersText,
+      ...(isHl ? { target: 'highlights' } : {}),
     });
     if (gameDetailsCache[id]) {
-      if (d.uploadSettings) gameDetailsCache[id].uploadSettings = d.uploadSettings;
-      if (typeof d.chaptersText === 'string') gameDetailsCache[id].chaptersText = d.chaptersText;
-      if (Array.isArray(d.chapters)) gameDetailsCache[id].chapters = d.chapters;
+      if (isHl) {
+        if (d.highlightsUploadSettings) gameDetailsCache[id].highlightsUploadSettings = d.highlightsUploadSettings;
+        if (typeof d.highlightsChaptersText === 'string') gameDetailsCache[id].highlightsChaptersText = d.highlightsChaptersText;
+        if (Array.isArray(d.highlightsChapters)) gameDetailsCache[id].highlightsChapters = d.highlightsChapters;
+      } else {
+        if (d.uploadSettings) gameDetailsCache[id].uploadSettings = d.uploadSettings;
+        if (typeof d.chaptersText === 'string') gameDetailsCache[id].chaptersText = d.chaptersText;
+        if (Array.isArray(d.chapters)) gameDetailsCache[id].chapters = d.chapters;
+      }
     }
     acceptJob(d.job);
     updateTopBar();
@@ -2487,6 +2578,7 @@ function render() {
     activeGameId = null;
     renderSetup(true);
   } else if (route.page === 'game') {
+    if (route.target === 'highlights') getGameForm(route.id).uploadTarget = 'highlights';
     return renderGameWizard(route.id, route.step);
   } else {
     activeGameId = null;

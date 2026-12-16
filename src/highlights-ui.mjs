@@ -512,9 +512,11 @@ function setHighlightMode(targetMode) {
       lastAiCommentaryMode = s.commentaryMode;
     }
     s.commentaryMode = 'none';
+    s.includeBookendClips = false;
     if (activeTab === 'script') activeTab = 'render';
   } else {
     s.commentaryMode = lastAiCommentaryMode || 'duo';
+    s.includeBookendClips = true;
   }
   setDirty(true);
   renderWorkflowChrome();
@@ -799,6 +801,8 @@ function syncInputsToProject() {
   if (stingerChk) s.replayStinger = stingerChk.checked;
   const smartDuckChk = document.getElementById('setHornSmartDuck');
   if (smartDuckChk) s.hornSmartDuck = smartDuckChk.checked;
+  const bookendsChk = document.getElementById('setIncludeBookends');
+  if (bookendsChk) s.includeBookendClips = bookendsChk.checked;
 }
 
 function renderAccordion(key, title, summaryText, bodyHtml) {
@@ -897,18 +901,22 @@ function renderTabBody() {
           '</div>'
         : '');
 
-    const timingSummary = 'Lead ' + (s.clipLeadSec ?? 8) + 's · Tail ' + (s.clipTailSec ?? 5) + 's · ' + (s.transitionSec ?? 0.6) + 's fade';
+    const includeBookends = typeof s.includeBookendClips === 'boolean' ? s.includeBookendClips : !localOnly;
+    const timingSummary = (includeBookends ? 'Intro/Outro on · ' : 'Moments only · ') + 'Lead ' + (s.clipLeadSec ?? 8) + 's · Tail ' + (s.clipTailSec ?? 5) + 's · ' + (s.transitionSec ?? 0.6) + 's fade';
     const timingBody =
+      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="setIncludeBookends" ' + (includeBookends ? 'checked' : '') + ' /> Include intro, period-end &amp; outro clips</label>' +
       '<div class="grid-3">' +
         '<label class="field">Default lead (s)<input type="number" id="setDefLead" min="2" max="25" value="' + esc(s.clipLeadSec ?? 8) + '" /></label>' +
         '<label class="field">Default tail (s)<input type="number" id="setDefTail" min="1" max="20" value="' + esc(s.clipTailSec ?? 5) + '" /></label>' +
         '<label class="field">Crossfade (s)<input type="number" id="setTransitionSec" step="0.1" min="0" max="2" value="' + esc(s.transitionSec ?? 0.6) + '" /></label>' +
       '</div>' +
-      '<div class="grid-3">' +
-        '<label class="field">Intro min (s)<input type="number" id="setIntroSec" min="4" max="45" value="' + esc(s.introClipSec ?? 12) + '" /></label>' +
-        '<label class="field">Period end clip min (s)<input type="number" id="setIntermissionSec" min="3" max="35" value="' + esc(s.intermissionCardSec ?? 8) + '" /></label>' +
-        '<label class="field">Outro min (s)<input type="number" id="setOutroSec" min="4" max="45" value="' + esc(s.outroClipSec ?? 10) + '" /></label>' +
-      '</div>' +
+      (includeBookends
+        ? '<div class="grid-3">' +
+            '<label class="field">Intro min (s)<input type="number" id="setIntroSec" min="4" max="45" value="' + esc(s.introClipSec ?? 12) + '" /></label>' +
+            '<label class="field">Period end clip min (s)<input type="number" id="setIntermissionSec" min="3" max="35" value="' + esc(s.intermissionCardSec ?? 8) + '" /></label>' +
+            '<label class="field">Outro min (s)<input type="number" id="setOutroSec" min="4" max="45" value="' + esc(s.outroClipSec ?? 10) + '" /></label>' +
+          '</div>'
+        : '') +
       (!localOnly ? '<div class="sub">Clips automatically extend past minimum lengths whenever spoken commentary is longer so audio never cuts off.</div>' : '');
 
     host.innerHTML =
@@ -953,7 +961,7 @@ function renderTabBody() {
     host.querySelectorAll('input, select, textarea').forEach((el) => el.addEventListener('change', () => {
       syncInputsToProject();
       setDirty(true);
-      if (el.id === 'setCommMode') renderTabBody();
+      if (el.id === 'setCommMode' || el.id === 'setIncludeBookends') renderTabBody();
     }));
     document.getElementById('btnApplyTeamSiren').addEventListener('click', () => {
       syncInputsToProject();
@@ -1065,6 +1073,10 @@ function renderTabBody() {
               '</div>' +
             '</div>' +
             linesHtml +
+            '<div class="row" style="gap:8px">' +
+              '<input type="text" class="s-rewrite-hint" style="flex:1" placeholder="Optional AI rewrite hint (e.g. mention breakaway, shorter call)" />' +
+              '<button type="button" class="sm s-rewrite" ' + (!BOOT.aiConfigured ? 'disabled title="Configure an AI provider in Studio Settings"' : '') + '>Rewrite with AI</button>' +
+            '</div>' +
             (previewUrl ? '<audio controls src="' + esc(previewUrl) + '" style="width:100%;height:32px"></audio>' : '') +
           '</div>';
         }).join('');
@@ -1103,6 +1115,32 @@ function renderTabBody() {
           }
         } catch (err) {
           showNotice(err.message, 'err');
+        }
+      });
+      card.querySelector('.s-rewrite')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const hintEl = card.querySelector('.s-rewrite-hint');
+        const instruction = hintEl ? hintEl.value.trim() : '';
+        try {
+          btn.disabled = true;
+          showNotice('Rewriting ' + seg.id + ' with AI...', '');
+          const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/rewrite-segment', {
+            project,
+            segmentId: seg.id,
+            instruction,
+          });
+          if (d.segment) {
+            if (d.project) project = d.project;
+            else project.script.segments[sIdx] = d.segment;
+            delete segmentPreviewUrls[seg.id];
+            setDirty(false);
+            renderTabBody();
+            showNotice('Rewrote ' + seg.id + ' with AI' + (d.usedVideoAnalysis ? ' (watched video clip)' : ''), 'ok');
+          }
+        } catch (err) {
+          showNotice(err.message, 'err');
+        } finally {
+          btn.disabled = false;
         }
       });
       card.querySelectorAll('.line-row').forEach((row) => {
@@ -1154,7 +1192,7 @@ function renderTabBody() {
       ? '<div class="notice">Rendering highlight video... The updated preview will appear here once finished.</div>'
       : BOOT.hasHighlightsVideo
         ? '<div class="stack" style="margin-top:6px">' +
-            '<div class="row-between"><strong>Latest Highlight Video' + (BOOT.highlightsVideoSizeMb > 0 ? ' (' + BOOT.highlightsVideoSizeMb + ' MB)' : '') + '</strong><button type="button" class="sm" id="btnRevealHighlight">Show in folder</button></div>' +
+            '<div class="row-between"><strong>Latest Highlight Video' + (BOOT.highlightsVideoSizeMb > 0 ? ' (' + BOOT.highlightsVideoSizeMb + ' MB)' : '') + '</strong><div class="row"><button type="button" class="sm" id="btnRevealHighlight">Show in folder</button><a class="btn sm accent" href="/#/game/' + encodeURIComponent(BOOT.id) + '/upload/highlights">Share on YouTube &rarr;</a></div></div>' +
             '<video id="highlightPreviewVideo" class="player" controls preload="metadata" src="' + esc(BOOT.highlightsVideoUrl) + '&t=' + highlightsVideoVersion + '"></video>' +
           '</div>' +
           (BOOT.highlightsChaptersText

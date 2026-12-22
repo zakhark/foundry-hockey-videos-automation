@@ -327,6 +327,7 @@ export function probeVideo(ffprobeBin, videoPath) {
   const videoStream = data.streams.find((s) => s.codec_type === 'video');
   return {
     duration: Number(data.format.duration),
+    hasAudio: data.streams.some((s) => s.codec_type === 'audio'),
     width: videoStream?.width || 1280,
     height: videoStream?.height || 720,
   };

@@ -6,9 +6,11 @@ benchmark/
 .tmp*
 *.traineddata
 *.plan.json
+*.highlights.json
 *.review-draft.json*
 *.meta.json
 *.chapters.txt
+*.highlights.chapters.txt
 *.analytics.html
 *.analytics.json
 *.analytics-v1.json

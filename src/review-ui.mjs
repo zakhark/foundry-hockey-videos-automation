@@ -422,32 +422,35 @@ export function validateUploadChapters(chapters) {
   return null;
 }
 
-export function streamVideoWithRanges(req, res, videoPath) {
+export function streamVideoWithRanges(req, res, videoPath, { contentType = 'video/mp4', cacheControl } = {}) {
   let stat;
   try {
     stat = fs.statSync(videoPath);
+    if (!stat.isFile()) throw new Error('Media file is unavailable');
   } catch {
     res.writeHead(404);
-    res.end('Video not found');
+    res.end('Media not found');
     return;
   }
 
   const total = stat.size;
+  const headers = { 'Content-Type': contentType, 'Accept-Ranges': 'bytes' };
+  if (cacheControl) headers['Cache-Control'] = cacheControl;
   const range = req.headers.range;
   if (!range) {
     res.writeHead(200, {
+      ...headers,
       'Content-Length': total,
-      'Content-Type': 'video/mp4',
-      'Accept-Ranges': 'bytes',
     });
     const stream = fs.createReadStream(videoPath);
+    trackVideoStream(videoPath, stream, res);
     stream.on('error', () => res.destroy());
     res.on('close', () => stream.destroy());
     stream.pipe(res);
     return;
   }
 
-  const match = range.match(/bytes=(\d+)-(\d*)/);
+  const match = range.match(/^bytes=(\d+)-(\d*)$/);
   if (!match) {
     res.writeHead(416, { 'Content-Range': `bytes */${total}` });
     res.end();
@@ -464,14 +467,70 @@ export function streamVideoWithRanges(req, res, videoPath) {
 
   res.writeHead(206, {
     'Content-Range': `bytes ${start}-${end}/${total}`,
-    'Accept-Ranges': 'bytes',
+    ...headers,
     'Content-Length': end - start + 1,
-    'Content-Type': 'video/mp4',
   });
   const stream = fs.createReadStream(videoPath, { start, end });
+  trackVideoStream(videoPath, stream, res);
   stream.on('error', () => res.destroy());
   res.on('close', () => stream.destroy());
   stream.pipe(res);
+}
+
+const activeVideoStreams = new Map();
+
+function normalizeVideoPathKey(videoPath) {
+  const resolved = path.resolve(videoPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function trackVideoStream(videoPath, stream, res) {
+  const key = normalizeVideoPathKey(videoPath);
+  let set = activeVideoStreams.get(key);
+  if (!set) {
+    set = new Set();
+    activeVideoStreams.set(key, set);
+  }
+  const entry = { stream, res };
+  set.add(entry);
+  const cleanup = () => {
+    set.delete(entry);
+    if (set.size === 0) activeVideoStreams.delete(key);
+  };
+  stream.once('close', cleanup);
+  stream.once('error', cleanup);
+}
+
+export async function closeVideoStreamsForPath(videoPath, timeoutMs = 1500) {
+  const key = normalizeVideoPathKey(videoPath);
+  const set = activeVideoStreams.get(key);
+  if (!set || set.size === 0) return;
+
+  const entries = [...set];
+  const waiters = entries.map(({ stream, res }) => {
+    const p = stream.closed || stream.destroyed
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          stream.once('close', resolve);
+          stream.once('error', resolve);
+        });
+    try { stream.destroy(); } catch {}
+    try { if (!res.destroyed) res.destroy(); } catch {}
+    return p;
+  });
+
+  let timer;
+  try {
+    await Promise.race([
+      Promise.all(waiters),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function buildReviewHtml(state) {

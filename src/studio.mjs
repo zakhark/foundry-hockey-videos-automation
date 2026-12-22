@@ -70,7 +70,7 @@ import {
   buildInitialHighlightsProject,
   estimateHighlights,
   designHockeyBroadcastVoices,
-  ensureGoalHornWav,
+  prepareHighlightHorn,
   fetchLeagueStandingsContext,
   generateCommentaryScript,
   loadSavedHockeyVoices,
@@ -79,6 +79,7 @@ import {
   syncMomentsFromPlan,
   synthesizeCommentarySegment,
 } from './highlights.mjs';
+import { normalizeReplayFraming, writeFileAtomically } from './highlight-production.mjs';
 import { scanHighlightAudio } from './highlight-suggestions.mjs';
 import { buildHighlightsHtml } from './highlights-ui.mjs';
 
@@ -168,7 +169,7 @@ function sendText(res, status, text, contentType = 'text/plain; charset=utf-8') 
 function cleanAbandonedRenders(dir) {
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
   const pattern =
-    /^\.tmp-(?:render|highlights-render|short)-(?:pid([1-9][0-9]{0,9})\.)?[A-Za-z0-9_-]{1,128}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.(?:mp4|chapters\.txt)$/;
+    /^\.tmp-(?:render|highlights-render|short)-(?:pid([1-9][0-9]{0,9})\.)?[A-Za-z0-9_-]{1,128}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.(?:mp4|chapters\.txt|project\.json)$/;
   let names;
   try { names = fs.readdirSync(dir); } catch { return; }
   for (const name of names) {
@@ -343,26 +344,6 @@ export async function replaceFileSafely(
     }
   }
 
-  // Fallback 1: remove destination explicitly then rename (handles Windows rename-over-existing issues)
-  try {
-    await closeStreams(destPath);
-    await fsPromises.rm(destPath, { force: true });
-    await fsPromises.rename(stagingPath, destPath);
-    return;
-  } catch (err) {
-    if (!['EBUSY', 'EPERM', 'EACCES'].includes(err?.code)) throw err;
-    lastErr = err;
-  }
-
-  // Fallback 2: overwrite destination bytes in-place (works when a shared reader blocks unlink/rename)
-  try {
-    await fsPromises.copyFile(stagingPath, destPath);
-    return;
-  } catch (err) {
-    if (!['EBUSY', 'EPERM', 'EACCES'].includes(err?.code)) throw err;
-    lastErr = err;
-  }
-
   throw new Error(
     `Could not overwrite ${path.basename(destPath)} because another app or browser tab has it open. Close any video player using this file and try again. (${lastErr?.code || 'LOCKED'})`
   );
@@ -521,7 +502,9 @@ export async function startStudioServer({
       ...(typeof incoming.ourTeam === 'string' ? { ourTeam: incoming.ourTeam.trim() } : {}),
       ...(typeof incoming.introContext === 'string' ? { introContext: incoming.introContext } : {}),
       settings: normalizeHighlightSettings(incoming.settings ?? baseProject.settings),
-      ...(Array.isArray(incoming.moments) ? { moments: incoming.moments } : {}),
+      ...(Array.isArray(incoming.moments) ? {
+        moments: incoming.moments.filter(m => m && typeof m === 'object' && !Array.isArray(m)).map(normalizeReplayFraming),
+      } : {}),
       ...(incoming.script && typeof incoming.script === 'object' ? { script: incoming.script } : {}),
       updatedAt: new Date().toISOString(),
     };
@@ -554,6 +537,7 @@ export async function startStudioServer({
     return Boolean(active && (active.status === 'running' || active.status === 'cancelling'));
   };
 
+  const activeHighlightsRequests = new Map();
   const getBusyState = () => {
     if (syncingBlackBear && !backgroundSync) return { busy: true, kind: 'sync', label: 'Refreshing games' };
     if (isUpdateInProgress()) {
@@ -571,6 +555,7 @@ export async function startStudioServer({
         label: active?.label || 'Working',
       };
     }
+    if (activeHighlightsRequests.size) return { busy: true, kind: 'job', label: 'Preparing highlights' };
     if (backgroundSync) return { busy: false, kind: 'sync', label: 'Refreshing games' };
     return { busy: false, kind: null, label: 'Ready' };
   };
@@ -606,6 +591,10 @@ export async function startStudioServer({
     }
     if (isUpdateInProgress()) {
       sendJson(res, 409, { error: 'An update is currently downloading or installing.' });
+      return false;
+    }
+    if (activeHighlightsRequests.size) {
+      sendJson(res, 409, { error: 'Wait for the current Highlights request to finish.' });
       return false;
     }
     if (typeof jobManager.assertIdle === 'function') {
@@ -896,7 +885,7 @@ export async function startStudioServer({
     return handler;
   };
 
-  server = http.createServer(async (req, res) => {
+  const handleRequest = async (req, res) => {
     const expectedHost = `${host}:${listeningPort}`;
     if (req.headers.host !== expectedHost) {
       sendText(res, 403, 'Forbidden host');
@@ -1355,6 +1344,7 @@ export async function startStudioServer({
     const previewMatch = pathname.match(/^\/api\/games\/([A-Za-z0-9_-]+)\/highlights\/preview$/);
     if (req.method === 'GET' && previewMatch && isValidGameId(previewMatch[1])) {
       const file = path.join(currentDownloadsDir, '.tmp-highlights', previewMatch[1], 'preview.mp4');
+      if (replacingVideoPaths.has(normalizePathKey(file))) return sendText(res, 503, 'Preview is being replaced. Retry shortly.');
       if (!fs.existsSync(file)) return sendText(res, 404, 'Preview unavailable.');
       return streamVideoWithRanges(req, res, file);
     }
@@ -1430,37 +1420,11 @@ export async function startStudioServer({
       return;
     }
 
-    const hlHornMatch = pathname.match(/^\/api\/games\/([^/]+)\/highlights\/horn$/);
-    if (req.method === 'GET' && hlHornMatch) {
-      let id;
-      try {
-        id = decodeURIComponent(hlHornMatch[1]);
-      } catch {
-        sendText(res, 400, 'Invalid game id');
-        return;
-      }
-      if (!isValidGameId(id)) {
-        sendText(res, 400, 'Invalid game id');
-        return;
-      }
-      const ffmpegBin = tryResolveBinary('ffmpeg');
-      if (!ffmpegBin) {
-        sendText(res, 500, 'FFmpeg not found.');
-        return;
-      }
-      const p = gamePaths(id);
-      const existing = readJsonSafe(p.highlightsJsonPath, null);
-      const customFile = existing?.settings?.sirenFile || '';
-      const cacheDir = path.join(currentDownloadsDir, '.tmp-highlights', id);
-      const hornPath = path.join(cacheDir, customFile ? 'goal-horn-custom.wav' : 'goal-horn-synth.wav');
-      try {
-        await ensureGoalHornWav(ffmpegBin, hornPath, customFile);
-        res.writeHead(200, { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' });
-        fs.createReadStream(hornPath).pipe(res);
-      } catch (err) {
-        sendText(res, 500, err.message || 'Could not generate goal horn audio');
-      }
-      return;
+    const hlHornAudioMatch = pathname.match(/^\/api\/games\/([A-Za-z0-9_-]+)\/highlights\/horn\/(goal-horn-(?:synth|[a-f0-9]{32})\.wav)$/);
+    if (req.method === 'GET' && hlHornAudioMatch && isValidGameId(hlHornAudioMatch[1])) {
+      const [, id, filename] = hlHornAudioMatch;
+      return streamVideoWithRanges(req, res, path.join(currentDownloadsDir, '.tmp-highlights', id, filename),
+        { contentType: 'audio/wav', cacheControl: 'no-store' });
     }
 
     const hlPreviewGetMatch = pathname.match(/^\/api\/games\/([^/]+)\/highlights\/preview-audio\/([^/]+)$/);
@@ -1483,9 +1447,7 @@ export async function startStudioServer({
         sendText(res, 404, 'Preview audio not found');
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' });
-      fs.createReadStream(audioPath).pipe(res);
-      return;
+      return streamVideoWithRanges(req, res, audioPath, { contentType: 'audio/wav', cacheControl: 'no-store' });
     }
 
     const hlVoiceSampleMatch = pathname.match(/^\/api\/games\/([^/]+)\/highlights\/voice-sample\/([^/]+)$/);
@@ -1508,9 +1470,7 @@ export async function startStudioServer({
         sendText(res, 404, 'Voice sample not found');
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' });
-      fs.createReadStream(samplePath).pipe(res);
-      return;
+      return streamVideoWithRanges(req, res, samplePath, { contentType: 'audio/wav', cacheControl: 'no-store' });
     }
 
     // All Studio POST endpoints enforce origin, JSON content-type, and X-Studio-Token
@@ -2172,6 +2132,36 @@ export async function startStudioServer({
       }
 
       // Highlights POST APIs
+      if (/^\/api\/games\/[^/]+\/highlights\/(?:script|rewrite-segment|standings|suggest|horn|preview-audio|design-voices)$/.test(pathname)) {
+        if (Array.from(activeHighlightsRequests.values()).includes(pathname)) {
+          return sendJson(res, 409, { error: 'This Highlights request is already running.' });
+        }
+        if (isUpdateInProgress()) return sendJson(res, 409, { error: 'Wait for the Studio update to finish.' });
+        activeHighlightsRequests.set(res, pathname);
+        syncStatusAndIdle();
+      }
+
+      const hlHornMatch = pathname.match(/^\/api\/games\/([A-Za-z0-9_-]+)\/highlights\/horn$/);
+      if (hlHornMatch) {
+        const [, id] = hlHornMatch;
+        if (!isValidGameId(id)) return sendJson(res, 400, { error: 'Invalid game id' });
+        const loaded = loadOrInitHighlightsProject(id);
+        if (!loaded) return sendJson(res, 404, { error: 'Analyze the game first.' });
+        const ffmpegBin = tryResolveBinary('ffmpeg');
+        if (!ffmpegBin) return sendJson(res, 500, { error: 'FFmpeg not found.' });
+        const cacheDir = path.join(currentDownloadsDir, '.tmp-highlights', id);
+        const customFile = typeof body.sirenFile === 'string' ? body.sirenFile : loaded.project.settings.sirenFile;
+        try {
+          const horn = await prepareHighlightHorn(ffmpegBin, cacheDir, customFile);
+          if (!res.destroyed) return sendJson(res, 200, {
+            audioUrl: '/api/games/' + encodeURIComponent(id) + '/highlights/horn/' + encodeURIComponent(path.basename(horn)),
+          });
+        } catch (err) {
+          if (!res.destroyed) return sendJson(res, 400, { error: err.message });
+        }
+        return;
+      }
+
       const productionMatch = pathname.match(/^\/api\/games\/([A-Za-z0-9_-]+)\/highlights\/(preview|estimate|suggest)$/);
       if (productionMatch) {
         const [, id, action] = productionMatch;
@@ -2208,7 +2198,9 @@ export async function startStudioServer({
         const dest = path.join(cacheDir, 'preview.mp4');
         fs.writeFileSync(snapshot, JSON.stringify(project));
         const cleanup = () => {
-          for (const file of [snapshot, staging]) fs.rmSync(file, { force: true });
+          for (const file of [snapshot, staging]) {
+            try { fs.rmSync(file, { force: true }); } catch (err) { console.warn('[highlights] Preview cleanup:', err.message); }
+          }
         };
         try {
           const job = jobManager.start({
@@ -2216,9 +2208,12 @@ export async function startStudioServer({
             scriptPath: path.join(SRC_DIR, 'highlights.mjs'), cwd: rootDir,
             args: [videoPath, '--render-only', '--preview', momentId, '--project-file', snapshot, '--out', staging],
             async onComplete(job) {
+              const key = normalizePathKey(dest);
+              replacingVideoPaths.add(key);
               try {
                 if (job.status === 'succeeded') await replaceFileSafely(staging, dest);
               } finally {
+                replacingVideoPaths.delete(key);
                 cleanup();
               }
             },
@@ -2250,7 +2245,7 @@ export async function startStudioServer({
         }
         const updated = mergeHighlightsProjectUpdate(loaded.project, body.project || body);
         fs.mkdirSync(currentDownloadsDir, { recursive: true });
-        fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+        writeFileAtomically(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n');
         broadcastSse('state', buildAppState());
         sendJson(res, 200, { ok: true, project: updated });
         return;
@@ -2283,13 +2278,8 @@ export async function startStudioServer({
           boxscoreUrl: loaded.meta?.boxscoreUrl || '',
           fetchImpl,
         });
-        if (result.summaryText) {
-          loaded.project.introContext = result.summaryText;
-          loaded.project.updatedAt = new Date().toISOString();
-          fs.mkdirSync(currentDownloadsDir, { recursive: true });
-          fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(loaded.project, null, 2) + '\n', 'utf8');
-        }
-        sendJson(res, 200, { ok: true, ...result });
+        // The lookup fills the form. Only an explicit project save persists it.
+        if (!res.destroyed) sendJson(res, 200, { ok: true, ...result });
         return;
       }
 
@@ -2342,11 +2332,11 @@ export async function startStudioServer({
           updated.script = script;
           updated.updatedAt = new Date().toISOString();
           fs.mkdirSync(currentDownloadsDir, { recursive: true });
-          fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+          writeFileAtomically(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n');
           broadcastSse('state', buildAppState());
           sendJson(res, 200, { ok: true, project: updated, script });
         } catch (err) {
-          sendJson(res, 400, { error: err.message });
+          if (!res.destroyed) sendJson(res, 400, { error: err.message });
         }
         return;
       }
@@ -2423,7 +2413,7 @@ export async function startStudioServer({
           }
           updated.updatedAt = new Date().toISOString();
           fs.mkdirSync(currentDownloadsDir, { recursive: true });
-          fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+          writeFileAtomically(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n');
           broadcastSse('state', buildAppState());
           sendJson(res, 200, {
             ok: true,
@@ -2434,7 +2424,7 @@ export async function startStudioServer({
             usedVideoAnalysis: rewritten.usedVideoAnalysis,
           });
         } catch (err) {
-          sendJson(res, 400, { error: err.message });
+          if (!res.destroyed) sendJson(res, 400, { error: err.message });
         }
         return;
       }
@@ -2557,11 +2547,13 @@ export async function startStudioServer({
         if (!ensureJobIdle(res)) return;
         const updated = mergeHighlightsProjectUpdate(loaded.project, body.project);
         fs.mkdirSync(currentDownloadsDir, { recursive: true });
-        fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+        writeFileAtomically(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n');
 
         const staging = path.join(currentDownloadsDir, `.tmp-highlights-render-pid${process.pid}.${id}-${crypto.randomUUID()}.mp4`);
         const stagingChapters = staging.replace(/\.mp4$/, '.chapters.txt');
-        const args = [videoPath, '--render-only', '--out', staging, '--chapters-out', stagingChapters];
+        const snapshot = staging.replace(/\.mp4$/, '.project.json');
+        writeFileAtomically(snapshot, JSON.stringify(updated));
+        const args = [videoPath, '--render-only', '--project-file', snapshot, '--out', staging, '--chapters-out', stagingChapters];
         try {
           const job = jobManager.start({
             type: 'highlights',
@@ -2577,17 +2569,23 @@ export async function startStudioServer({
                 if (job.status !== 'succeeded') return;
                 await replaceFileSafely(staging, loaded.p.highlightsVideoPath);
                 if (fs.existsSync(stagingChapters)) {
-                  await replaceFileSafely(stagingChapters, loaded.p.highlightsChaptersPath).catch(() => {});
+                  try {
+                    await replaceFileSafely(stagingChapters, loaded.p.highlightsChaptersPath);
+                  } catch (err) {
+                    console.warn('[highlights] Reel saved, but chapters could not be replaced:', err.message);
+                  }
                 }
               } finally {
                 replacingVideoPaths.delete(destKey);
                 await fs.promises.rm(staging, { force: true }).catch(() => {});
                 await fs.promises.rm(stagingChapters, { force: true }).catch(() => {});
+                await fs.promises.rm(snapshot, { force: true }).catch(() => {});
               }
             },
           });
           sendJson(res, 200, { ok: true, job, project: updated });
         } catch (err) {
+          await fs.promises.rm(snapshot, { force: true }).catch(() => {});
           sendJson(res, err.statusCode || 500, { error: err.message });
         }
         return;
@@ -2628,12 +2626,14 @@ export async function startStudioServer({
         if (!ensureJobIdle(res)) return;
         const updated = mergeHighlightsProjectUpdate(loaded.project, body.project);
         fs.mkdirSync(currentDownloadsDir, { recursive: true });
-        fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+        writeFileAtomically(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n');
 
         const safeMomentId = momentId.replace(/[^A-Za-z0-9_-]/g, '_');
         const destShortPath = path.join(currentDownloadsDir, `${id}.short-${safeMomentId}.mp4`);
         const staging = path.join(currentDownloadsDir, `.tmp-short-pid${process.pid}.${id}-${crypto.randomUUID()}.mp4`);
-        const args = [videoPath, '--render-only', '--short', momentId, '--out', staging];
+        const snapshot = staging.replace(/\.mp4$/, '.project.json');
+        writeFileAtomically(snapshot, JSON.stringify(updated));
+        const args = [videoPath, '--render-only', '--project-file', snapshot, '--short', momentId, '--out', staging];
         try {
           const job = jobManager.start({
             type: 'highlights',
@@ -2651,11 +2651,13 @@ export async function startStudioServer({
               } finally {
                 replacingVideoPaths.delete(destKey);
                 await fs.promises.rm(staging, { force: true }).catch(() => {});
+                await fs.promises.rm(snapshot, { force: true }).catch(() => {});
               }
             },
           });
           sendJson(res, 200, { ok: true, job, project: updated });
         } catch (err) {
+          await fs.promises.rm(snapshot, { force: true }).catch(() => {});
           sendJson(res, err.statusCode || 500, { error: err.message });
         }
         return;
@@ -2684,8 +2686,12 @@ export async function startStudioServer({
           sendJson(res, 404, { error: 'Short video not found.' });
           return;
         }
-        revealFileImpl(filePath);
-        sendJson(res, 200, { ok: true });
+        try {
+          await revealFileImpl(filePath);
+          sendJson(res, 200, { ok: true });
+        } catch (err) {
+          sendJson(res, 500, { error: err.message || 'Could not reveal the short.' });
+        }
         return;
       }
 
@@ -2707,8 +2713,12 @@ export async function startStudioServer({
           sendJson(res, 404, { error: 'Highlight video not rendered yet.' });
           return;
         }
-        revealFileImpl(p.highlightsVideoPath);
-        sendJson(res, 200, { ok: true });
+        try {
+          await revealFileImpl(p.highlightsVideoPath);
+          sendJson(res, 200, { ok: true });
+        } catch (err) {
+          sendJson(res, 500, { error: err.message || 'Could not reveal the highlight reel.' });
+        }
         return;
       }
 
@@ -3185,6 +3195,17 @@ export async function startStudioServer({
     }
 
     sendJson(res, 404, { error: 'Not found' });
+  };
+
+  server = http.createServer((req, res) => {
+    handleRequest(req, res).catch(err => {
+      console.error('[studio] Request failed:', err.message);
+      if (res.destroyed || res.writableEnded) return;
+      if (res.headersSent) res.destroy();
+      else sendJson(res, 500, { error: 'Studio could not complete this request.' });
+    }).finally(() => {
+      if (activeHighlightsRequests.delete(res)) syncStatusAndIdle();
+    });
   });
 
   try {

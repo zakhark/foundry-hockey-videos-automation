@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { autoSyncEnabled, broadcastFilters, digest, goalCallTiming, mediaSignature, personalities, pruneClipCache, scriptSignature } from './highlight-production.mjs';
+import { autoSyncEnabled, broadcastFilters, digest, goalCallTiming, mediaSignature, normalizeReplayFraming, personalities, pruneClipCache, scriptSignature, writeFileAtomically } from './highlight-production.mjs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -145,7 +145,7 @@ export function normalizeHighlightSettings(raw = {}) {
   const mode = ['duo', 'solo', 'none'].includes(src.commentaryMode) ? src.commentaryMode : DEFAULT_HIGHLIGHT_SETTINGS.commentaryMode;
   const includeBookendClips = typeof src.includeBookendClips === 'boolean' ? src.includeBookendClips : mode !== 'none';
   const rawUpscale = String(src.upscale || '').trim().toLowerCase();
-  const upscale = ['1080p', '1440p', '4k'].includes(rawUpscale) ? rawUpscale : '';
+  const upscale = ['1080p', '1440p', '2160p', '4k'].includes(rawUpscale) ? rawUpscale : '';
   // Preserve the opt-out when opening a project saved by the local writer.
   const usedLocalWriter = ['local', 'ollama'].includes(src.scriptProvider);
   return {
@@ -363,7 +363,11 @@ export function syncMomentsFromPlan(existingProject, plan = {}, meta = null, box
   const goals = Array.isArray(plan?.goals) ? plan.goals : [];
   const scoringSummary = Array.isArray(meta?.scoringSummary) ? meta.scoringSummary : [];
 
-  const prevMoments = Array.isArray(base.moments) ? base.moments : [];
+  const prevMoments = Array.isArray(base.moments)
+    ? base.moments.filter(m => m && typeof m === 'object').map(normalizeReplayFraming) : [];
+  const summaryByGoal = new Map(goals.map((goal, i) => [goal, matchGoalSummaryItem(goal, i, scoringSummary)]));
+  const goalTeam = goal => normalizeLeagueTeamName(goal.team || summaryByGoal.get(goal)?.team || '');
+  const goalScorer = goal => String(goal.scorer || summaryByGoal.get(goal)?.scorer || '').trim();
   // Reserve exact timestamps before considering small corrections. Never match by list position.
   const originalTimeline = new Map(buildHighlightTimeline(base, plan, meta, boxscore).map(item => [item.id, item]));
   const available = new Set(prevMoments.filter(m => m?.source === 'plan'));
@@ -373,8 +377,9 @@ export function syncMomentsFromPlan(existingProject, plan = {}, meta = null, box
       if (matches.has(goal)) continue;
       const candidates = [...available].filter(m => exact
         ? Number(m.rawTime) === Number(goal.rawTime)
-        : Math.abs(m.rawTime - goal.rawTime) <= 6 && m.team === goal.team &&
-          (m.planPlayer || m.player || '') === (goal.scorer || ''));
+        : Math.abs(m.rawTime - goal.rawTime) <= 6 &&
+          toSpokenTeamName(normalizeLeagueTeamName(m.team || '')).toLowerCase() === toSpokenTeamName(goalTeam(goal)).toLowerCase() &&
+          String(m.planPlayer || m.player || '').trim().toLowerCase() === goalScorer(goal).toLowerCase());
       if (candidates.length !== 1) continue;
       matches.set(goal, candidates[0]);
       available.delete(candidates[0]);
@@ -385,15 +390,15 @@ export function syncMomentsFromPlan(existingProject, plan = {}, meta = null, box
   let nextId = 1;
   const manualMoments = prevMoments.filter((m) => m && m.source !== 'plan');
 
-  const syncedPlanMoments = goals.map((g, idx) => {
+  const syncedPlanMoments = goals.map((g) => {
     const prev = matches.get(g);
     while (usedIds.has('goal-' + nextId)) nextId++;
     const id = prev?.id || 'goal-' + nextId++;
     usedIds.add(id);
-    const summary = matchGoalSummaryItem(g, idx, scoringSummary);
+    const summary = summaryByGoal.get(g);
     const period = findGoalPeriod(g.rawTime, segments, summary);
-    const team = normalizeLeagueTeamName(g.team || summary?.team || '');
-    const scorer = String(g.scorer || summary?.scorer || '').trim();
+    const team = goalTeam(g);
+    const scorer = goalScorer(g);
     const jersey = String(summary?.jersey || g.jersey || '').trim();
     const goalType = String(g.goalType || summary?.goalType || '').trim();
     const clockTime = String(summary?.clockTime || '').trim();
@@ -410,10 +415,10 @@ export function syncMomentsFromPlan(existingProject, plan = {}, meta = null, box
       scoringSide: g.scoringSide || summary?.scoringSide || '',
       score: g.score || '',
       planPlayer: scorer,
-      player: prev && prev.player !== (prev.planPlayer ?? scorer) ? prev.player : scorer,
-      jersey: prev?.jersey ?? jersey,
-      goalType: prev?.goalType ?? goalType,
-      clockTime: prev?.clockTime ?? clockTime,
+      player: prev?.player && prev.player !== (prev.planPlayer ?? scorer) ? prev.player : scorer,
+      jersey: prev?.jersey || jersey,
+      goalType: prev?.goalType || goalType,
+      clockTime: prev?.clockTime || clockTime,
       note: prev?.note ?? (goalType ? `${goalType} goal` : ''),
       leadSec: clampNum(prev?.leadSec, 2, 25, settings.clipLeadSec),
       tailSec: clampNum(prev?.tailSec, 1, 20, settings.clipTailSec),
@@ -478,7 +483,9 @@ export function buildHighlightTimeline(project, plan = {}, meta = null, boxscore
       title: project?.teams || `${awayTeam} vs ${homeTeam}`,
       subtitle: [project?.date, meta?.location].filter(Boolean).join(' · ') || 'Game Highlights',
       rawStart: introStart,
-      rawEnd: Math.max(introStart + 4, introEnd),
+      rawEnd: introEnd,
+      segStart: introStart,
+      segEnd: Number(p1.end) || introEnd,
       awayTeam,
       homeTeam,
       awayScore: 0,
@@ -503,7 +510,7 @@ export function buildHighlightTimeline(project, plan = {}, meta = null, boxscore
   for (let p = 1; p <= totalPeriods; p++) {
     const seg = segments[p - 1] || { start: 0, end: Math.max(60, Number(plan?.duration) || 3600) };
     const segStart = Math.max(0, Number(seg.start) || 0);
-    const segEnd = Math.max(segStart + 5, Number(seg.end) || segStart + 60);
+    const segEnd = Math.max(segStart, Number(seg.end) || segStart + 60);
     const periodMoments = momentsByPeriod.get(p) || [];
 
     for (const m of periodMoments) {
@@ -526,9 +533,14 @@ export function buildHighlightTimeline(project, plan = {}, meta = null, boxscore
       const scoreAfter = { away: awayScore, home: homeScore };
       if (m.type === 'goal') {
         m.goalNumber = ++goalNumber;
-        const key = [m.team, m.player].join('|').toLowerCase();
-        m.playerGoalNumber = (counts.get(key) || 0) + 1;
-        counts.set(key, m.playerGoalNumber);
+        const player = String(m.player || '').trim();
+        if (player) {
+          const key = [m.team, player].join('|').toLowerCase();
+          m.playerGoalNumber = (counts.get(key) || 0) + 1;
+          counts.set(key, m.playerGoalNumber);
+        } else {
+          delete m.playerGoalNumber;
+        }
       }
       if (m.included === false) continue;
 
@@ -596,13 +608,15 @@ export function buildHighlightTimeline(project, plan = {}, meta = null, boxscore
 
   if (includeBookends) {
     const lastSeg = segments[segments.length - 1] || { start: 0, end: Number(plan?.duration) || 60 };
-    const lastEnd = Math.max(10, Number(lastSeg.end) || 60);
+    const lastEnd = Number(lastSeg.end) || 60;
     const outroStart = Math.max(Number(lastSeg.start) || 0, lastEnd - settings.outroClipSec);
     timeline.push({
       id: 'outro',
       kind: 'outro',
       rawStart: Number(outroStart.toFixed(2)),
       rawEnd: Number(lastEnd.toFixed(2)),
+      segStart: Number(lastSeg.start) || 0,
+      segEnd: lastEnd,
       awayTeam,
       homeTeam,
       awayScore,
@@ -1043,10 +1057,15 @@ export async function fetchLeagueStandingsContext({
     }
   };
 
-  const standingsJson = await fetchJsonSafe(`${baseUrl}standings.json`);
-  if (standingsJson) {
-    const rows = parseStandingsJsonRows(standingsJson);
-    if (rows.length > 0) return finalize('standings.json', rows, { isHistorical: false });
+  const fetchCurrentStandings = async () => {
+    const rows = parseStandingsJsonRows(await fetchJsonSafe(baseUrl + 'standings.json'));
+    if (!rows.length) return null;
+    const result = finalize('standings.json', rows);
+    return result.summaryText ? result : null;
+  };
+  if (!cutoff) {
+    const current = await fetchCurrentStandings();
+    if (current) return current;
   }
 
   const gamesJson = await fetchJsonSafe(`${baseUrl}games.json`);
@@ -1064,6 +1083,10 @@ export async function fetchLeagueStandingsContext({
     }
   }
 
+  if (cutoff) {
+    const current = await fetchCurrentStandings();
+    if (current) return current;
+  }
   const homeHtml = await fetchTextSafe(baseUrl);
   if (homeHtml) {
     const rows = parseLeagueHomepageStandingsHtml(homeHtml);
@@ -1431,14 +1454,21 @@ export function enrichTimelineMomentsContext(timeline, { meta = null, boxscore =
     if (matchedAnalyticsGoal?.primaryAssist?.name) assists.push(String(matchedAnalyticsGoal.primaryAssist.name).trim());
     if (matchedAnalyticsGoal?.secondaryAssist?.name) assists.push(String(matchedAnalyticsGoal.secondaryAssist.name).trim());
     if (assists.length === 0 && isGoal) {
-      const summaryMatch =
-        scoringSummary.find(s => m.clockTime && s?.clockTime === m.clockTime && Number(s.period) === item.period) ||
-        scoringSummary.find(
-          (s) =>
-            s &&
-            ((playerLower && String(s.scorer || '').trim().toLowerCase() === playerLower) ||
-              (m.clockTime && String(s.clockTime || '').trim() === String(m.clockTime || '').trim()))
-        ) || (goalOrdinal > 0 ? scoringSummary[goalOrdinal - 1] : null);
+      const clockTime = String(m.clockTime || '').trim();
+      const candidateFits = summary => {
+        if (!summary) return false;
+        const team = normalizeLeagueTeamName(summary.team || '').toLowerCase();
+        const scorer = String(summary.scorer || '').trim().toLowerCase();
+        const time = String(summary.clockTime || '').trim();
+        return (!team || !teamKey || team === teamKey) &&
+          (!scorer || !playerLower || scorer === playerLower) &&
+          (!summary.period || Number(summary.period) === item.period) &&
+          (!clockTime || !time || clockTime === time);
+      };
+      const clockMatches = clockTime ? scoringSummary.filter(summary =>
+        candidateFits(summary) && String(summary.clockTime || '').trim() === clockTime) : [];
+      const byIndex = scoringSummary[goalOrdinal - 1];
+      const summaryMatch = clockMatches.length === 1 ? clockMatches[0] : candidateFits(byIndex) ? byIndex : null;
       if (summaryMatch) {
         if (Array.isArray(summaryMatch.assists)) {
           for (const a of summaryMatch.assists) {
@@ -1473,8 +1503,8 @@ export function enrichTimelineMomentsContext(timeline, { meta = null, boxscore =
 
 // Keep project state on the raw game clock. Convert only at the media boundary.
 export function timelineForVideo(timeline, plan, inputPath) {
-  if (!/\.edited\.mp4$/i.test(inputPath)) return timeline;
-  const map = time => mapRawTimeToEdited(time, plan.segments, Number(plan.transitionSec) || 0);
+  if (!/\.edited\.(?:mp4|mkv|mov)$/i.test(inputPath)) return timeline;
+  const map = time => mapRawTimeToEdited(time, plan.segments, Number(plan.transitionSec ?? 1) || 0);
   return timeline.map(item => {
     const next = { ...item };
     for (const key of ['rawStart', 'rawEnd', 'segStart', 'segEnd', 'snapshotTime']) {
@@ -2332,9 +2362,11 @@ export async function synthesizeCommentarySegment({
   const isRiff = rawBuf.length >= 12 && rawBuf.subarray(0, 4).toString('ascii') === 'RIFF';
   const wavBuf = isRiff ? rawBuf : wrapPcm16AsWav(rawBuf, 24000, 1);
 
-  const tmpPath = `${wavPath}.tmp`;
-  fs.writeFileSync(tmpPath, wavBuf);
-  fs.renameSync(tmpPath, wavPath);
+  try {
+    writeFileAtomically(wavPath, wavBuf);
+  } catch (err) {
+    if (!(fs.statSync(wavPath, { throwIfNoEntry: false })?.size > 44)) throw err;
+  }
 
   return {
     wavPath,
@@ -2344,45 +2376,38 @@ export async function synthesizeCommentarySegment({
   };
 }
 
-export async function ensureGoalHornWav(ffmpegBin, outPath, customFile = '') {
+export async function prepareHighlightHorn(ffmpegBin, cacheDir, customFile = '') {
   const custom = String(customFile || '').trim();
-  if (custom && fs.existsSync(custom)) {
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    await runCommand(ffmpegBin, [
-      '-y',
-      '-i',
-      custom,
-      '-af',
-      'aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo',
-      '-t',
-      '4.5',
-      outPath,
-    ]);
-    return outPath;
-  }
+  if (custom && !fs.existsSync(custom)) throw new Error('Custom goal horn file not found.');
+  const filename = custom ? 'goal-horn-' + digest(mediaSignature(path.resolve(custom))) + '.wav' : 'goal-horn-synth.wav';
+  return ensureGoalHornWav(ffmpegBin, path.join(cacheDir, filename), custom);
+}
 
-  if (fs.existsSync(outPath) && fs.statSync(outPath).size > 1000) {
-    return outPath;
-  }
-
+export async function ensureGoalHornWav(ffmpegBin, outPath, customFile = '') {
+  if (fs.statSync(outPath, { throwIfNoEntry: false })?.size > 44) return outPath;
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  // Punchy 2-blast multi-tone arena air horn (3.4s total)
+  const custom = String(customFile || '').trim();
+  const tempPath = outPath + '.' + crypto.randomUUID() + '.wav';
+  // Punchy 2-blast multi-tone arena air horn (3.4s total).
   const expr =
     '(0.45*sin(2*PI*116.5*t)+0.40*sin(2*PI*146.8*t)+0.35*sin(2*PI*185.0*t)+0.28*sin(2*PI*233.1*t)' +
     '+0.20*sin(2*PI*293.7*t)+0.15*sin(2*PI*370.0*t)+0.12*sin(2*PI*466.2*t))' +
     '*(between(t,0.03,1.35)*min(1,(t-0.03)/0.04)*min(1,(1.35-t)/0.12)' +
     '+between(t,1.58,3.15)*min(1,(t-1.58)/0.04)*min(1,(3.15-t)/0.22))';
-
-  await runCommand(ffmpegBin, [
-    '-y',
-    '-f',
-    'lavfi',
-    '-i',
-    `aevalsrc='${expr}':s=48000:d=3.4`,
-    '-af',
-    'highpass=f=85,lowpass=f=2400,aecho=0.8:0.75:45|90:0.35|0.2,alimiter=limit=0.92,aformat=sample_fmts=s16:channel_layouts=stereo',
-    outPath,
-  ]);
+  const inputArgs = custom
+    ? ['-i', custom, '-t', '4.5', '-af', 'aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo']
+    : ['-f', 'lavfi', '-i', "aevalsrc='" + expr + "':s=48000:d=3.4", '-af',
+      'highpass=f=85,lowpass=f=2400,aecho=0.8:0.75:45|90:0.35|0.2,alimiter=limit=0.92,aformat=sample_fmts=s16:channel_layouts=stereo'];
+  try {
+    await runCommand(ffmpegBin, ['-y', ...inputArgs, tempPath]);
+    try {
+      fs.renameSync(tempPath, outPath);
+    } catch (err) {
+      if (!(fs.statSync(outPath, { throwIfNoEntry: false })?.size > 44)) throw err;
+    }
+  } finally {
+    try { fs.rmSync(tempPath, { force: true }); } catch { /* A player may still hold the file. */ }
+  }
   return outPath;
 }
 
@@ -2475,31 +2500,39 @@ function buildVideoFramingFilters({
   replayBadge = false,
   hasDrawtext = false,
 }) {
-  const speedFilter = speed !== 1 ? `setpts=(PTS-STARTPTS)/${speed},` : '';
+  const speedFilter = speed !== 1 ? 'setpts=(PTS-STARTPTS)/' + speed + ',' : 'setpts=PTS-STARTPTS,';
+  let framing = speedFilter;
+  let zoomedReplay = false;
   const badgeFilters = isReplay && replayBadge ? buildReplayBadgeFilters(width, height, hasDrawtext) : [];
   if (isReplay && Number(item.moment?.zoom) > 1) {
     const zoom = clampNum(item.moment.zoom, 1, 2.5, 1);
     const x = clampNum(item.moment.focusX, 0, 1, 0.5);
     const y = clampNum(item.moment.focusY, 0, 1, 0.5);
     // Ease from the center toward the selected point during the opening second.
-    const pan = (size, out, focus) => "'(" + size + '-' + out + ')/2+(' + focus + '-0.5)*' + size + "*min(1,t/0.9)'";
+    const pan = (size, out, focus) => {
+      const center = '(' + size + '-' + out + ')/2';
+      const target = 'clip(' + focus + '*' + size + '-' + out + '/2,0,' + size + '-' + out + ')';
+      return "'" + center + '+(' + target + '-' + center + ")*clip(t/0.9,0,1)'";
+    };
     const crop = 'crop=trunc(iw/' + zoom + '/2)*2:trunc(ih/' + zoom + '/2)*2:' + pan('iw','ow',x) + ':' + pan('ih','oh',y);
-    inputPad += crop + ',';
+    framing += crop + ',';
+    zoomedReplay = true;
   }
   const outroFade = !vertical && item.kind === 'outro' && clipDur > 2 ? [`fade=t=out:st=${Number((clipDur - 1.5).toFixed(2))}:d=1.5`] : [];
 
   if (vertical) {
+    const foregroundCrop = zoomedReplay ? '' : 'crop=iw*0.80:ih:iw*0.10:0,';
     const post = [...badgeFilters, `trim=duration=${clipDur},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p`].join(',');
     return [
-      `${inputPad}${speedFilter}fps=${fps},setsar=1,split=2[bgsrc_${tag}][fgsrc_${tag}]`,
+      `${inputPad}${framing}fps=${fps},setsar=1,split=2[bgsrc_${tag}][fgsrc_${tag}]`,
       `[bgsrc_${tag}]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=24:3,eq=brightness=-0.16:saturation=0.85[bg_${tag}]`,
-      `[fgsrc_${tag}]crop=iw*0.80:ih:iw*0.10:0,scale=${width}:-2:flags=lanczos[fg_${tag}]`,
+      `[fgsrc_${tag}]${foregroundCrop}scale=${width}:-2:flags=lanczos[fg_${tag}]`,
       `[bg_${tag}][fg_${tag}]overlay=(W-w)/2:(H-h)/2,${post}${outputPad}`,
     ];
   }
 
   const parts = [
-    `${speedFilter}fps=${fps}`,
+    `${framing}fps=${fps}`,
     `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
     ...badgeFilters,
     ...outroFade,
@@ -2584,7 +2617,7 @@ export function computeMomentAudioTiming({
     : 0.45;
   const neededTotalDur = hasComm ? idealCommStart + commentaryDur + 0.9 + fadeSec : baseLiveDur + replayNetDur;
   const rawLiveDur = Math.max(baseLiveDur, neededTotalDur - replayNetDur);
-  const liveDur = Number(Math.max(3, Math.min(maxLiveDur, rawLiveDur)).toFixed(3));
+  const liveDur = Number(Math.min(maxLiveDur, Math.max(3, rawLiveDur)).toFixed(3));
   const totalDur = Number((liveDur + replayNetDur).toFixed(3));
   const commStartSec = hasComm
     ? Number(Math.max(0.25, Math.min(idealCommStart, Math.max(0.25, totalDur - commentaryDur - 0.5 - fadeSec))).toFixed(2))
@@ -2596,6 +2629,7 @@ async function renderSingleHighlightClip({
   ffmpegBin,
   inputPath,
   videoDuration,
+  hasRinkAudio,
   item,
   scriptSeg,
   commentaryWav,
@@ -2617,14 +2651,21 @@ async function renderSingleHighlightClip({
   const fadeSec = settings.transitionSec || 0;
   const hasComm = Boolean(commentaryWav && commentaryDur > 0);
   const duckVal = settings.rinkAudioDuck;
+  const rinkAudio = index => (hasRinkAudio ? '[' + index + ':a]aresample=48000' : 'anullsrc=r=48000:cl=stereo') +
+    ',aformat=sample_fmts=fltp:channel_layouts=stereo';
   if (settings.broadcastGraphics && !hasDrawtext) throw new Error('Broadcast graphics require FFmpeg with drawtext. Disable graphics or install a compatible FFmpeg.');
   let analystStart;
   if (hasComm && item.moment?.type === 'goal' && autoSyncEnabled(item.moment)) {
-    const timing = goalCallTiming(scriptSeg?.lines, commentaryDur, fs.readFileSync(commentaryWav));
+    const timing = goalCallTiming(speechLines(scriptSeg, settings), commentaryDur, fs.readFileSync(commentaryWav));
     const lead = timing.lead;
     analystStart = timing.analystStart;
     item = { ...item, moment: { ...item.moment, commOffsetSec: -lead } };
   }
+  const endOfSource = Number.isFinite(videoDuration) && videoDuration > 0 ? videoDuration : Infinity;
+  const endOfPeriod = Math.min(item.segEnd ?? Infinity, endOfSource);
+  const requireFootage = (duration) => {
+    if (duration < 1 / fps) throw new Error('No usable footage for ' + item.id + '. Check its timestamp and period boundaries.');
+  };
   const addGraphics = (current, duration) => {
     if (!settings.broadcastGraphics) return;
     filterParts.push('[vout]' + broadcastFilters(current, width, height, duration, vertical).join(',') + '[vgfx]');
@@ -2638,18 +2679,18 @@ async function renderSingleHighlightClip({
     const rSpeed = clampNum(item.moment?.replaySpeed ?? settings.replaySpeed, 0.25, 1.0, 0.5);
 
     const replaySrcStart = Math.max(item.segStart ?? 0, item.moment.rawTime - rLead);
-    const maxVidEnd = Number.isFinite(videoDuration) && videoDuration > 0 ? videoDuration : item.moment.rawTime + rTail;
-    const replaySrcEnd = Math.min(item.segEnd ?? maxVidEnd, maxVidEnd, item.moment.rawTime + rTail);
-    const replaySrcDur = Math.max(1.0, Number((replaySrcEnd - replaySrcStart).toFixed(3)));
-    const replayOutDur = Number((replaySrcDur / rSpeed).toFixed(3));
-    const replayXfade = Math.min(0.3, Number((replayOutDur * 0.2).toFixed(2)));
-    const replayNetDur = Math.max(0, replayOutDur - replayXfade);
-
+    const replaySrcEnd = Math.min(endOfPeriod, item.moment.rawTime + rTail);
+    const replaySrcDur = Number((replaySrcEnd - replaySrcStart).toFixed(3));
     const actualStart = baseStart;
-    const momentOffset = Number(Math.max(0.5, item.moment.rawTime - actualStart).toFixed(2));
-    const baseLiveDur = Math.max(3, baseEnd - actualStart);
-    const maxLiveEnd = Number.isFinite(item.segEnd) ? Math.min(item.segEnd, maxVidEnd) : maxVidEnd;
-    const maxLiveDur = Math.max(3, maxLiveEnd - actualStart);
+    const maxLiveDur = endOfPeriod - actualStart;
+    requireFootage(replaySrcDur);
+    requireFootage(maxLiveDur);
+
+    const replayOutDur = Number((replaySrcDur / rSpeed).toFixed(3));
+    const replayXfade = Math.min(0.3, Number((Math.min(replayOutDur, maxLiveDur) * 0.2).toFixed(3)));
+    const replayNetDur = Math.max(0, replayOutDur - replayXfade);
+    const momentOffset = Math.max(0, item.moment.rawTime - actualStart);
+    const baseLiveDur = Math.max(0, Math.min(baseEnd - actualStart, maxLiveDur));
     const isGoal = item.moment?.type === 'goal';
     const rawOffset = item.moment?.commOffsetSec;
     const momentCommOffset =
@@ -2682,7 +2723,7 @@ async function renderSingleHighlightClip({
     args.push('-ss', String(actualStart), '-t', String(liveDur), '-i', inputPath);
     args.push('-ss', String(replaySrcStart), '-t', String(replaySrcDur), '-i', inputPath);
 
-    const xfadeOffset = Math.max(0.2, Number((liveDur - replayXfade).toFixed(3)));
+    const xfadeOffset = Math.max(0, Number((liveDur - replayXfade).toFixed(3)));
     filterParts.push(
       ...buildVideoFramingFilters({
         inputPad: '[0:v]',
@@ -2720,8 +2761,8 @@ async function renderSingleHighlightClip({
     addGraphics(updatedItem, totalDur);
     const atempoFilter = buildAtempoChain(rSpeed);
     filterParts.push(
-      `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:${liveDur},asetpts=PTS-STARTPTS[alive]`,
-      `[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo${atempoFilter ? ',' + atempoFilter : ''},volume=0.14,apad,atrim=0:${replayOutDur},asetpts=PTS-STARTPTS[areplay]`
+      `${rinkAudio(0)},apad,atrim=0:${liveDur},asetpts=PTS-STARTPTS[alive]`,
+      `${rinkAudio(1)}${atempoFilter ? ',' + atempoFilter : ''},volume=0.14,apad,atrim=0:${replayOutDur},asetpts=PTS-STARTPTS[areplay]`
     );
     if (hasComm) {
       filterParts.push(
@@ -2781,7 +2822,6 @@ async function renderSingleHighlightClip({
   } else {
     const baseStart = Number(item.rawStart) || 0;
     const baseEnd = Number(item.rawEnd) || baseStart + 8;
-    const maxVidEnd = Number.isFinite(videoDuration) && videoDuration > 0 ? videoDuration : baseEnd + 30;
     const fadeOutSec = !vertical && item.kind === 'outro' ? 1.5 : 0;
 
     let actualStart = baseStart;
@@ -2792,23 +2832,24 @@ async function renderSingleHighlightClip({
     if (item.kind === 'intro') {
       commStartSec = 0.45;
       const needed = Math.max(settings.introClipSec, hasComm ? commStartSec + commentaryDur + 1.2 + fadeSec : 0, 4);
-      const maxEnd = Math.min(maxVidEnd, actualStart + needed);
-      clipDur = Number(Math.max(3, maxEnd - actualStart).toFixed(3));
+      const maxEnd = Math.min(endOfPeriod, actualStart + needed);
+      clipDur = Number((maxEnd - actualStart).toFixed(3));
     } else if (item.kind === 'period-break') {
       commStartSec = 0.45;
       const needed = Math.max(settings.intermissionCardSec, hasComm ? commStartSec + commentaryDur + 1.2 + fadeSec : 0, 4);
-      const periodEnd = Math.min(maxVidEnd, Number(item.segEnd) || baseEnd);
+      const periodEnd = Math.min(endOfPeriod, baseEnd);
       const periodStart = Math.max(0, Number(item.segStart) || 0);
       actualStart = Math.max(periodStart, periodEnd - needed);
-      clipDur = Number(Math.max(3, periodEnd - actualStart).toFixed(3));
+      clipDur = Number((periodEnd - actualStart).toFixed(3));
       if (hasComm) {
         commStartSec = Number(Math.max(0.25, Math.min(0.45, Math.max(0.25, clipDur - commentaryDur - 0.5 - fadeSec))).toFixed(2));
       }
     } else if (item.kind === 'outro') {
       commStartSec = 0.45;
       const needed = Math.max(settings.outroClipSec, hasComm ? commStartSec + commentaryDur + fadeOutSec + 0.6 : 0, 4);
-      actualStart = Math.max(0, baseEnd - needed);
-      clipDur = Number(Math.max(3, baseEnd - actualStart).toFixed(3));
+      const actualEnd = Math.min(baseEnd, endOfPeriod);
+      actualStart = Math.max(item.segStart ?? 0, actualEnd - needed);
+      clipDur = Number((actualEnd - actualStart).toFixed(3));
     } else {
       const momentOffset = Number(Math.max(0.5, item.moment.rawTime - actualStart).toFixed(2));
       const baseLiveDur = Math.max(3, baseEnd - actualStart);
@@ -2832,14 +2873,14 @@ async function renderSingleHighlightClip({
       const needed = initialTiming.totalDur;
       let actualEnd = actualStart + needed;
       if (Number.isFinite(item.segEnd)) {
-        actualEnd = Math.min(item.segEnd, maxVidEnd, actualEnd);
+        actualEnd = Math.min(endOfPeriod, actualEnd);
         if (actualEnd - actualStart < needed && Number.isFinite(item.segStart)) {
           actualStart = Math.max(item.segStart, actualEnd - needed);
         }
       } else {
-        actualEnd = Math.min(maxVidEnd, actualEnd);
+        actualEnd = Math.min(endOfSource, actualEnd);
       }
-      clipDur = Number(Math.max(3, actualEnd - actualStart).toFixed(3));
+      clipDur = Number((actualEnd - actualStart).toFixed(3));
       const newOffset = Number(Math.max(0.5, item.moment.rawTime - actualStart).toFixed(2));
       updatedItem = { ...item, momentOffset: newOffset };
       if (hasComm) {
@@ -2856,6 +2897,7 @@ async function renderSingleHighlightClip({
       }
     }
 
+    requireFootage(clipDur);
     args.push('-ss', String(actualStart), '-t', String(clipDur), '-i', inputPath);
 
     filterParts.push(
@@ -2884,12 +2926,12 @@ async function renderSingleHighlightClip({
 
     if (hasComm) {
       filterParts.push(
-        `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:${clipDur},asetpts=PTS-STARTPTS,${introFadeIn}` +
+        `${rinkAudio(0)},apad,atrim=0:${clipDur},asetpts=PTS-STARTPTS,${introFadeIn}` +
           `volume='if(between(t,${commStartSec},${commEndSec}),${duckVal},0.92)':eval=frame[rink]`
       );
     } else {
       filterParts.push(
-        `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:${clipDur},asetpts=PTS-STARTPTS${introFadeIn ? ',' + introFadeIn.slice(0, -1) : ''}[rink]`
+        `${rinkAudio(0)},apad,atrim=0:${clipDur},asetpts=PTS-STARTPTS${introFadeIn ? ',' + introFadeIn.slice(0, -1) : ''}[rink]`
       );
     }
 
@@ -2956,6 +2998,15 @@ async function renderSingleHighlightClip({
   return outClipPath;
 }
 
+function sameFile(left, right) {
+  const a = path.resolve(left);
+  const b = path.resolve(right);
+  if (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b) return true;
+  const first = fs.statSync(a, { throwIfNoEntry: false });
+  const second = fs.statSync(b, { throwIfNoEntry: false });
+  return Boolean(first?.ino && first.ino === second?.ino && first.dev === second.dev);
+}
+
 export async function renderHighlightsVideo({
   ffmpegBin,
   ffprobeBin,
@@ -2976,6 +3027,12 @@ export async function renderHighlightsVideo({
   onProgress = null,
 } = {}) {
   const settings = normalizeHighlightSettings(project?.settings);
+  const parsedOutput = path.parse(outPath);
+  const chaptersDest = !previewId && (chaptersOutPath || path.join(parsedOutput.dir, parsedOutput.name + '.chapters.txt'));
+  if (sameFile(inputPath, outPath)) throw new Error('Choose an output path distinct from the source video.');
+  if (chaptersDest && (sameFile(chaptersDest, outPath) || sameFile(chaptersDest, inputPath))) {
+    throw new Error('Choose a chapter path distinct from the source and output videos.');
+  }
   const timeline = timelineForVideo(buildHighlightTimeline(project, plan, meta, boxscore), plan, inputPath)
     .filter(item => !previewId || previewId === item.id);
   if (timeline.length === 0) {
@@ -3020,8 +3077,7 @@ export async function renderHighlightsVideo({
     settings.sirenEnabled &&
     timeline.some((item) => item.kind === 'moment' && item.moment?.siren);
   if (needsHorn) {
-    const hornDest = path.join(cacheDir, settings.sirenFile ? 'goal-horn-custom.wav' : 'goal-horn-synth.wav');
-    hornWav = await ensureGoalHornWav(ffmpegBin, hornDest, settings.sirenFile);
+    hornWav = await prepareHighlightHorn(ffmpegBin, cacheDir, settings.sirenFile);
   }
 
   let stingerWav = null;
@@ -3049,7 +3105,7 @@ export async function renderHighlightsVideo({
     console.log(msg);
     onProgress?.(msg);
     const comm = voiceMap.get(item.id) || { wavPath: null, durationSec: 0 };
-    const key = digest(['clip-v4', inputSig, item, mix, width, height, fps, hwEncoder, hasDrawtext,
+    const key = digest(['clip-v5', inputSig, item, mix, width, height, fps, hwEncoder, hasDrawtext,
       mediaSignature(comm.wavPath), item.moment?.siren ? hornSignature : null,
       item.moment?.replay ? stingerSignature : null]);
     const stored = path.join(clipCache, key + '.mp4');
@@ -3062,30 +3118,36 @@ export async function renderHighlightsVideo({
         }
       } catch { /* Rebuild interrupted or corrupt entries. */ }
     }
-    const clipPath = path.join(tempDir, `clip-${String(i).padStart(2, '0')}-${item.id.replace(/[^A-Za-z0-9_-]/g, '_')}.mp4`);
-    await renderSingleHighlightClip({
-      ffmpegBin,
-      inputPath,
-      videoDuration: probed.duration,
-      item,
-      scriptSeg: scriptSegs.get(item.id) || null,
-      commentaryWav: comm.wavPath,
-      commentaryDur: comm.durationSec || 0,
-      hornWav,
-      stingerWav,
-      hasDrawtext,
-      settings,
-      width,
-      height,
-      fps,
-      encoderName: hwEncoder,
-      outClipPath: clipPath,
-    });
-    fs.renameSync(clipPath, stored);
+    const clipPath = path.join(clipCache, '.render-' + crypto.randomUUID() + '.mp4');
+    try {
+      await renderSingleHighlightClip({
+        ffmpegBin,
+        inputPath,
+        videoDuration: probed.duration,
+        hasRinkAudio: probed.hasAudio,
+        item,
+        scriptSeg: scriptSegs.get(item.id) || null,
+        commentaryWav: comm.wavPath,
+        commentaryDur: comm.durationSec || 0,
+        hornWav,
+        stingerWav,
+        hasDrawtext,
+        settings,
+        width,
+        height,
+        fps,
+        encoderName: hwEncoder,
+        faststart: true,
+        outClipPath: clipPath,
+      });
+      fs.renameSync(clipPath, stored);
+    } finally {
+      try { fs.rmSync(clipPath, { force: true }); } catch (err) { console.warn('[highlights] Clip cleanup:', err.message); }
+    }
     clipFiles.push(stored);
   }
 
-  const durations = clipFiles.map((f) => Math.max(1, probeVideo(ffprobeBin, f).duration));
+  const durations = clipFiles.map((f) => probeVideo(ffprobeBin, f).duration);
   const minDur = Math.min(...durations);
   const fadeSec =
     clipFiles.length > 1 && settings.transitionSec > 0
@@ -3162,12 +3224,11 @@ export async function renderHighlightsVideo({
     }
   }
 
-  const chaptersDest = !previewId && (chaptersOutPath || outPath.replace(/\.mp4$/i, '.chapters.txt'));
   if (chaptersDest) {
     const chaptersTxt = buildHighlightChaptersText(timeline, durations, fadeSec);
     if (chaptersTxt) {
       fs.mkdirSync(path.dirname(chaptersDest), { recursive: true });
-      fs.writeFileSync(chaptersDest, chaptersTxt, 'utf8');
+      writeFileAtomically(chaptersDest, chaptersTxt);
       console.log(`[highlights] Saved YouTube chapters -> ${chaptersDest}`);
     }
   }
@@ -3176,8 +3237,10 @@ export async function renderHighlightsVideo({
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 
-  try { pruneClipCache(clipCache, clipFiles); }
-  catch (err) { console.warn('[highlights] Could not trim clip cache: ' + err.message); }
+  if (!previewId) {
+    try { pruneClipCache(clipCache, clipFiles); }
+    catch (err) { console.warn('[highlights] Could not trim clip cache: ' + err.message); }
+  }
   console.log(`Done! Highlight reel: ${outPath}`);
   return outPath;
 }
@@ -3205,6 +3268,7 @@ export async function renderVerticalShort({
   const fullTimeline = timelineForVideo(buildHighlightTimeline(forShort, plan, meta, boxscore), plan, inputPath);
   const item = fullTimeline.find(t => t.kind === 'moment' && t.id === momentId);
   if (!item) throw new Error('Highlight moment not found.');
+  if (sameFile(inputPath, outPath)) throw new Error('Choose an output path distinct from the source video.');
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.mkdirSync(cacheDir, { recursive: true });
@@ -3234,8 +3298,7 @@ export async function renderVerticalShort({
 
   let hornWav = null;
   if (settings.sirenEnabled && item.moment?.siren) {
-    const hornDest = path.join(cacheDir, settings.sirenFile ? 'goal-horn-custom.wav' : 'goal-horn-synth.wav');
-    hornWav = await ensureGoalHornWav(ffmpegBin, hornDest, settings.sirenFile);
+    hornWav = await prepareHighlightHorn(ffmpegBin, cacheDir, settings.sirenFile);
   }
 
   let stingerWav = null;
@@ -3251,6 +3314,7 @@ export async function renderVerticalShort({
     ffmpegBin,
     inputPath,
     videoDuration: probed.duration,
+    hasRinkAudio: probed.hasAudio,
     item,
     scriptSeg: shortSegment,
     commentaryWav: comm.wavPath,
@@ -3311,8 +3375,11 @@ function parseArgs(argv) {
     else if (a === '--script-only') args.scriptOnly = true;
     else if (a === '--render-only') args.renderOnly = true;
     else if (a === '--our-team' && argv[i + 1]) args.ourTeam = argv[++i];
-    else if (a === '--intro-context' && argv[i + 1]) args.introContext = argv[++i];
-    else if (a === '--mode' && argv[i + 1]) args.mode = argv[++i];
+    else if (a === '--intro-context' && i + 1 < argv.length && !argv[i + 1].startsWith('--')) args.introContext = argv[++i];
+    else if (a === '--mode' && argv[i + 1]) {
+      args.mode = argv[++i];
+      if (!['none', 'solo', 'duo'].includes(args.mode)) throw new Error('Choose --mode none, solo or duo.');
+    }
     else if (a === '--bookends') args.bookends = true;
     else if (a === '--no-bookends') args.bookends = false;
     else if (a === '--no-replay') args.noReplay = true;
@@ -3359,7 +3426,9 @@ export function resolveTargetPaths(target, downloadsDir) {
   const dir = isPath ? path.dirname(path.resolve(s)) : downloadsDir;
   const rawPath = path.join(dir, `${id}.mp4`);
   const editedPath = path.join(dir, `${id}.edited.mp4`);
-  const videoPath = isPath && fs.existsSync(path.resolve(s)) ? path.resolve(s) : fs.existsSync(rawPath) ? rawPath : editedPath;
+  const sourceWasSpecified = isPath && !/\.highlights\.(?:mp4|mkv|mov)$/i.test(s);
+  const videoPath = sourceWasSpecified && fs.existsSync(path.resolve(s))
+    ? path.resolve(s) : fs.existsSync(rawPath) ? rawPath : editedPath;
   return {
     id,
     dir,
@@ -3481,8 +3550,8 @@ async function main() {
   const hasExistingScript = Boolean(project.script?.segments?.length);
   const generateScript = !args.initOnly && !args.preview && !args.renderOnly &&
     project.settings.commentaryMode !== 'none' && (args.scriptOnly || !hasExistingScript);
-  if (!generateScript && !args.projectFile && !args.preview) {
-    fs.writeFileSync(paths.highlightsJsonPath, JSON.stringify(project, null, 2) + '\n', 'utf8');
+  if (!generateScript && !args.projectFile && !args.preview && !args.renderOnly) {
+    writeFileAtomically(paths.highlightsJsonPath, JSON.stringify(project, null, 2) + '\n');
     console.log(`Saved highlights project -> ${paths.highlightsJsonPath}`);
   }
 
@@ -3501,7 +3570,7 @@ async function main() {
       rootDir,
     });
     project.updatedAt = new Date().toISOString();
-    fs.writeFileSync(paths.highlightsJsonPath, JSON.stringify(project, null, 2) + '\n', 'utf8');
+    writeFileAtomically(paths.highlightsJsonPath, JSON.stringify(project, null, 2) + '\n');
     console.log(`Saved commentary script (${project.script.segments.length} segments) -> ${paths.highlightsJsonPath}`);
   }
 

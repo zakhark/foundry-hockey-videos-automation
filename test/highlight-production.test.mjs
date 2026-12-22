@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { resolveBinary, runCommand } from '../src/ffmpeg.mjs';
+import { probeVideo, resolveBinary, runCommand } from '../src/ffmpeg.mjs';
 import {
   buildHighlightTimeline, buildInitialHighlightsProject, syncMomentsFromPlan,
   estimateHighlights, timelineForVideo, enrichTimelineMomentsContext, wrapPcm16AsWav,
-  computeTtsCacheHash, renderHighlightsVideo,
+  computeTtsCacheHash, renderHighlightsVideo, resolveTargetPaths,
 } from '../src/highlights.mjs';
 import { autoSyncEnabled, goalCallTiming, scriptSignature, broadcastFilters, pruneClipCache } from '../src/highlight-production.mjs';
 import { pickAudioPeaks, scanHighlightAudio } from '../src/highlight-suggestions.mjs';
@@ -73,6 +73,22 @@ test('projects saved with an experimental writer keep their script with Gemini c
   assert.equal(migrated.settings.localModel, undefined);
   assert.equal(migrated.script.segments[0].lines[0].text, 'Saved goal call');
   assert.equal(migrated.script.provider, 'magnitude');
+});
+
+test('goal resync normalizes team aliases, backfills source metadata, and omits unknown scorers from milestones', () => {
+  const original = { ...plan, goals: [{ rawTime: 140, team: 'Skateballs', scorer: 'Sam' }] };
+  const project = buildInitialHighlightsProject({ plan: original, settings: { commentaryMode: 'none' } });
+  project.moments[0].note = 'Keep this edit';
+  const corrected = { ...original, goals: [{ rawTime: 142, team: 'Sk8balls', scorer: 'sam', jersey: '28' }] };
+  const synced = syncMomentsFromPlan(project, corrected);
+  assert.equal(synced.moments[0].id, 'goal-1');
+  assert.equal(synced.moments[0].note, 'Keep this edit');
+  assert.equal(synced.moments[0].jersey, '28');
+  const unnamed = { ...plan, goals: [150, 160, 170].map(rawTime => ({ team: 'Foxes', rawTime })) };
+  const timeline = buildHighlightTimeline(buildInitialHighlightsProject({ plan: unnamed }), unnamed);
+  const goal = timeline.filter(item => item.moment).at(-1);
+  assert.equal(goal.moment.playerGoalNumber, undefined);
+  assert.ok(!broadcastFilters(goal, 480, 270, 12, false).join().includes('HAT TRICK'));
 });
 
 test('automatic timing uses a turn pause and protects manual offsets', () => {
@@ -157,6 +173,18 @@ test('FFmpeg preview reuses the clip across renders, invalidates framing, and lo
   goal.zoom = 1.6;
   await renderHighlightsVideo(opts);
   assert.equal(files().length,2);
+
+  const silent = path.join(dir, 'silent.mp4');
+  await runCommand(ffmpegBin, ['-v','error','-i',inputPath,'-c:v','copy','-an',silent]);
+  const mov = path.join(dir, 'highlights.mov');
+  await renderHighlightsVideo({ ...opts, inputPath: silent, outPath: mov });
+  assert.ok(probeVideo(ffprobeBin, mov).hasAudio);
+  assert.match(fs.readFileSync(path.join(dir, 'highlights.chapters.txt'), 'utf8'), /^00:00/);
+  await assert.rejects(renderHighlightsVideo({ ...opts, outPath: mov, chaptersOutPath: mov }), /chapter path distinct/);
+  await assert.rejects(renderHighlightsVideo({ ...opts, outPath: inputPath }), /output path distinct/);
+  const target = path.join(dir, '123.highlights.mp4');
+  fs.copyFileSync(mov, target);
+  assert.equal(resolveTargetPaths(target, dir).videoPath, inputPath);
   project.settings.commentaryMode = 'duo';
   await assert.rejects(renderHighlightsVideo(opts), /API key/);
   fs.writeFileSync(path.join(dir,'123.plan.json'), JSON.stringify(game));

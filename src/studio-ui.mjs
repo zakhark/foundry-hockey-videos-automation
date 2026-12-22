@@ -693,16 +693,14 @@ let sseConnected = false;
 
 function getGameForm(id) {
   if (!gameFormState[id]) {
-    gameFormState[id] = { process: {}, upload: {}, uploadHighlights: {}, uploadTarget: 'full' };
+    gameFormState[id] = { process: {}, upload: {}, uploadHighlights: {} };
   }
   return gameFormState[id];
 }
 
 function isHighlightsUploadSelected(id) {
-  const form = getGameForm(id);
-  const detail = gameDetailsCache[id];
-  const hasHl = Boolean(detail?.summary?.files?.highlightsVideo?.exists || detail?.highlightsVideoPath);
-  return form.uploadTarget === 'highlights' && (hasHl || parseRoute().target === 'highlights');
+  const route = parseRoute();
+  return route.id === id && route.step === 'upload' && route.target === 'highlights';
 }
 
 function currentUploadContext(id) {
@@ -739,7 +737,8 @@ function snapshotCurrentStepForm() {
     const chapEl = document.getElementById('ytChaptersText');
     const manualEl = document.getElementById('ytManualUrl');
     if (!titleEl && !privEl && !descEl && !chapEl && !manualEl) return;
-    const up = currentUploadContext(activeGameId).up;
+    const form = getGameForm(activeGameId);
+    const up = titleEl?.dataset?.uploadTarget === 'highlights' ? form.uploadHighlights : form.upload;
     if (titleEl) up.title = titleEl.value;
     if (privEl) up.privacy = privEl.value;
     if (descEl) up.extraDescription = descEl.value;
@@ -1680,7 +1679,7 @@ function renderGameStepBody(detail, step) {
   if (step === 'upload') {
     const formState = getGameForm(id);
     const hasHlVid = Boolean(g.files.highlightsVideo?.exists);
-    const isHl = formState.uploadTarget === 'highlights' && (hasHlVid || parseRoute().target === 'highlights');
+    const isHl = isHighlightsUploadSelected(id);
     const vidKind = isHl ? (hasHlVid ? 'highlights' : '') : (g.files.edited.exists ? 'edited' : g.files.raw.exists ? 'raw' : '');
     const ytAuthOk = Boolean(appState.setup?.youtubeClient?.ok && appState.setup?.youtubeToken?.ok);
     const chaps = isHl ? (detail.highlightsChapters || []) : (detail.chapters || []);
@@ -1790,7 +1789,7 @@ function renderGameStepBody(detail, step) {
         targetSwitcherHtml +
         modeSwitcherHtml +
         savedUrlBannerHtml +
-        '<div class="field"><label for="ytTitle">YouTube title</label><input id="ytTitle" type="text" value="' + esc(titleVal) + '" /></div>' +
+        '<div class="field"><label for="ytTitle">YouTube title</label><input id="ytTitle" data-upload-target="' + (isHl ? 'highlights' : 'full') + '" type="text" value="' + esc(titleVal) + '" /></div>' +
         '<div class="field"><label for="ytPrivacy">Privacy</label><select id="ytPrivacy">' + privacyOpts + '</select></div>' +
         '<div class="field"><label for="ytExtraDesc">Description note (above chapters)</label><input id="ytExtraDesc" type="text" value="' + esc(extraDescVal) + '" placeholder="Optional note above timestamps" /></div>' +
         '<div class="field"><label for="ytChaptersText">YouTube chapters</label><textarea id="ytChaptersText" rows="7">' + esc(chaptersVal) + '</textarea></div>' +
@@ -2025,9 +2024,7 @@ window.setUploadMode = function(id, mode) {
 };
 
 window.setUploadTarget = function(id, target) {
-  snapshotCurrentStepForm();
-  getGameForm(id).uploadTarget = target === 'highlights' ? 'highlights' : 'full';
-  render();
+  goHash('#/game/' + encodeURIComponent(id) + '/upload' + (target === 'highlights' ? '/highlights' : ''));
 };
 
 window.copyUploadTitle = function(btn) {
@@ -2578,7 +2575,6 @@ function render() {
     activeGameId = null;
     renderSetup(true);
   } else if (route.page === 'game') {
-    if (route.target === 'highlights') getGameForm(route.id).uploadTarget = 'highlights';
     return renderGameWizard(route.id, route.step);
   } else {
     activeGameId = null;

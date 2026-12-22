@@ -5,7 +5,7 @@ import { resolveDrawtextFontOption } from './ffmpeg.mjs';
 
 export const personalities = {
   broadcast: ['Professional', 'Crisp, precise live sports commentary with measured analysis.', 'Fenrir', 'Charon'],
-  hometown: ['Hometown', 'Root for ourTeamSpoken with warmth and rising excitement. Credit good plays on both sides.', 'Puck', 'Gacrux'],
+  hometown: ['Hometown', 'Root for the home broadcast’s team with warmth and rising excitement. Credit good plays on both sides.', 'Puck', 'Gacrux'],
   beer: ['Beer League', 'Two teammates in the stands. Conversational, dry humor, affectionate inside jokes from the notes. Let the play breathe.', 'Sadachbia', 'Algenib'],
   roast: ['Friendly roast', 'Playful, good-natured chirps about the play, never appearance, identity or invented personal details.', 'Orus', 'Kore'],
   documentary: ['Documentary', 'Reflective storytelling, cinematic pauses, understated goal calls and thoughtful analysis.', 'Iapetus', 'Schedar'],
@@ -13,6 +13,29 @@ export const personalities = {
 };
 
 export const digest = obj => crypto.createHash('sha256').update(JSON.stringify(obj)).digest('hex').slice(0, 32);
+
+export function writeFileAtomically(file, data) {
+  const temporary = file + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(temporary, data);
+    fs.renameSync(temporary, file);
+  } finally {
+    try { fs.rmSync(temporary, { force: true }); } catch { /* Keep the original error. */ }
+  }
+}
+
+export function normalizeReplayFraming(moment) {
+  const number = (value, fallback, low, high) => {
+    const n = value == null || value === '' ? NaN : Number(value);
+    return Number.isFinite(n) ? Math.max(low, Math.min(high, n)) : fallback;
+  };
+  return {
+    ...moment,
+    zoom: number(moment.zoom, 1, 1, 2.5),
+    focusX: number(moment.focusX, 0.5, 0, 1),
+    focusY: number(moment.focusY, 0.5, 0, 1),
+  };
+}
 
 export function mediaSignature(file) {
   if (!file) return null;
@@ -56,7 +79,7 @@ export function scriptSignature(item, project) {
 // Estimate the goal word within a single cached take. Ignore silence between
 // turns, so a long pause before the analyst doesn't delay the play caller.
 export function goalCallTiming(lines, duration, wav) {
-  const words = (lines || []).flatMap(line => String(line.text || '').toLowerCase().match(/[a-z0-9'-]+/g) || []);
+  const words = (lines || []).flatMap(line => String(line?.text || '').toLowerCase().match(/[a-z0-9'-]+/g) || []);
   let i = words.findIndex(w => /^(scores|scored|buries|buried|nets|finishes|converts|tallies)$/.test(w));
   if (i < 0) i = words.findIndex(w => /^(goal|score|home)$/.test(w));
   if (i < 0 || !duration) return { lead: Math.min(3.75, duration * 0.45) };
@@ -67,10 +90,16 @@ export function goalCallTiming(lines, duration, wav) {
   let lead = duration * fraction;
   if (wav?.length > 44 && wav.readUInt16LE(20) === 1 && wav.readUInt16LE(34) === 16) {
     const step = 2 * Math.max(1, Math.round(wav.readUInt32LE(28) / 100));
-    const start = wav.indexOf('data', 12) + 8;
+    let chunk = 12;
+    while (chunk + 8 <= wav.length && wav.toString('ascii', chunk, chunk + 4) !== 'data') {
+      const size = wav.readUInt32LE(chunk + 4);
+      chunk += 8 + size + (size % 2);
+    }
     const frames = [];
-    if (start >= 44) {
-      for (let j = start; j + step <= wav.length; j += step) {
+    if (chunk + 8 <= wav.length) {
+      const start = chunk + 8;
+      const end = Math.min(wav.length, start + wav.readUInt32LE(chunk + 4));
+      for (let j = start; j + step <= end; j += step) {
         let energy = 0;
         for (let k = j; k < j + step; k += 2) energy += wav.readInt16LE(k) ** 2;
         if (energy / (step / 2) > 180 ** 2) frames.push((j - start) / step / 50);
@@ -79,7 +108,8 @@ export function goalCallTiming(lines, duration, wav) {
     if (frames.length) {
       lead = frames[Math.floor(fraction * frames.length)];
       if (lines[1]?.speaker === 'Color' && lines[0]?.speaker !== 'Color') {
-        const expected = duration * lines[0].text.length / lines.map(l => l.text).join('').length;
+        const text = lines.map(l => String(l?.text || ''));
+        const expected = duration * text[0].length / text.join('').length;
         let best = 0;
         for (let n = 1; n < frames.length; n++) {
           const gap = frames[n] - frames[n - 1];
@@ -112,12 +142,12 @@ export function broadcastFilters(item, width, height, duration, vertical) {
   const box = (x, w, color) => 'drawbox=x=' + px(x) + ':y=' + y + ':w=' + px(w) + ':h=' + px(108) + ':color=' + color + ':t=fill' + enable;
   const label = (str, dy, size, color) => {
     // Keep user input out of the filter grammar. Expansion is explicitly off.
-    const text = String(str).replace(/'/g, '’').replace(/[^\p{L}\p{N} .:’#·\-–()]/gu, ' ').replace(/\s+/g, ' ').trim();
+    const text = String(str ?? '').replace(/'/g, '’').replace(/[^\p{L}\p{N} .:’#·\-–()]/gu, ' ').replace(/\s+/g, ' ').trim();
     const font = Math.min(size, Math.floor(1020 / Math.max(1, text.length * 0.63)));
     return 'drawtext=' + resolveDrawtextFontOption() + "expansion=none:text='" + text.slice(0, 78).replace(/:/g, '\\:') +
       "':fontcolor=" + color + ':fontsize=' + px(Math.max(18, font)) + ':x=' + px(74) + ':y=' + (y + px(dy)) + enable;
   };
-  const top = item.title + (goal && m.playerGoalNumber === 3 ? '  ·  HAT TRICK' : '');
+  const top = (item.title ?? '') + (goal && String(m.player || '').trim() && m.playerGoalNumber === 3 ? '  ·  HAT TRICK' : '');
   const bottom = m && !goal ? 'P' + item.period + '  ·  ' + item.awayTeam + ' ' + item.scoreAfter.away + ' - ' +
     item.scoreAfter.home + ' ' + item.homeTeam : item.subtitle;
   return [box(46, 1188, '0x07172E@0.91'), box(46, 7, '0x35E3BC'),

@@ -508,6 +508,11 @@ const BOOT = ${safeBoot};
 let project = JSON.parse(JSON.stringify(BOOT.project || {}));
 let activeTab = 'setup';
 let dirty = false;
+let editVersion = 0;
+let saving = false;
+let pendingRender = false;
+const pendingActions = new Set();
+let frameSeek;
 let activeJob = null;
 let segmentPreviewUrls = {};
 let highlightsVideoVersion = Date.now();
@@ -538,6 +543,7 @@ function commentaryOptions(s) {
 }
 
 async function requestScript(action, payload) {
+  if (saving || pendingRender) throw new Error('Wait for the current project request to finish.');
   const controller = new AbortController();
   const main = document.querySelector('main');
   const cancel = document.getElementById('cancelScript');
@@ -594,21 +600,38 @@ async function checkCommentary(momentId) {
 }
 
 async function previewClip(momentId) {
+  if (activeJob || pendingRender) return;
+  if (project.moments.some(m => m.id === momentId && m.included === false)) {
+    showNotice('Include this moment before previewing.', 'err');
+    return;
+  }
+  pendingRender = true;
   try {
     syncInputsToProject();
     if (!await checkCommentary(momentId)) return;
-    const player = document.getElementById('clipPlayer');
-    player.pause();
-    player.removeAttribute('src');
-    player.load();
-    player.hidden = true;
-    if (project.moments.some(m => m.id === momentId && m.included === false)) throw new Error('Include this moment before previewing.');
     const d = await apiPost(hlApi + 'preview', { project, momentId });
     activeJob = d.job;
     renderJobBanner();
     renderMomentsList();
   } catch (err) {
     showNotice(err.message, 'err');
+  } finally {
+    pendingRender = false;
+  }
+}
+
+async function withPendingButton(key, event, action) {
+  if (pendingActions.has(key)) return;
+  pendingActions.add(key);
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await action();
+  } catch (err) {
+    showNotice(err.message, 'err');
+  } finally {
+    pendingActions.delete(key);
+    button.disabled = false;
   }
 }
 
@@ -650,6 +673,7 @@ function isLocalOnlyMode() {
 }
 
 function setHighlightMode(targetMode) {
+  if ((targetMode === 'local') === isLocalOnlyMode()) return;
   syncInputsToProject();
   const s = project.settings || (project.settings = {});
   if (targetMode === 'local') {
@@ -716,17 +740,6 @@ function renderWorkflowChrome() {
   }
 }
 
-function releaseHighlightPreviewVideo() {
-  const els = document.querySelectorAll('#highlightPreviewVideo, .short-preview-video');
-  els.forEach((v) => {
-    try {
-      v.pause();
-      v.removeAttribute('src');
-      v.load();
-    } catch {}
-  });
-}
-
 const video = document.getElementById('gameVideo');
 
 function esc(v) {
@@ -749,6 +762,7 @@ function showNotice(msg, kind) {
 function setDirty(flag) {
   scheduleEstimate();
   dirty = Boolean(flag);
+  if (dirty) editVersion++;
   const el = document.getElementById('saveStateLabel');
   if (el) el.textContent = dirty ? 'Unsaved changes' : 'Saved';
 }
@@ -860,7 +874,7 @@ function renderMomentsList() {
             '</div>') +
       '</div>' +
       (!localOnly && isGoal ? '<label class="sub"><input type="checkbox" class="m-auto" ' + (autoSyncEnabled(m) ? 'checked' : '') + '> Auto-sync goal call · Uncheck to set voice timing manually</label>' : '') +
-      (m.replay ? '<details><summary class="sub">Replay framing · ' + (m.zoom || 1) + '×</summary><div class="grid-3">' +
+      (m.replay ? '<details><summary class="sub">Replay framing · ' + esc(m.zoom || 1) + '×</summary><div class="grid-3">' +
         '<label class="field">Zoom<input class="m-zoom" type="number" min="1" max="2.5" step="0.05" value="' + esc(m.zoom || 1) + '"></label>' +
         '<label class="field">Focus X (%)<input class="m-x" type="number" min="0" max="100" value="' + Math.round((m.focusX ?? 0.5)*100) + '"></label>' +
         '<label class="field">Focus Y (%)<input class="m-y" type="number" min="0" max="100" value="' + Math.round((m.focusY ?? 0.5)*100) + '"></label></div>' +
@@ -883,24 +897,32 @@ function renderMomentsList() {
     });
     const frame = card.querySelector('.m-frame');
     card.querySelector('.m-pick')?.addEventListener('click', () => {
+      frameSeek?.abort();
+      const controller = new AbortController();
+      frameSeek = controller;
       video.pause();
       const showFrame = () => {
+        controller.abort();
         if (!video.videoWidth || !card.isConnected) return;
         frame.width = video.videoWidth;
         frame.height = video.videoHeight;
         frame.getContext('2d').drawImage(video, 0, 0);
         frame.hidden = false;
       };
-      if (Math.abs(video.currentTime - videoTime(m.rawTime)) < 0.05 && video.readyState >= 2) showFrame();
-      else {
-        video.addEventListener('seeked', showFrame, { once: true });
-        seekVideo(videoTime(m.rawTime));
+      const target = videoTime(m.rawTime);
+      if (Math.abs(video.currentTime - target) < 0.05) {
+        if (video.readyState >= 2) showFrame();
+        else video.addEventListener('loadeddata', showFrame, { once: true, signal: controller.signal });
+      } else {
+        video.addEventListener('seeked', showFrame, { once: true, signal: controller.signal });
+        seekVideo(target);
       }
     });
     frame?.addEventListener('click', e => {
       const rect = frame.getBoundingClientRect();
-      m.focusX = Math.round(100 * (e.clientX - rect.left) / rect.width) / 100;
-      m.focusY = Math.round(100 * (e.clientY - rect.top) / rect.height) / 100;
+      if (!rect.width || !rect.height) return;
+      m.focusX = Math.max(0, Math.min(100, Math.round(100 * (e.clientX - rect.left) / rect.width))) / 100;
+      m.focusY = Math.max(0, Math.min(100, Math.round(100 * (e.clientY - rect.top) / rect.height))) / 100;
       if (!(m.zoom > 1)) m.zoom = 1.6;
       card.querySelector('.m-zoom').value = m.zoom;
       card.querySelector('.m-x').value = Math.round(m.focusX * 100);
@@ -912,7 +934,11 @@ function renderMomentsList() {
     });
     for (const [cls, field, divisor] of [['zoom','zoom',1],['x','focusX',100],['y','focusY',100]]) {
       card.querySelector('.m-' + cls)?.addEventListener('change', e => {
-        m[field] = Math.min(Number(e.target.max), Math.max(Number(e.target.min), Number(e.target.value))) / divisor;
+        const value = e.target.valueAsNumber;
+        if (Number.isFinite(value)) {
+          m[field] = Math.min(Number(e.target.max), Math.max(Number(e.target.min), value)) / divisor;
+        }
+        m[field] ??= field === 'zoom' ? 1 : 0.5;
         e.target.value = Math.round(m[field] * divisor * 100) / 100;
         if (field === 'zoom') card.querySelector('summary').textContent = 'Replay framing · ' + m.zoom + '×';
         setDirty(true);
@@ -953,6 +979,8 @@ function syncInputsToProject() {
   if (ourSel) project.ourTeam = ourSel.value;
   const ctxEl = document.getElementById('setIntroContext');
   if (ctxEl) project.introContext = ctxEl.value;
+  const personality = document.getElementById('setPersonality');
+  if (personality) s.personality = personality.value;
   const modeEl = document.getElementById('setCommMode');
   if (modeEl) {
     s.commentaryMode = modeEl.value;
@@ -1170,6 +1198,7 @@ function renderTabBody() {
         '<button type="button" id="btnNextStep" class="accent">' + (localOnly ? 'Proceed to Render &amp; Watch &rarr;' : 'Next: Commentary Script &rarr;') + '</button>' +
       '</div>';
 
+    host.querySelectorAll('input, textarea').forEach(el => el.addEventListener('input', () => setDirty(true)));
     host.querySelectorAll('input, select, textarea').forEach((el) => el.addEventListener('change', () => {
       syncInputsToProject();
       setDirty(true);
@@ -1222,57 +1251,65 @@ function renderTabBody() {
       } catch (err) { showNotice(err.message, 'err'); }
       finally { btn.disabled = false; }
     });
-    document.getElementById('btnDesignVoices')?.addEventListener('click', async () => {
-      try {
-        syncInputsToProject();
-        showNotice('Designing custom voices for this booth...', '');
-        const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/design-voices', {
-          personality: project.settings?.personality,
-          ttsModel: project.settings?.ttsModel || 'gemini-3.8-flash-tts',
-        });
-        if (d.voices) {
-          BOOT.designedVoices = d.voices;
-          if (d.voices.playByPlay?.id) project.settings.playByPlayVoice = d.voices.playByPlay.id;
-          if (d.voices.color?.id) project.settings.colorVoice = d.voices.color.id;
-          setDirty(true);
-          renderTabBody();
-          showNotice('Custom hockey broadcast voices created and selected! Save Project to keep them.', 'ok');
-        }
-      } catch (err) {
-        showNotice(err.message, 'err');
-      }
-    });
-    document.getElementById('btnFetchStandings')?.addEventListener('click', async () => {
-      try {
-        syncInputsToProject();
-        showNotice('Fetching standings from league site...', '');
-        const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/standings', {
-          ourTeam: project.ourTeam,
-          awayTeam: project.awayTeam,
-          homeTeam: project.homeTeam,
-        });
-        if (d.summaryText) {
-          project.introContext = d.summaryText;
-          document.getElementById('setIntroContext').value = d.summaryText;
-          setDirty(true);
-          const msg = d.isHistorical && d.asOfDate
-            ? 'Pre-game standings (entering ' + d.asOfDate + ') loaded from ' + (d.source || 'league')
-            : 'Current standings loaded from ' + (d.source || 'league') + ' (may include games after this date — edit if needed)';
-          showNotice(msg, 'ok');
-        } else {
-          showNotice('Standings not available automatically — type any pre-game notes in the box above.', 'warn');
-        }
-      } catch (err) {
-        showNotice(err.message, 'err');
-      }
-    });
-    document.getElementById('btnTestHorn').addEventListener('click', () => {
+    document.getElementById('btnDesignVoices')?.addEventListener('click', e => withPendingButton('design-voices', e, async () => {
       syncInputsToProject();
+      const previous = editVersion;
+      showNotice('Designing custom voices for this booth...', '');
+      const d = await apiPost(hlApi + 'design-voices', {
+        personality: project.settings.personality,
+        ttsModel: project.settings.ttsModel,
+      });
+      if (!d.voices) return;
+      BOOT.designedVoices = d.voices;
+      segmentPreviewUrls = {};
+      syncInputsToProject();
+      if (previous !== editVersion) {
+        showNotice('Custom voices are ready to select in AI Booth & Voices.', 'ok');
+      } else {
+        if (d.voices.playByPlay?.id) project.settings.playByPlayVoice = d.voices.playByPlay.id;
+        if (d.voices.color?.id) project.settings.colorVoice = d.voices.color.id;
+        setDirty(true);
+        showNotice('Custom voices selected. Save Project to keep them.', 'ok');
+      }
+      if (activeTab === 'setup') renderTabBody();
+    }));
+    document.getElementById('btnFetchStandings')?.addEventListener('click', e => withPendingButton('standings', e, async () => {
+      syncInputsToProject();
+      const previous = { context: project.introContext, ourTeam: project.ourTeam };
+      showNotice('Fetching standings from league site...', '');
+      const d = await apiPost(hlApi + 'standings', {
+        ourTeam: project.ourTeam,
+        awayTeam: project.awayTeam,
+        homeTeam: project.homeTeam,
+      });
+      syncInputsToProject();
+      if (!d.summaryText) {
+        showNotice('Standings are unavailable. Enter pre-game notes in Setup.', 'warn');
+        return;
+      }
+      if (project.introContext !== previous.context || project.ourTeam !== previous.ourTeam) {
+        showNotice('Setup changed during the standings lookup. Your edits were kept.', 'warn');
+        return;
+      }
+      project.introContext = d.summaryText;
+      const context = document.getElementById('setIntroContext');
+      if (context) context.value = d.summaryText;
+      setDirty(true);
+      const msg = d.isHistorical && d.asOfDate
+        ? 'Pre-game standings entering ' + d.asOfDate + ' loaded. Save Project to keep them.'
+        : 'Current standings loaded. Review them for this game date and save the project.';
+      showNotice(msg, 'ok');
+    }));
+    document.getElementById('btnTestHorn').addEventListener('click', e => withPendingButton('horn', e, async () => {
+      syncInputsToProject();
+      const sirenFile = project.settings.sirenFile || '';
+      const d = await apiPost(hlApi + 'horn', { sirenFile });
       const audio = document.getElementById('hornPreviewAudio');
+      if (!audio || (project.settings.sirenFile || '') !== sirenFile) return;
       audio.style.display = 'block';
-      audio.src = '/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/horn?ts=' + Date.now();
+      audio.src = d.audioUrl;
       audio.play().catch(() => {});
-    });
+    }));
     document.getElementById('btnSaveSetup').addEventListener('click', saveProject);
     document.getElementById('btnNextStep').addEventListener('click', () => {
       syncInputsToProject();
@@ -1343,22 +1380,15 @@ function renderTabBody() {
         setDirty(true);
         renderTabBody();
       });
-      card.querySelector('.s-preview').addEventListener('click', async () => {
-        try {
-          showNotice('Synthesizing audio preview for ' + seg.id + '...', '');
-          const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/preview-audio', {
-            segment: seg,
-            settings: project.settings,
-          });
-          if (d.audioUrl) {
-            segmentPreviewUrls[seg.id] = d.audioUrl + '?t=' + Date.now();
-            showNotice('Audio preview ready (' + (d.durationSec || 0) + 's)', 'ok');
-            renderTabBody();
-          }
-        } catch (err) {
-          showNotice(err.message, 'err');
-        }
-      });
+      card.querySelector('.s-preview').addEventListener('click', e => withPendingButton('tts-preview', e, async () => {
+        const previous = editVersion;
+        showNotice('Synthesizing audio preview for ' + seg.id + '...', '');
+        const d = await apiPost(hlApi + 'preview-audio', { segment: seg, settings: project.settings });
+        if (previous !== editVersion || !d.audioUrl || activeTab !== 'script') return;
+        segmentPreviewUrls[seg.id] = d.audioUrl + '?t=' + Date.now();
+        showNotice('Audio preview ready (' + (d.durationSec || 0) + 's)', 'ok');
+        renderTabBody();
+      }));
       card.querySelector('.s-rewrite')?.addEventListener('click', async (e) => {
         const btn = e.currentTarget;
         const hintEl = card.querySelector('.s-rewrite-hint');
@@ -1478,7 +1508,8 @@ function renderTabBody() {
   document.getElementById('btnCopyChapters')?.addEventListener('click', async () => {
     const text = document.getElementById('hlChaptersText')?.value || '';
     try {
-      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(text);
       showNotice('Copied highlight reel YouTube chapters to clipboard.', 'ok');
     } catch {
       showNotice('Could not access clipboard; select and copy the chapters manually.', 'warn');
@@ -1496,14 +1527,27 @@ function renderTabBody() {
 }
 
 async function saveProject() {
+  if (saving || pendingRender) return;
   syncInputsToProject();
-  const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights', { project });
-  if (d.project) project = d.project;
-  setDirty(false);
-  showNotice('Saved highlights project.', 'ok');
-  renderWorkflowChrome();
-  renderMomentsList();
-  renderTabBody();
+  const version = editVersion;
+  saving = true;
+  try {
+    const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights', { project });
+    if (version !== editVersion) {
+      showNotice('Saved the previous version. Newer edits are still unsaved.', 'warn');
+      return;
+    }
+    if (d.project) project = d.project;
+    setDirty(false);
+    showNotice('Saved highlights project.', 'ok');
+    renderWorkflowChrome();
+    renderMomentsList();
+    renderTabBody();
+  } catch (err) {
+    showNotice(err.message, 'err');
+  } finally {
+    saving = false;
+  }
 }
 
 async function generateScript() {
@@ -1524,13 +1568,24 @@ async function generateScript() {
   }
 }
 
-async function exportVerticalShort(momentId) {
+function exportVerticalShort(momentId) {
+  return submitHighlightRender('short', momentId);
+}
+
+function startRender() {
+  return submitHighlightRender('render');
+}
+
+async function submitHighlightRender(action, momentId) {
+  if (pendingRender || activeJob || saving) return;
+  pendingRender = true;
   try {
     syncInputsToProject();
-    if (!await checkCommentary(momentId)) return;
-    releaseHighlightPreviewVideo();
-    const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/short', { momentId, project });
-    setDirty(false);
+    const version = editVersion;
+    if (!await checkCommentary(momentId) || version !== editVersion) return;
+    const d = await apiPost(hlApi + action, { project, momentId });
+    syncInputsToProject();
+    if (version === editVersion) setDirty(false);
     if (d.job) {
       activeJob = d.job;
       activeTab = 'render';
@@ -1541,23 +1596,8 @@ async function exportVerticalShort(momentId) {
     }
   } catch (err) {
     showNotice(err.message, 'err');
-  }
-}
-
-async function startRender() {
-  try {
-    syncInputsToProject();
-    if (!await checkCommentary()) return;
-    releaseHighlightPreviewVideo();
-    const d = await apiPost('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights/render', { project });
-    setDirty(false);
-    if (d.job) {
-      activeJob = d.job;
-      renderJobBanner();
-      renderTabBody();
-    }
-  } catch (err) {
-    showNotice(err.message, 'err');
+  } finally {
+    pendingRender = false;
   }
 }
 
@@ -1684,17 +1724,21 @@ if (typeof EventSource === 'function') {
   const es = new EventSource('/api/events');
   es.addEventListener('state', (ev) => {
     const st = JSON.parse(ev.data || '{}');
-    if (st.activeJob?.gameId === BOOT.id && st.activeJob?.type === 'highlights') {
-      activeJob = st.activeJob;
-      renderJobBanner();
-    }
+    const job = st.activeJob?.gameId === BOOT.id && st.activeJob?.type === 'highlights' ? st.activeJob : null;
+    if (job?.id === activeJob?.id) return;
+    syncInputsToProject();
+    activeJob = job;
+    renderJobBanner();
+    renderMomentsList();
+    renderTabBody();
   });
   es.addEventListener('job-started', (ev) => {
     const j = JSON.parse(ev.data || '{}');
     if (j.gameId === BOOT.id && j.type === 'highlights') {
+      syncInputsToProject();
       activeJob = j;
-      releaseHighlightPreviewVideo();
       renderJobBanner();
+      renderMomentsList();
       renderTabBody();
     }
   });
@@ -1716,7 +1760,8 @@ if (typeof EventSource === 'function') {
   });
   es.addEventListener('job-finished', (ev) => {
     const j = JSON.parse(ev.data || '{}');
-    if (j.gameId === BOOT.id && j.type === 'highlights') {
+    if (j.gameId === BOOT.id && j.type === 'highlights' && (!activeJob || activeJob.id === j.id)) {
+      syncInputsToProject();
       activeJob = null;
       renderJobBanner();
       if (j.status === 'succeeded') {
@@ -1732,9 +1777,10 @@ if (typeof EventSource === 'function') {
           renderTabBody();
           return;
         }
-        BOOT.hasHighlightsVideo = true;
+        const isShort = j.label?.startsWith('Exporting 9:16 Short');
+        if (!isShort) BOOT.hasHighlightsVideo = true;
         highlightsVideoVersion = Date.now();
-        showNotice('Highlight render complete!', 'ok');
+        showNotice(isShort ? 'Vertical short exported.' : 'Highlight render complete!', 'ok');
         activeTab = 'render';
         renderWorkflowChrome();
         fetch('/api/games/' + encodeURIComponent(BOOT.id) + '/highlights')
@@ -1749,6 +1795,7 @@ if (typeof EventSource === 'function') {
           })
           .catch(() => {})
           .finally(() => {
+            syncInputsToProject();
             renderMomentsList();
             renderTabBody();
           });
@@ -1762,6 +1809,12 @@ if (typeof EventSource === 'function') {
   });
 }
 
+window.addEventListener('beforeunload', e => {
+  if (dirty) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 populateAddMomentForm();
 renderWorkflowChrome();
 renderMomentsList();

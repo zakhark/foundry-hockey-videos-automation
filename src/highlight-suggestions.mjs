@@ -11,7 +11,7 @@ export function pickAudioPeaks(levels, plan, edited = false, limit = 12) {
     const window = levels.slice(Math.max(0, i - 15), i + 16).sort((a, b) => a - b);
     const rise = levels[i] - window[Math.floor(window.length / 2)];
     if (rise < 5) continue;
-    const rawTime = edited ? mapEditedTimeToRaw(i + 0.5, segments, Number(plan.transitionSec) || 0) : i + 0.5;
+    const rawTime = edited ? mapEditedTimeToRaw(i + 0.5, segments, Number(plan.transitionSec ?? 1) || 0) : i + 0.5;
     const index = segments.findIndex(s => rawTime >= s.start && rawTime <= s.end);
     if (segments.length && index < 0) continue;
     if (index >= 0 && (rawTime < segments[index].start + 5 || rawTime > segments[index].end - 5)) continue;
@@ -45,5 +45,5 @@ export async function scanHighlightAudio(ffmpeg, input, plan, signal) {
     child.once('error', reject);
     child.once('close', code => code === 0 ? resolve() : reject(new Error('Cannot scan rink audio. Check the sound track and FFmpeg.')));
   });
-  return pickAudioPeaks(levels, plan, /\.edited\.mp4$/i.test(input));
+  return pickAudioPeaks(levels, plan, /\.edited\.(?:mp4|mkv|mov)$/i.test(input));
 }

@@ -1000,7 +1000,9 @@ test('Studio server serves Highlights UI, compiles inline script, and handles Hi
   const savedJson = await saveRes.json();
   assert.equal(savedJson.project.moments.length, 2);
 
-  // 5. POST /api/games/:id/highlights/standings
+  // 5. Standings fills the form without overwriting the saved project.
+  const projectFile = path.join(downloadsDir, id + '.highlights.json');
+  const beforeStandings = fs.readFileSync(projectFile, 'utf8');
   const standRes = await fetch(`${studio.url}api/games/${id}/highlights/standings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Studio-Token': token },
@@ -1010,13 +1012,27 @@ test('Studio server serves Highlights UI, compiles inline script, and handles Hi
   const standJson = await standRes.json();
   assert.match(standJson.summaryText, /Sk8Balls: #1 in standings/);
 
-  // 6. GET /api/games/:id/highlights/horn returns valid RIFF WAV
-  const hornRes = await fetch(`${studio.url}api/games/${id}/highlights/horn`);
+  assert.equal(fs.readFileSync(projectFile, 'utf8'), beforeStandings);
+
+  // 6. Generate a preview with authenticated POST, then read its audio.
+  const hornEndpoint = studio.url + 'api/games/' + id + '/highlights/horn';
+  assert.equal((await fetch(hornEndpoint)).status, 404);
+  const horn = await fetch(hornEndpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Studio-Token': token },
+    body: JSON.stringify({ sirenFile: '' }),
+  });
+  assert.equal(horn.status, 200);
+  const hornUrl = new URL((await horn.json()).audioUrl, studio.url);
+  const hornRes = await fetch(hornUrl);
   assert.equal(hornRes.status, 200);
   assert.equal(hornRes.headers.get('content-type'), 'audio/wav');
   const hornBuf = Buffer.from(await hornRes.arrayBuffer());
   assert.equal(hornBuf.subarray(0, 4).toString('ascii'), 'RIFF');
   assert.ok(hornBuf.length > 5000);
+  const partial = await fetch(hornUrl, { headers: { Range: 'bytes=0-3' } });
+  assert.equal(partial.status, 206);
+  assert.equal(await partial.text(), 'RIFF');
 
   // 7. POST /api/games/:id/highlights/design-voices + GET voice-sample
   const dvRes = await fetch(`${studio.url}api/games/${id}/highlights/design-voices`, {
@@ -1073,91 +1089,36 @@ test('replaceFileSafely closes active video streams and replaces an existing fil
   }
 });
 
-test('replaceFileSafely handles simulated EPERM via retry, rm+rename, copyFile fallback, and friendly lock error', async () => {
+test('replaceFileSafely retries a locked file and preserves it if replacement fails', async () => {
   const opts = { retryDelays: [1, 1], closeStreams: async () => {} };
-
-  // Case A: rename fails twice with EPERM, succeeds on 3rd attempt
-  {
-    let renameCalls = 0;
-    await replaceFileSafely('staging.mp4', 'dest.mp4', {
-      ...opts,
-      fsPromises: {
-        async rename() {
-          renameCalls++;
-          if (renameCalls < 3) {
-            const e = new Error('busy');
-            e.code = 'EPERM';
-            throw e;
-          }
-        },
-        async rm() { throw new Error('should not call rm'); },
-        async copyFile() { throw new Error('should not call copyFile'); },
+  const locked = () => Object.assign(new Error('busy'), { code: 'EPERM' });
+  let renameCalls = 0;
+  let destructiveCalls = 0;
+  const guard = async () => { destructiveCalls++; };
+  await replaceFileSafely('staging.mp4', 'dest.mp4', {
+    ...opts,
+    fsPromises: {
+      async rename() {
+        if (++renameCalls < 3) throw locked();
       },
-    });
-    assert.equal(renameCalls, 3);
-  }
+      rm: guard,
+      copyFile: guard,
+    },
+  });
+  assert.equal(renameCalls, 3);
 
-  // Case B: rename always throws EPERM while target exists, rm succeeds, then rename succeeds
-  {
-    let targetDeleted = false;
-    let rmCalls = 0;
-    await replaceFileSafely('staging.mp4', 'dest.mp4', {
-      ...opts,
-      fsPromises: {
-        async rename() {
-          if (!targetDeleted) {
-            const e = new Error('eperm');
-            e.code = 'EPERM';
-            throw e;
-          }
-        },
-        async rm() {
-          rmCalls++;
-          targetDeleted = true;
-        },
-        async copyFile() { throw new Error('should not call copyFile'); },
-      },
-    });
-    assert.equal(rmCalls, 1);
-  }
-
-  // Case C: rename and rm throw EPERM, copyFile fallback succeeds
-  {
-    let copyCalls = 0;
-    await replaceFileSafely('staging.mp4', 'dest.mp4', {
-      ...opts,
-      fsPromises: {
-        async rename() {
-          const e = new Error('eperm');
-          e.code = 'EPERM';
-          throw e;
-        },
-        async rm() {
-          const e = new Error('eperm');
-          e.code = 'EPERM';
-          throw e;
-        },
-        async copyFile() {
-          copyCalls++;
-        },
-      },
-    });
-    assert.equal(copyCalls, 1);
-  }
-
-  // Case D: rename, rm, and copyFile all fail with EBUSY -> throws user-friendly lock error
   await assert.rejects(
-    () =>
-      replaceFileSafely('staging.mp4', '131036.highlights.mp4', {
-        ...opts,
-        fsPromises: {
-          async rename() { const e = new Error('ebusy'); e.code = 'EBUSY'; throw e; },
-          async rm() { const e = new Error('ebusy'); e.code = 'EBUSY'; throw e; },
-          async copyFile() { const e = new Error('ebusy'); e.code = 'EBUSY'; throw e; },
-        },
-      }),
+    replaceFileSafely('staging.mp4', '131036.highlights.mp4', {
+      ...opts,
+      fsPromises: {
+        async rename() { throw locked(); },
+        rm: guard,
+        copyFile: guard,
+      },
+    }),
     /Could not overwrite 131036\.highlights\.mp4.*Close any video player/
   );
+  assert.equal(destructiveCalls, 0);
 });
 
 test('includeBookendClips defaults off in local-only mode, respects overrides, and keeps chapters starting at 00:00', () => {
@@ -1539,7 +1500,8 @@ test('Highlights YouTube upload prefixes [Highlights], uses highlights chapters,
       for (const hit of markup.matchAll(/<input\b([^>]*)>/gi)) {
         const idM = hit[1].match(/\bid="([^"]*)"/i);
         const valM = hit[1].match(/\bvalue="([^"]*)"/i);
-        if (idM) m.set(idM[1], { id: idM[1], value: valM ? dec(valM[1]) : '', style: {} });
+        const target = hit[1].match(/\bdata-upload-target="([^"]*)"/i)?.[1];
+        if (idM) m.set(idM[1], { id: idM[1], value: valM ? dec(valM[1]) : '', style: {}, dataset: { uploadTarget: target } });
       }
       for (const hit of markup.matchAll(/<textarea\b([^>]*)>([\s\S]*?)<\/textarea>/gi)) {
         const idM = hit[1].match(/\bid="([^"]*)"/i);
@@ -1609,6 +1571,20 @@ test('Highlights YouTube upload prefixes [Highlights], uses highlights chapters,
     assert.match(mainHtml, /Upload Highlights to YouTube/);
     assert.equal(sandbox.document.getElementById('ytTitle')?.value, '[Highlights] 2026-12-07 - Sk8Balls vs Kodiaks');
     assert.match(sandbox.document.getElementById('ytChaptersText')?.value || '', /00:00 Intro/);
+
+    sandbox.document.getElementById('ytTitle').value = 'Highlights draft';
+    sandbox.setUploadTarget(id, 'full');
+    await sandbox.render();
+    assert.equal(sandbox.location.hash, '#/game/' + id + '/upload');
+    assert.doesNotMatch(mainHtml, /Upload Highlights to YouTube/);
+    assert.notEqual(sandbox.document.getElementById('ytTitle').value, 'Highlights draft');
+    sandbox.document.getElementById('ytTitle').value = 'Full game draft';
+    sandbox.setUploadTarget(id, 'highlights');
+    await sandbox.render();
+    assert.equal(sandbox.document.getElementById('ytTitle').value, 'Highlights draft');
+    sandbox.setUploadTarget(id, 'full');
+    await sandbox.render();
+    assert.equal(sandbox.document.getElementById('ytTitle').value, 'Full game draft');
   } finally {
     await studio.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

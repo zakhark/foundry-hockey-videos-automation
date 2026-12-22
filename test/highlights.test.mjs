@@ -822,6 +822,8 @@ test('generateCommentaryScript attaches inline MP4 clips for Gemini multimodal a
         if (Array.isArray(payload.input)) {
           return { ok: false, status: 400, text: async () => 'video unsupported' };
         }
+        assert.match(payload.input, /"hasAttachedVideoClip": false/);
+        assert.doesNotMatch(payload.input, /"hasAttachedVideoClip": true/);
         return {
           ok: true,
           json: async () => ({
@@ -960,6 +962,15 @@ test('Studio server serves Highlights UI, compiles inline script, and handles Hi
   // 4. GET & POST /api/games/:id/highlights
   const getRes = await (await fetch(`${studio.url}api/games/${id}/highlights`)).json();
   assert.equal(getRes.project.gameId, id);
+  const estimateRes = await fetch(studio.url + 'api/games/' + id + '/highlights/estimate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Studio-Token': token },
+    body: JSON.stringify({ project: getRes.project }),
+  });
+  assert.equal(estimateRes.status, 200);
+  const estimate = await estimateRes.json();
+  assert.ok(estimate.voiceUsd > 0 && estimate.scriptUsd > 0);
+  assert.equal(estimate.calls, 3);
   assert.equal(getRes.project.moments.length, 1);
   assert.match(getRes.highlightsChaptersText, /00:00 Pre-Game Intro/);
   assert.equal(getRes.shorts.length, 1);

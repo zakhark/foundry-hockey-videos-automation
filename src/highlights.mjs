@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { autoSyncEnabled, broadcastFilters, digest, goalCallTiming, mediaSignature, personalities, pruneClipCache, scriptSignature } from './highlight-production.mjs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -13,11 +14,13 @@ import {
 } from './ffmpeg.mjs';
 import { getVideoEncoderArgs } from './process.mjs';
 import { loadEnvFile, readConfiguredAiProviders } from './ai-providers.mjs';
-import { DEFAULT_SITE_URL, getDefaultTeamName, getSiteUrl, normalizeIsoDate, normalizeSiteUrl } from './analytics.mjs';
+import { mapRawTimeToEdited, DEFAULT_SITE_URL, getDefaultTeamName, getSiteUrl, normalizeIsoDate, normalizeSiteUrl } from './analytics.mjs';
 import { normalizeLeagueTeamName } from './teams.mjs';
 import { getDataDir, getVideosDir } from './paths.mjs';
 
 export const DEFAULT_HIGHLIGHT_SETTINGS = {
+  broadcastGraphics: false,
+  personality: 'broadcast',
   clipLeadSec: 8,
   clipTailSec: 5,
   introClipSec: 12,
@@ -38,6 +41,7 @@ export const DEFAULT_HIGHLIGHT_SETTINGS = {
   rinkAudioDuck: 0.28,
   defaultGoalCommOffsetSec: -1.5,
   defaultMomentCommOffsetSec: -0.5,
+  voiceProvider: 'gemini',
   analyzeClipsWithAi: true,
   commentaryMode: 'duo', // 'duo' | 'solo' | 'none'
   playByPlayVoice: 'Fenrir',
@@ -89,11 +93,16 @@ const USAGE_TEXT =
   '  --replay-speed <num>             Replay playback speed 0.25..1.0 (default: 0.5)\n' +
   '  --no-replay-badge                Hide subtle corner REPLAY pill on slow-mo segments\n' +
   '  --no-replay-stinger              Disable subtle broadcast whoosh entering slow-mo replay\n' +
+  '  --gemini-vision                 Enable Gemini clip analysis during script generation\n' +
+  '  --voice <gemini|none>           Synthesize commentary with Gemini or keep rink audio only\n' +
   '  --no-video-analysis              Skip attaching low-fps video clips during AI script generation\n' +
   '  --design-voices                  Design custom NHL-style Gemini TTS voices before rendering\n' +
   '  --no-siren                       Disable the goal horn on your team\'s goals\n' +
   '  --siren-file <path>              Custom goal horn/siren audio file (.wav/.mp3)\n' +
   '  --upscale <1080p|1440p|4k>       Upscale highlight output resolution\n' +
+  '  --graphics | --no-graphics      Show or hide lower thirds and score graphics\n' +
+  '  --personality <name>            broadcast, hometown, beer, roast, documentary or hype\n' +
+  '  --preview <momentId>            Render a single composed clip, reusing the full reel cache\n' +
   '  --short <momentId>               Export a single moment as a 9:16 vertical Short MP4\n' +
   '  --chapters-out <path>            Write YouTube chapters .txt to a custom path\n' +
   '  --out <path>                     Custom output .mp4 path\n' +
@@ -137,7 +146,11 @@ export function normalizeHighlightSettings(raw = {}) {
   const includeBookendClips = typeof src.includeBookendClips === 'boolean' ? src.includeBookendClips : mode !== 'none';
   const rawUpscale = String(src.upscale || '').trim().toLowerCase();
   const upscale = ['1080p', '1440p', '4k'].includes(rawUpscale) ? rawUpscale : '';
+  // Preserve the opt-out when opening a project saved by the local writer.
+  const usedLocalWriter = ['local', 'ollama'].includes(src.scriptProvider);
   return {
+    broadcastGraphics: src.broadcastGraphics === true,
+    personality: Object.hasOwn(personalities, src.personality) ? src.personality : 'broadcast',
     clipLeadSec: clampNum(src.clipLeadSec, 2, 25, DEFAULT_HIGHLIGHT_SETTINGS.clipLeadSec),
     clipTailSec: clampNum(src.clipTailSec, 1, 20, DEFAULT_HIGHLIGHT_SETTINGS.clipTailSec),
     introClipSec: clampNum(src.introClipSec, 4, 45, DEFAULT_HIGHLIGHT_SETTINGS.introClipSec),
@@ -158,7 +171,9 @@ export function normalizeHighlightSettings(raw = {}) {
     rinkAudioDuck: clampNum(src.rinkAudioDuck, 0.05, 1.0, DEFAULT_HIGHLIGHT_SETTINGS.rinkAudioDuck),
     defaultGoalCommOffsetSec: clampNum(src.defaultGoalCommOffsetSec, -6, 4, DEFAULT_HIGHLIGHT_SETTINGS.defaultGoalCommOffsetSec),
     defaultMomentCommOffsetSec: clampNum(src.defaultMomentCommOffsetSec, -6, 4, DEFAULT_HIGHLIGHT_SETTINGS.defaultMomentCommOffsetSec),
-    analyzeClipsWithAi: src.analyzeClipsWithAi !== false,
+    voiceProvider: src.voiceProvider === 'none' || (usedLocalWriter && src.voiceProvider !== 'gemini')
+      ? 'none' : 'gemini',
+    analyzeClipsWithAi: !usedLocalWriter && src.analyzeClipsWithAi !== false,
     commentaryMode: mode,
     playByPlayVoice: String(src.playByPlayVoice || DEFAULT_HIGHLIGHT_SETTINGS.playByPlayVoice).trim() || DEFAULT_HIGHLIGHT_SETTINGS.playByPlayVoice,
     colorVoice: String(src.colorVoice || DEFAULT_HIGHLIGHT_SETTINGS.colorVoice).trim() || DEFAULT_HIGHLIGHT_SETTINGS.colorVoice,
@@ -225,7 +240,8 @@ function matchGoalSummaryItem(goal, idx, scoringSummary = []) {
     const candidate = scoringSummary[idx];
     const candTeam = normalizeLeagueTeamName(candidate?.team || '');
     const goalTeam = normalizeLeagueTeamName(goal?.team || '');
-    if (!goalTeam || !candTeam || candTeam === goalTeam) {
+    if ((!goalTeam || !candTeam || candTeam === goalTeam) &&
+        (!goal.scorer || !candidate?.scorer || goal.scorer.trim().toLowerCase() === candidate.scorer.trim().toLowerCase())) {
       return candidate;
     }
   }
@@ -303,6 +319,7 @@ export function buildInitialHighlightsProject({
       team,
       scoringSide: g.scoringSide || summary?.scoringSide || '',
       score: g.score || '',
+      planPlayer: scorer,
       player: scorer,
       jersey,
       goalType,
@@ -347,12 +364,32 @@ export function syncMomentsFromPlan(existingProject, plan = {}, meta = null, box
   const scoringSummary = Array.isArray(meta?.scoringSummary) ? meta.scoringSummary : [];
 
   const prevMoments = Array.isArray(base.moments) ? base.moments : [];
-  const prevPlanById = new Map(prevMoments.filter((m) => m?.source === 'plan').map((m) => [m.id, m]));
+  // Reserve exact timestamps before considering small corrections. Never match by list position.
+  const originalTimeline = new Map(buildHighlightTimeline(base, plan, meta, boxscore).map(item => [item.id, item]));
+  const available = new Set(prevMoments.filter(m => m?.source === 'plan'));
+  const matches = new Map();
+  for (const exact of [true, false]) {
+    for (const goal of goals) {
+      if (matches.has(goal)) continue;
+      const candidates = [...available].filter(m => exact
+        ? Number(m.rawTime) === Number(goal.rawTime)
+        : Math.abs(m.rawTime - goal.rawTime) <= 6 && m.team === goal.team &&
+          (m.planPlayer || m.player || '') === (goal.scorer || ''));
+      if (candidates.length !== 1) continue;
+      matches.set(goal, candidates[0]);
+      available.delete(candidates[0]);
+    }
+  }
+  const removedIds = new Set([...available].map(m => m.id));
+  const usedIds = new Set([...prevMoments, ...(base.script?.segments || [])].map(m => m.id));
+  let nextId = 1;
   const manualMoments = prevMoments.filter((m) => m && m.source !== 'plan');
 
   const syncedPlanMoments = goals.map((g, idx) => {
-    const id = `goal-${idx + 1}`;
-    const prev = prevPlanById.get(id);
+    const prev = matches.get(g);
+    while (usedIds.has('goal-' + nextId)) nextId++;
+    const id = prev?.id || 'goal-' + nextId++;
+    usedIds.add(id);
     const summary = matchGoalSummaryItem(g, idx, scoringSummary);
     const period = findGoalPeriod(g.rawTime, segments, summary);
     const team = normalizeLeagueTeamName(g.team || summary?.team || '');
@@ -362,6 +399,7 @@ export function syncMomentsFromPlan(existingProject, plan = {}, meta = null, box
     const clockTime = String(summary?.clockTime || '').trim();
     const isOurs = Boolean(ourTeam && team && team.toLowerCase() === ourTeam.toLowerCase());
     return {
+      ...prev,
       id,
       source: 'plan',
       type: 'goal',
@@ -371,7 +409,8 @@ export function syncMomentsFromPlan(existingProject, plan = {}, meta = null, box
       team,
       scoringSide: g.scoringSide || summary?.scoringSide || '',
       score: g.score || '',
-      player: prev?.player || scorer,
+      planPlayer: scorer,
+      player: prev && prev.player !== (prev.planPlayer ?? scorer) ? prev.player : scorer,
       jersey: prev?.jersey ?? jersey,
       goalType: prev?.goalType ?? goalType,
       clockTime: prev?.clockTime ?? clockTime,
@@ -398,7 +437,13 @@ export function syncMomentsFromPlan(existingProject, plan = {}, meta = null, box
     introContext: String(base.introContext || ''),
     settings,
     moments: combined,
-    script: base.script && Array.isArray(base.script.segments) ? base.script : { generatedAt: null, provider: '', model: '', segments: [] },
+    script: base.script && Array.isArray(base.script.segments) ? {
+      ...base.script,
+      segments: base.script.segments.filter(s => !removedIds.has(s.id)).map(s => {
+        const item = originalTimeline.get(s.id);
+        return !s.sourceSignature && item ? { ...s, sourceSignature: scriptSignature(item, { ...base, settings }) } : s;
+      }),
+    } : { generatedAt: null, provider: '', model: '', segments: [] },
     updatedAt: new Date().toISOString(),
   };
 }
@@ -411,7 +456,7 @@ export function buildHighlightTimeline(project, plan = {}, meta = null, boxscore
   const { homeSide, awaySide } = determineGoalSides(plan, meta, boxscore, awayTeam, homeTeam);
 
   const moments = (Array.isArray(project?.moments) ? project.moments : [])
-    .filter((m) => m && m.included !== false && Number.isFinite(Number(m.rawTime)))
+    .filter((m) => m && (m.included !== false || m.type === 'goal') && Number.isFinite(Number(m.rawTime)))
     .map((m) => ({
       ...m,
       rawTime: Number(m.rawTime),
@@ -443,7 +488,9 @@ export function buildHighlightTimeline(project, plan = {}, meta = null, boxscore
 
   let awayScore = 0;
   let homeScore = 0;
-  let prevMomentTimeByPeriod = new Map();
+  const prevMomentTimeByPeriod = new Map();
+  const counts = new Map();
+  let goalNumber = 0;
 
   const totalPeriods = Math.max(segments.length, moments.reduce((mx, m) => Math.max(mx, m.period || 1), 1));
   const momentsByPeriod = new Map();
@@ -477,6 +524,13 @@ export function buildHighlightTimeline(project, plan = {}, meta = null, boxscore
         }
       }
       const scoreAfter = { away: awayScore, home: homeScore };
+      if (m.type === 'goal') {
+        m.goalNumber = ++goalNumber;
+        const key = [m.team, m.player].join('|').toLowerCase();
+        m.playerGoalNumber = (counts.get(key) || 0) + 1;
+        counts.set(key, m.playerGoalNumber);
+      }
+      if (m.included === false) continue;
 
       const prevTime = prevMomentTimeByPeriod.get(p);
       let clipStart = Math.max(segStart, m.rawTime - m.leadSec);
@@ -1334,7 +1388,7 @@ export function enrichTimelineMomentsContext(timeline, { meta = null, boxscore =
     if (item?.kind !== 'moment' || !item.moment) continue;
     const m = item.moment;
     const isGoal = m.type === 'goal';
-    if (isGoal) goalOrdinal++;
+    if (isGoal) goalOrdinal = m.goalNumber || goalOrdinal + 1;
 
     const playerName = String(m.player || '').trim();
     const playerLower = playerName.toLowerCase();
@@ -1344,7 +1398,7 @@ export function enrichTimelineMomentsContext(timeline, { meta = null, boxscore =
     let milestone = '';
     if (isGoal && playerLower) {
       const countKey = `${teamKey}|${playerLower}`;
-      playerGoalNumberInGame = (goalCountsByPlayer.get(countKey) || 0) + 1;
+      playerGoalNumberInGame = m.playerGoalNumber || (goalCountsByPlayer.get(countKey) || 0) + 1;
       goalCountsByPlayer.set(countKey, playerGoalNumberInGame);
       if (playerGoalNumberInGame === 2) milestone = '2nd goal of the game (hat-trick watch)';
       else if (playerGoalNumberInGame === 3) milestone = 'HAT TRICK!';
@@ -1378,6 +1432,7 @@ export function enrichTimelineMomentsContext(timeline, { meta = null, boxscore =
     if (matchedAnalyticsGoal?.secondaryAssist?.name) assists.push(String(matchedAnalyticsGoal.secondaryAssist.name).trim());
     if (assists.length === 0 && isGoal) {
       const summaryMatch =
+        scoringSummary.find(s => m.clockTime && s?.clockTime === m.clockTime && Number(s.period) === item.period) ||
         scoringSummary.find(
           (s) =>
             s &&
@@ -1416,11 +1471,26 @@ export function enrichTimelineMomentsContext(timeline, { meta = null, boxscore =
   return result;
 }
 
+// Keep project state on the raw game clock. Convert only at the media boundary.
+export function timelineForVideo(timeline, plan, inputPath) {
+  if (!/\.edited\.mp4$/i.test(inputPath)) return timeline;
+  const map = time => mapRawTimeToEdited(time, plan.segments, Number(plan.transitionSec) || 0);
+  return timeline.map(item => {
+    const next = { ...item };
+    for (const key of ['rawStart', 'rawEnd', 'segStart', 'segEnd', 'snapshotTime']) {
+      if (Number.isFinite(item[key])) next[key] = map(item[key]);
+    }
+    if (item.moment) next.moment = { ...item.moment, rawTime: map(item.moment.rawTime) };
+    return next;
+  });
+}
+
 export async function extractMomentClipsForAi({
   ffmpegBin,
   videoPath,
   timeline,
   cacheDir,
+  signal,
   maxTotalBytes = 12 * 1024 * 1024,
 } = {}) {
   const clips = new Map();
@@ -1434,11 +1504,12 @@ export async function extractMomentClipsForAi({
   let totalBytes = 0;
 
   for (const item of moments) {
+    signal?.throwIfAborted();
     const start = Number(Math.max(0, Number(item.moment.rawTime) - 4).toFixed(2));
     const dur = 6;
     const hash = crypto
       .createHash('sha256')
-      .update(`${resolvedVideo}|${start}|${dur}|640x2fps`)
+      .update(`${JSON.stringify(mediaSignature(resolvedVideo))}|${start}|${dur}|640x2fps`)
       .digest('hex')
       .slice(0, 12);
     const clipFile = path.join(aiClipsDir, `clip-${hash}.mp4`);
@@ -1483,7 +1554,7 @@ export async function extractMomentClipsForAi({
   return clips;
 }
 
-function buildBroadcastSystemInstruction(mode, spokenAway, spokenHome, finalRule) {
+function buildBroadcastSystemInstruction(mode, spokenAway, spokenHome, finalRule, personality) {
   const speakerRule =
     mode === 'duo'
       ? 'Use two veteran North American NHL TV broadcasters: "PlayByPlay" (crisp, fast, rhythmic play caller who explodes on scoring chances and goals) and "Color" (former pro hockey player turned sharp, witty analyst). Use natural 1-2 line banter.'
@@ -1503,7 +1574,9 @@ function buildBroadcastSystemInstruction(mode, spokenAway, spokenHome, finalRule
     `9. For "period-break": recap the period-end score and have Color give a realistic coaching adjustment for the next period (D-zone coverage, net-front battles, breakaway speed, staying out of the box).\n` +
     `10. For "outro": wrap up the final score and storyline like a broadcast sign-off.\n` +
     `11. Put ONLY short turn-level delivery cues in "style" (e.g. "explosive, urgent, rising pitch", "warm, amused, chuckling", "calm, sharp analytical pace") — never long bio paragraphs or voice traits. Use inline <short pause> sparingly.\n` +
-    `12. ${finalRule}`
+    '12. For each goal include the word "SCORES!" in the first play-by-play line after 6-11 words of buildup. Keep the reaction short. If no video is attached use only supplied facts.\n' +
+    '13. Override the default booth tone with this direction: ' + personalities[personality][1] + '\n' +
+    finalRule
   );
 }
 
@@ -1581,7 +1654,11 @@ async function invokeCommentaryLlm({
   responseSchema,
   fetchImpl,
   timeoutMs,
+  signal,
 }) {
+  signal?.throwIfAborted();
+  const textOnlyPrompt = promptText.replace(/"hasAttachedVideoClip":\s*true/g, '"hasAttachedVideoClip": false') +
+    '\nNo video is available. Use only supplied facts, never invent visual details.';
   const multimodalInput =
     clipMap && clipMap.size > 0
       ? [
@@ -1616,7 +1693,7 @@ async function invokeCommentaryLlm({
           schema: responseSchema,
         },
       }),
-      signal: AbortSignal.timeout(reqTimeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(reqTimeoutMs)]) : AbortSignal.timeout(reqTimeoutMs),
     });
     if (!res.ok) {
       const errTxt = await res.text().catch(() => '');
@@ -1643,16 +1720,18 @@ async function invokeCommentaryLlm({
             break;
           } catch (err) {
             lastError = err;
+            signal?.throwIfAborted();
             console.warn(`[highlights] Multimodal script call failed on ${model}; retrying text-only: ${err.message}`);
           }
         }
         try {
-          parsed = await callGeminiInteractions(model, prov.apiKey, promptText, timeoutMs);
+          parsed = await callGeminiInteractions(model, prov.apiKey, textOnlyPrompt, timeoutMs);
           usedProvider = prov.provider;
           usedModel = model;
           usedVideoAnalysis = false;
           break;
         } catch (err) {
+          signal?.throwIfAborted();
           lastError = err;
         }
       }
@@ -1675,11 +1754,11 @@ async function invokeCommentaryLlm({
               model,
               messages: [
                 { role: 'system', content: systemInstruction },
-                { role: 'user', content: promptText },
+                { role: 'user', content: textOnlyPrompt },
               ],
               response_format: { type: 'json_object' },
             }),
-            signal: AbortSignal.timeout(timeoutMs),
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
           });
           if (!res.ok) {
             const errTxt = await res.text().catch(() => '');
@@ -1692,6 +1771,7 @@ async function invokeCommentaryLlm({
           usedModel = model;
           break;
         } catch (err) {
+          signal?.throwIfAborted();
           lastError = err;
         }
       }
@@ -1717,6 +1797,7 @@ export async function generateCommentaryScript({
   rootDir = getDataDir(),
   fetchImpl = globalThis.fetch,
   timeoutMs = 60_000,
+  signal,
 } = {}) {
   const settings = normalizeHighlightSettings(project?.settings);
   const timeline = buildHighlightTimeline(project, plan, meta, boxscore);
@@ -1758,8 +1839,9 @@ export async function generateCommentaryScript({
         console.log('[highlights] Extracting video clips for AI script vision...');
         clipMap = await extractMomentClipsForAi({
           ffmpegBin: ffBin,
+          signal,
           videoPath,
-          timeline,
+          timeline: timelineForVideo(timeline, plan, videoPath),
           cacheDir: cacheDir || path.dirname(videoPath),
         });
       } catch (err) {
@@ -1787,7 +1869,7 @@ export async function generateCommentaryScript({
     mode,
     spokenAway,
     spokenHome,
-    'Return ONLY valid JSON matching the requested schema with one segment per id in timelineSegments, in exact order.'
+    'Return ONLY valid JSON matching the requested schema with one segment per id in timelineSegments, in exact order.', settings.personality
   );
   const promptText = `Generate the broadcast commentary script JSON for this game:\n${JSON.stringify(brief, null, 2)}`;
 
@@ -1800,6 +1882,7 @@ export async function generateCommentaryScript({
     responseSchema: SCRIPT_RESPONSE_SCHEMA,
     fetchImpl,
     timeoutMs,
+    signal,
   });
 
   const byId = new Map((Array.isArray(parsed.segments) ? parsed.segments : []).filter((s) => s?.id).map((s) => [s.id, s]));
@@ -1823,7 +1906,7 @@ export async function generateCommentaryScript({
     model: usedModel,
     usedVideoAnalysis: Boolean(usedVideoAnalysis),
     analyzedClipsCount: usedVideoAnalysis ? clipMap.size : 0,
-    segments: normalizedSegments,
+    segments: normalizedSegments.map((seg, i) => ({ ...seg, sourceSignature: scriptSignature(timeline[i], project) })),
   };
 }
 
@@ -1841,6 +1924,7 @@ export async function rewriteCommentarySegment({
   rootDir = getDataDir(),
   fetchImpl = globalThis.fetch,
   timeoutMs = 45_000,
+  signal,
 } = {}) {
   const targetId = String(segmentId || '').trim();
   if (!targetId) {
@@ -1884,8 +1968,9 @@ export async function rewriteCommentarySegment({
       try {
         clipMap = await extractMomentClipsForAi({
           ffmpegBin: ffBin,
+          signal,
           videoPath,
-          timeline: [targetItem],
+          timeline: timelineForVideo([targetItem], plan, videoPath),
           cacheDir: cacheDir || path.dirname(videoPath),
         });
       } catch (err) {
@@ -1936,7 +2021,7 @@ export async function rewriteCommentarySegment({
     mode,
     spokenAway,
     spokenHome,
-    'You are rewriting ONLY targetSegment while keeping continuity with surroundingContext and honoring rewriteInstruction. Return ONLY valid JSON for that single segment matching the requested schema.'
+    'You are rewriting ONLY targetSegment while keeping continuity with surroundingContext and honoring rewriteInstruction. Return ONLY valid JSON for that single segment matching the requested schema.', settings.personality
   );
   const promptText = `Rewrite commentary lines for segment "${targetId}":\n${JSON.stringify(brief, null, 2)}`;
 
@@ -1949,6 +2034,7 @@ export async function rewriteCommentarySegment({
     responseSchema: SINGLE_SEGMENT_RESPONSE_SCHEMA,
     fetchImpl,
     timeoutMs,
+    signal,
   });
 
   const candidate = Array.isArray(parsed?.segments) ? (parsed.segments.find((s) => s?.id === targetId) || parsed.segments[0]) : parsed;
@@ -1964,6 +2050,7 @@ export async function rewriteCommentarySegment({
   return {
     segment: {
       id: targetId,
+      sourceSignature: targetItem ? scriptSignature(targetItem, project) : null,
       title: String(candidate?.title || targetItem?.title || existingSeg?.title || targetId).trim(),
       subtitle: String(candidate?.subtitle || targetItem?.subtitle || existingSeg?.subtitle || '').trim(),
       lines: finalLines,
@@ -1989,6 +2076,7 @@ export async function designHockeyBroadcastVoices({
   rootDir,
   sampleDir = null,
   apiKey,
+  personality = 'broadcast',
   ttsModel = 'gemini-3.8-flash-tts',
   fetchImpl = globalThis.fetch,
   timeoutMs = 60_000,
@@ -2038,6 +2126,9 @@ export async function designHockeyBroadcastVoices({
 
   const saved = { playByPlay: null, color: null };
   for (const spec of specs) {
+    if (Object.hasOwn(personalities, personality) && personality !== 'broadcast') {
+      spec.payload.voice.prompted.input = (spec.role === 'color' ? 'Warm, witty hockey analyst. ' : 'Clear, energetic play caller. ') + personalities[personality][1];
+    }
     const res = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/voices', {
       method: 'POST',
       headers: {
@@ -2086,9 +2177,64 @@ export async function designHockeyBroadcastVoices({
 export function computeTtsCacheHash({ ttsModel, commentaryMode, playByPlayVoice, colorVoice, lines }) {
   return crypto
     .createHash('sha256')
-    .update(JSON.stringify({ ttsModel, commentaryMode, playByPlayVoice, colorVoice, lines }))
+    .update(JSON.stringify({
+      ttsModel, commentaryMode, playByPlayVoice, colorVoice,
+      lines: lines.map(({ speaker, style, text }) => ({ speaker, style, text })),
+    }))
     .digest('hex')
     .slice(0, 16);
+}
+
+function speechLines(segment, norm) {
+  return (Array.isArray(segment?.lines) ? segment.lines : [])
+    .filter(l => l && String(l.text || '').trim())
+    .map(l => ({
+      speaker: norm.commentaryMode === 'solo' ? 'PlayByPlay' : l.speaker === 'Color' ? 'Color' : 'PlayByPlay',
+      style: String(l.style || defaultStyleForSpeaker(l.speaker)).trim(),
+      text: String(l.text || '').trim(),
+    }));
+}
+
+// Standard paid rates from https://ai.google.dev/gemini-api/docs/pricing.
+// A planning estimate only. Tokenization, retries and reasoning vary by request.
+export function estimateHighlights({ project, plan, meta, boxscore, cacheDir, google = true, now = Date.now(), momentId }) {
+  const s = normalizeHighlightSettings(project.settings);
+  const selection = momentId ? { ...project, moments: project.moments.map(m => m.id === momentId ? { ...m, included: true } : m) } : project;
+  const timeline = buildHighlightTimeline(selection, plan, meta, boxscore).filter(t => !momentId || momentId === t.id);
+  const result = { calls: 0, cached: 0, seconds: 0, stale: [], missing: [], scriptUsd: 0, voiceUsd: 0, inputTokens: 0, outputTokens: 0 };
+  if (s.commentaryMode === 'none') return result;
+  const segs = new Map((project.script?.segments || []).map(seg => [seg.id, seg]));
+  const requested = new Set();
+  let characters = 0;
+  let videoSeconds = 0;
+  for (const item of timeline) {
+    const seg = segs.get(item.id);
+    if (!seg?.lines?.length) result.missing.push(item.id);
+    else if (seg.sourceSignature && seg.sourceSignature !== scriptSignature(item, project)) result.stale.push(item.id);
+    if (google && s.analyzeClipsWithAi && item.moment) videoSeconds += 6;
+    if (s.voiceProvider === 'none') continue;
+    const lines = speechLines(seg?.lines?.length ? seg : buildFallbackSegmentScript(item, project, s.commentaryMode), s);
+    if (!lines.length) continue;
+    const hash = computeTtsCacheHash({ ...s, lines });
+    const wav = path.join(cacheDir, 'tts-' + hash + '.wav');
+    if (requested.has(hash) || (fs.existsSync(wav) && fs.statSync(wav).size > 44)) {
+      result.cached++;
+      continue;
+    }
+    requested.add(hash);
+    result.calls++;
+    characters += JSON.stringify(lines).length;
+    for (const line of lines) result.seconds += line.text.split(/\s+/).length / 2.6;
+  }
+  result.seconds = Math.ceil(result.seconds);
+  result.inputTokens = 1200 + Math.ceil((JSON.stringify(timeline).length + (project.introContext || '').length) / 4) + videoSeconds * 260;
+  result.outputTokens = timeline.length * (s.commentaryMode === 'duo' ? 160 : 100);
+  result.scriptUsd = google && s.scriptModel === 'gemini-4-hydrogen'
+    ? (1.50 * result.inputTokens + 7.50 * result.outputTokens) / 1e6 : null;
+  const rate = { 'gemini-3.8-flash-tts': 9, 'gemini-3.8-flash-lite-tts': 6 }[s.ttsModel];
+  result.voiceUsd = result.calls === 0 ? 0 : !rate ? null :
+    (characters / 4 * 0.50 + result.seconds * 25 * rate) * (now < Date.UTC(2027, 0, 1) ? 1 : 2) / 1e6;
+  return result;
 }
 
 export async function synthesizeCommentarySegment({
@@ -2101,15 +2247,9 @@ export async function synthesizeCommentarySegment({
   timeoutMs = 60_000,
 } = {}) {
   const norm = normalizeHighlightSettings(settings);
-  const lines = (Array.isArray(segment?.lines) ? segment.lines : [])
-    .filter((l) => l && String(l.text || '').trim())
-    .map((l) => ({
-      speaker: norm.commentaryMode === 'solo' ? 'PlayByPlay' : l.speaker === 'Color' ? 'Color' : 'PlayByPlay',
-      style: String(l.style || defaultStyleForSpeaker(l.speaker)).trim(),
-      text: String(l.text || '').trim(),
-    }));
+  const lines = speechLines(segment, norm);
 
-  if (lines.length === 0 || norm.commentaryMode === 'none') {
+  if (lines.length === 0 || norm.commentaryMode === 'none' || norm.voiceProvider === 'none') {
     return { wavPath: null, durationSec: 0, cached: false, filename: null };
   }
 
@@ -2337,6 +2477,15 @@ function buildVideoFramingFilters({
 }) {
   const speedFilter = speed !== 1 ? `setpts=(PTS-STARTPTS)/${speed},` : '';
   const badgeFilters = isReplay && replayBadge ? buildReplayBadgeFilters(width, height, hasDrawtext) : [];
+  if (isReplay && Number(item.moment?.zoom) > 1) {
+    const zoom = clampNum(item.moment.zoom, 1, 2.5, 1);
+    const x = clampNum(item.moment.focusX, 0, 1, 0.5);
+    const y = clampNum(item.moment.focusY, 0, 1, 0.5);
+    // Ease from the center toward the selected point during the opening second.
+    const pan = (size, out, focus) => "'(" + size + '-' + out + ')/2+(' + focus + '-0.5)*' + size + "*min(1,t/0.9)'";
+    const crop = 'crop=trunc(iw/' + zoom + '/2)*2:trunc(ih/' + zoom + '/2)*2:' + pan('iw','ow',x) + ':' + pan('ih','oh',y);
+    inputPad += crop + ',';
+  }
   const outroFade = !vertical && item.kind === 'outro' && clipDur > 2 ? [`fade=t=out:st=${Number((clipDur - 1.5).toFixed(2))}:d=1.5`] : [];
 
   if (vertical) {
@@ -2468,6 +2617,18 @@ async function renderSingleHighlightClip({
   const fadeSec = settings.transitionSec || 0;
   const hasComm = Boolean(commentaryWav && commentaryDur > 0);
   const duckVal = settings.rinkAudioDuck;
+  if (settings.broadcastGraphics && !hasDrawtext) throw new Error('Broadcast graphics require FFmpeg with drawtext. Disable graphics or install a compatible FFmpeg.');
+  let analystStart;
+  if (hasComm && item.moment?.type === 'goal' && autoSyncEnabled(item.moment)) {
+    const timing = goalCallTiming(scriptSeg?.lines, commentaryDur, fs.readFileSync(commentaryWav));
+    const lead = timing.lead;
+    analystStart = timing.analystStart;
+    item = { ...item, moment: { ...item.moment, commOffsetSec: -lead } };
+  }
+  const addGraphics = (current, duration) => {
+    if (!settings.broadcastGraphics) return;
+    filterParts.push('[vout]' + broadcastFilters(current, width, height, duration, vertical).join(',') + '[vgfx]');
+  };
 
   if (item.kind === 'moment' && item.moment?.replay) {
     const baseStart = Number(item.rawStart) || 0;
@@ -2508,9 +2669,15 @@ async function renderSingleHighlightClip({
       maxLiveDur,
     });
 
+    // Delay only the second speaker, and only where a clear pause and spare
+    // replay time exist. Avoid clipping the end of the take at a crossfade.
+    const pause = analystStart ? Math.max(0, Math.min(
+      liveDur - commStartSec - analystStart,
+      totalDur - commStartSec - commentaryDur - 0.5 - fadeSec
+    )) : 0;
     const updatedItem = { ...item, momentOffset };
     const commDelayMs = Math.round(commStartSec * 1000);
-    const commEndSec = Number((commStartSec + commentaryDur + 0.3).toFixed(2));
+    const commEndSec = Number((commStartSec + commentaryDur + pause + 0.3).toFixed(2));
 
     args.push('-ss', String(actualStart), '-t', String(liveDur), '-i', inputPath);
     args.push('-ss', String(replaySrcStart), '-t', String(replaySrcDur), '-i', inputPath);
@@ -2550,6 +2717,7 @@ async function renderSingleHighlightClip({
       `[vlive][vreplay]xfade=transition=fade:duration=${replayXfade}:offset=${xfadeOffset}[vout]`
     );
 
+    addGraphics(updatedItem, totalDur);
     const atempoFilter = buildAtempoChain(rSpeed);
     filterParts.push(
       `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:${liveDur},asetpts=PTS-STARTPTS[alive]`,
@@ -2570,9 +2738,18 @@ async function renderSingleHighlightClip({
     let nextInputIdx = 2;
     if (hasComm) {
       args.push('-i', commentaryWav);
-      filterParts.push(
-        `[${nextInputIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=${commDelayMs}|${commDelayMs}[comm]`
-      );
+      const source = '[' + nextInputIdx + ':a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo';
+      if (pause > 0.05) {
+        const split = (analystStart - 0.15).toFixed(3);
+        filterParts.push(
+          source + ',asplit=2[call][analysis]',
+          '[call]atrim=end=' + split + ',asetpts=PTS-STARTPTS,apad=pad_dur=' + pause.toFixed(3) + '[first]',
+          '[analysis]atrim=start=' + split + ',asetpts=PTS-STARTPTS[second]',
+          '[first][second]concat=n=2:v=0:a=1,adelay=' + commDelayMs + ':all=1[comm]'
+        );
+      } else {
+        filterParts.push(source + ',adelay=' + commDelayMs + ':all=1[comm]');
+      }
       mixLabels.push('[comm]');
       nextInputIdx++;
     }
@@ -2702,6 +2879,7 @@ async function renderSingleHighlightClip({
     const hasHorn = Boolean(hornWav && item.kind === 'moment' && settings.sirenEnabled && item.moment?.siren);
     const commDelayMs = Math.round(commStartSec * 1000);
     const commEndSec = Number((commStartSec + commentaryDur + 0.3).toFixed(2));
+    addGraphics(updatedItem, clipDur);
     const introFadeIn = item.kind === 'intro' ? 'afade=t=in:st=0:d=0.6,' : '';
 
     if (hasComm) {
@@ -2749,7 +2927,7 @@ async function renderSingleHighlightClip({
       '-filter_complex',
       filterParts.join(';'),
       '-map',
-      '[vout]',
+      settings.broadcastGraphics ? '[vgfx]' : '[vout]',
       '-map',
       '[aout]',
       ...getVideoEncoderArgs(enc, vertical ? null : settings.upscale || null),
@@ -2787,6 +2965,7 @@ export async function renderHighlightsVideo({
   boxscore = null,
   project,
   outPath,
+  previewId = '',
   chaptersOutPath = null,
   tempDir,
   cacheDir,
@@ -2797,7 +2976,8 @@ export async function renderHighlightsVideo({
   onProgress = null,
 } = {}) {
   const settings = normalizeHighlightSettings(project?.settings);
-  const timeline = buildHighlightTimeline(project, plan, meta, boxscore);
+  const timeline = timelineForVideo(buildHighlightTimeline(project, plan, meta, boxscore), plan, inputPath)
+    .filter(item => !previewId || previewId === item.id);
   if (timeline.length === 0) {
     throw new Error('No highlight moments selected to render. Enable at least one moment or turn on intro/outro clips.');
   }
@@ -2815,7 +2995,7 @@ export async function renderHighlightsVideo({
   const scriptSegs = new Map((project?.script?.segments || []).map((s) => [s.id, s]));
   const voiceMap = new Map();
 
-  if (settings.commentaryMode !== 'none') {
+  if (settings.commentaryMode !== 'none' && settings.voiceProvider !== 'none') {
     const spokenSegments = timeline.map((item) => {
       const existing = scriptSegs.get(item.id);
       if (existing && Array.isArray(existing.lines) && existing.lines.length > 0) {
@@ -2826,35 +3006,12 @@ export async function renderHighlightsVideo({
 
     for (let i = 0; i < spokenSegments.length; i++) {
       const { item, seg } = spokenSegments[i];
+      scriptSegs.set(item.id, seg);
       const msg = `[highlights] Generating voiceover (${i + 1}/${spokenSegments.length}): ${item.id}`;
       console.log(msg);
       onProgress?.(msg);
-      if (!apiKey && seg.lines.some((l) => l.text)) {
-        try {
-          const res = await synthesizeCommentarySegment({
-            segment: seg,
-            settings,
-            cacheDir,
-            apiKey,
-            fetchImpl,
-            ffprobeBin,
-          });
-          voiceMap.set(item.id, res);
-        } catch (err) {
-          console.warn(`[highlights] Skipping voiceover for ${item.id}: ${err.message}`);
-          voiceMap.set(item.id, { wavPath: null, durationSec: 0 });
-        }
-      } else {
-        const res = await synthesizeCommentarySegment({
-          segment: seg,
-          settings,
-          cacheDir,
-          apiKey,
-          fetchImpl,
-          ffprobeBin,
-        });
-        voiceMap.set(item.id, res);
-      }
+      const res = await synthesizeCommentarySegment({ segment: seg, settings, cacheDir, apiKey, fetchImpl, ffprobeBin });
+      voiceMap.set(item.id, res);
     }
   }
 
@@ -2877,12 +3034,34 @@ export async function renderHighlightsVideo({
   }
 
   const clipFiles = [];
+  const clipCache = path.join(cacheDir, 'rendered');
+  fs.mkdirSync(clipCache, { recursive: true });
+  const inputSig = mediaSignature(inputPath);
+  const hornSignature = hornWav ? digest(fs.readFileSync(hornWav)) : null;
+  const stingerSignature = mediaSignature(stingerWav);
+  const mix = ['transitionSec', 'sirenVolume', 'sirenEnabled', 'hornSmartDuck', 'rinkAudioDuck',
+    'replayLeadSec', 'replayTailSec', 'replaySpeed', 'replayBadge', 'replayStinger',
+    'defaultGoalCommOffsetSec', 'defaultMomentCommOffsetSec', 'broadcastGraphics', 'upscale',
+    'introClipSec', 'intermissionCardSec', 'outroClipSec'].map(k => settings[k]);
   for (let i = 0; i < timeline.length; i++) {
     const item = timeline[i];
     const msg = `[highlights] Rendering clip (${i + 1}/${timeline.length}): ${item.id}`;
     console.log(msg);
     onProgress?.(msg);
     const comm = voiceMap.get(item.id) || { wavPath: null, durationSec: 0 };
+    const key = digest(['clip-v4', inputSig, item, mix, width, height, fps, hwEncoder, hasDrawtext,
+      mediaSignature(comm.wavPath), item.moment?.siren ? hornSignature : null,
+      item.moment?.replay ? stingerSignature : null]);
+    const stored = path.join(clipCache, key + '.mp4');
+    if (fs.existsSync(stored)) {
+      try {
+        if (probeVideo(ffprobeBin, stored).duration > 0) {
+          console.log('[highlights] Reusing rendered clip ' + item.id);
+          clipFiles.push(stored);
+          continue;
+        }
+      } catch { /* Rebuild interrupted or corrupt entries. */ }
+    }
     const clipPath = path.join(tempDir, `clip-${String(i).padStart(2, '0')}-${item.id.replace(/[^A-Za-z0-9_-]/g, '_')}.mp4`);
     await renderSingleHighlightClip({
       ffmpegBin,
@@ -2902,7 +3081,8 @@ export async function renderHighlightsVideo({
       encoderName: hwEncoder,
       outClipPath: clipPath,
     });
-    clipFiles.push(clipPath);
+    fs.renameSync(clipPath, stored);
+    clipFiles.push(stored);
   }
 
   const durations = clipFiles.map((f) => Math.max(1, probeVideo(ffprobeBin, f).duration));
@@ -2982,7 +3162,7 @@ export async function renderHighlightsVideo({
     }
   }
 
-  const chaptersDest = chaptersOutPath || outPath.replace(/\.mp4$/i, '.chapters.txt');
+  const chaptersDest = !previewId && (chaptersOutPath || outPath.replace(/\.mp4$/i, '.chapters.txt'));
   if (chaptersDest) {
     const chaptersTxt = buildHighlightChaptersText(timeline, durations, fadeSec);
     if (chaptersTxt) {
@@ -2996,6 +3176,8 @@ export async function renderHighlightsVideo({
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 
+  try { pruneClipCache(clipCache, clipFiles); }
+  catch (err) { console.warn('[highlights] Could not trim clip cache: ' + err.message); }
   console.log(`Done! Highlight reel: ${outPath}`);
   return outPath;
 }
@@ -3019,31 +3201,10 @@ export async function renderVerticalShort({
   onProgress = null,
 } = {}) {
   const settings = normalizeHighlightSettings(project?.settings);
-  const fullTimeline = buildHighlightTimeline(project, plan, meta, boxscore);
-  let item = fullTimeline.find((t) => t.kind === 'moment' && t.id === momentId);
-
-  if (!item) {
-    const rawM = (project?.moments || []).find((m) => m?.id === momentId);
-    if (!rawM) throw new Error(`Moment "${momentId}" not found in highlights project.`);
-    const leadSec = clampNum(rawM.leadSec, 2, 25, settings.clipLeadSec);
-    const tailSec = clampNum(rawM.tailSec, 1, 20, settings.clipTailSec);
-    item = {
-      id: rawM.id,
-      kind: 'moment',
-      moment: { ...rawM, leadSec, tailSec },
-      period: rawM.period || 1,
-      segStart: 0,
-      segEnd: undefined,
-      rawStart: Math.max(0, Number(rawM.rawTime) - leadSec),
-      rawEnd: Number(rawM.rawTime) + tailSec,
-      awayScore: 0,
-      homeScore: 0,
-      scoreBefore: { away: 0, home: 0 },
-      scoreAfter: { away: 0, home: 0 },
-      title: MOMENT_TYPE_LABELS[rawM.type] || 'HIGHLIGHT',
-      subtitle: rawM.player || rawM.note || '',
-    };
-  }
+  const forShort = { ...project, moments: project.moments.map(m => m.id === momentId ? { ...m, included: true } : m) };
+  const fullTimeline = timelineForVideo(buildHighlightTimeline(forShort, plan, meta, boxscore), plan, inputPath);
+  const item = fullTimeline.find(t => t.kind === 'moment' && t.id === momentId);
+  if (!item) throw new Error('Highlight moment not found.');
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.mkdirSync(cacheDir, { recursive: true });
@@ -3054,33 +3215,20 @@ export async function renderVerticalShort({
   const hwEncoder = hwaccel ? detectHardwareVideoEncoder(ffmpegBin) : null;
   const hasDrawtext = hasDrawtextFilter(ffmpegBin);
 
+  let shortSegment;
   let comm = { wavPath: null, durationSec: 0 };
-  if (settings.commentaryMode !== 'none') {
+  if (settings.commentaryMode !== 'none' && settings.voiceProvider !== 'none') {
     const scriptSegs = new Map((project?.script?.segments || []).map((s) => [s.id, s]));
     const seg =
       scriptSegs.get(item.id) && scriptSegs.get(item.id).lines?.length > 0
         ? scriptSegs.get(item.id)
         : buildFallbackSegmentScript(item, project, settings.commentaryMode);
+    shortSegment = seg;
     if (seg.lines?.some((l) => l.text)) {
-      try {
-        const msg = `[highlights] Generating voiceover (1/1): ${item.id}`;
-        console.log(msg);
-        onProgress?.(msg);
-        comm = await synthesizeCommentarySegment({
-          segment: seg,
-          settings,
-          cacheDir,
-          apiKey,
-          fetchImpl,
-          ffprobeBin,
-        });
-      } catch (err) {
-        if (!apiKey) {
-          console.warn(`[highlights] Skipping voiceover for ${item.id}: ${err.message}`);
-        } else {
-          throw err;
-        }
-      }
+      const msg = '[highlights] Generating voiceover (1/1): ' + item.id;
+      console.log(msg);
+      onProgress?.(msg);
+      comm = await synthesizeCommentarySegment({ segment: seg, settings, cacheDir, apiKey, fetchImpl, ffprobeBin });
     }
   }
 
@@ -3104,7 +3252,7 @@ export async function renderVerticalShort({
     inputPath,
     videoDuration: probed.duration,
     item,
-    scriptSeg: null,
+    scriptSeg: shortSegment,
     commentaryWav: comm.wavPath,
     commentaryDur: comm.durationSec || 0,
     hornWav,
@@ -3173,11 +3321,23 @@ function parseArgs(argv) {
     else if (a === '--replay-speed' && argv[i + 1]) args.replaySpeed = argv[++i];
     else if (a === '--no-replay-badge') args.noReplayBadge = true;
     else if (a === '--no-replay-stinger') args.noReplayStinger = true;
+    else if (a === '--voice' && argv[i + 1]) {
+      args.voice = argv[++i];
+      if (!['gemini', 'none'].includes(args.voice)) throw new Error('Expected --voice gemini or --voice none.');
+    }
+    else if (a === '--gemini-vision') args.geminiVision = true;
     else if (a === '--no-video-analysis') args.noVideoAnalysis = true;
     else if (a === '--design-voices') args.designVoices = true;
     else if (a === '--no-siren') args.noSiren = true;
     else if (a === '--siren-file' && argv[i + 1]) args.sirenFile = argv[++i];
     else if (a === '--upscale' && argv[i + 1]) args.upscale = argv[++i];
+    else if (a === '--graphics' || a === '--no-graphics') args.graphics = a === '--graphics';
+    else if (a === '--personality' && argv[i + 1]) {
+      args.personality = argv[++i];
+      if (!Object.hasOwn(personalities, args.personality)) throw new Error('Unknown commentary personality.');
+    }
+    else if (a === '--preview' && argv[i + 1]) args.preview = argv[++i];
+    else if (a === '--project-file' && argv[i + 1]) args.projectFile = argv[++i];
     else if (a === '--short' && argv[i + 1]) args.short = argv[++i];
     else if (a === '--chapters-out' && argv[i + 1]) args.chaptersOut = argv[++i];
     else if (a === '--out' && argv[i + 1]) args.out = argv[++i];
@@ -3237,7 +3397,8 @@ async function main() {
   const meta = readJsonSafe(paths.metaPath, null);
   const boxscore = readJsonSafe(paths.boxscorePath, null);
   const analytics = readJsonSafe(paths.analyticsJsonPath, null);
-  let project = readJsonSafe(paths.highlightsJsonPath, null);
+  let project = readJsonSafe(args.projectFile || paths.highlightsJsonPath, null);
+  if (args.projectFile && !project) throw new Error('Preview project unavailable.');
 
   if (!project) {
     project = buildInitialHighlightsProject({
@@ -3262,13 +3423,24 @@ async function main() {
     }
   }
   if (args.bookends !== null) project.settings.includeBookendClips = args.bookends;
-  if (args.noReplay) project.settings.replayEnabled = false;
+  if (args.graphics !== undefined) project.settings.broadcastGraphics = args.graphics;
+  if (args.personality) {
+    project.settings.personality = args.personality;
+    const [, , caller, analyst] = personalities[args.personality];
+    project.settings.playByPlayVoice = caller;
+    project.settings.colorVoice = analyst;
+  }
+  if (args.noReplay) {
+    project.settings.replayEnabled = false;
+    for (const m of project.moments) m.replay = false;
+  }
   if (args.replayLead !== null) project.settings.replayLeadSec = Number(args.replayLead);
   if (args.replayTail !== null) project.settings.replayTailSec = Number(args.replayTail);
   if (args.replaySpeed !== null) project.settings.replaySpeed = Number(args.replaySpeed);
   if (args.noReplayBadge) project.settings.replayBadge = false;
   if (args.noReplayStinger) project.settings.replayStinger = false;
-  if (args.noVideoAnalysis) project.settings.analyzeClipsWithAi = false;
+  if (args.voice) project.settings.voiceProvider = args.voice;
+  if (args.noVideoAnalysis || args.geminiVision) project.settings.analyzeClipsWithAi = !args.noVideoAnalysis;
   if (args.noSiren) project.settings.sirenEnabled = false;
   if (args.sirenFile) project.settings.sirenFile = args.sirenFile;
   if (args.upscale) project.settings.upscale = args.upscale;
@@ -3283,6 +3455,7 @@ async function main() {
       rootDir,
       sampleDir: path.join(paths.dir, '.tmp-highlights', '_voices'),
       apiKey: geminiKey,
+      personality: project.settings.personality,
       ttsModel: project.settings.ttsModel,
     });
     if (voices.playByPlay?.id) project.settings.playByPlayVoice = voices.playByPlay.id;
@@ -3290,7 +3463,7 @@ async function main() {
     console.log(`Designed hockey broadcast voices -> ${voices.playByPlay?.id}, ${voices.color?.id}`);
   }
 
-  if (!project.introContext && !args.renderOnly) {
+  if (project.settings.commentaryMode !== 'none' && !project.introContext && !args.renderOnly && !args.preview) {
     console.log('[highlights] Fetching standings & matchup context...');
     const standings = await fetchLeagueStandingsContext({
       awayTeam: project.awayTeam,
@@ -3305,29 +3478,31 @@ async function main() {
   }
 
   fs.mkdirSync(paths.dir, { recursive: true });
-  fs.writeFileSync(paths.highlightsJsonPath, JSON.stringify(project, null, 2) + '\n', 'utf8');
-  console.log(`Saved highlights project -> ${paths.highlightsJsonPath}`);
+  const hasExistingScript = Boolean(project.script?.segments?.length);
+  const generateScript = !args.initOnly && !args.preview && !args.renderOnly &&
+    project.settings.commentaryMode !== 'none' && (args.scriptOnly || !hasExistingScript);
+  if (!generateScript && !args.projectFile && !args.preview) {
+    fs.writeFileSync(paths.highlightsJsonPath, JSON.stringify(project, null, 2) + '\n', 'utf8');
+    console.log(`Saved highlights project -> ${paths.highlightsJsonPath}`);
+  }
 
   if (args.initOnly) return;
 
-  if (!args.renderOnly && project.settings.commentaryMode !== 'none') {
-    const hasExistingScript = Array.isArray(project.script?.segments) && project.script.segments.length > 0;
-    if (args.scriptOnly || !hasExistingScript) {
-      console.log('[highlights] Writing commentary script...');
-      project.script = await generateCommentaryScript({
-        project,
-        plan,
-        meta,
-        boxscore,
-        analytics,
-        videoPath: paths.videoPath,
-        cacheDir,
-        rootDir,
-      });
-      project.updatedAt = new Date().toISOString();
-      fs.writeFileSync(paths.highlightsJsonPath, JSON.stringify(project, null, 2) + '\n', 'utf8');
-      console.log(`Saved commentary script (${project.script.segments.length} segments) -> ${paths.highlightsJsonPath}`);
-    }
+  if (generateScript) {
+    console.log('[highlights] Writing commentary script...');
+    project.script = await generateCommentaryScript({
+      project,
+      plan,
+      meta,
+      boxscore,
+      analytics,
+      videoPath: paths.videoPath,
+      cacheDir,
+      rootDir,
+    });
+    project.updatedAt = new Date().toISOString();
+    fs.writeFileSync(paths.highlightsJsonPath, JSON.stringify(project, null, 2) + '\n', 'utf8');
+    console.log(`Saved commentary script (${project.script.segments.length} segments) -> ${paths.highlightsJsonPath}`);
   }
 
   if (args.scriptOnly) return;
@@ -3336,6 +3511,11 @@ async function main() {
   const ffprobeBin = resolveBinary('ffprobe');
   const providers = readConfiguredAiProviders({ rootDir });
   const geminiKey = providers.find((p) => p.provider === 'google_ai_studio')?.apiKey || '';
+
+  if (project.settings.commentaryMode !== 'none' && project.settings.voiceProvider !== 'none') {
+    const { stale } = estimateHighlights({ project, plan, meta, boxscore, cacheDir, momentId: args.preview || args.short });
+    if (stale.length) console.warn('[highlights] Script may be outdated for ' + stale.join(', ') + '. Review or regenerate.');
+  }
 
   const tempDir = path.join(cacheDir, `run-${Date.now()}`);
 
@@ -3361,7 +3541,7 @@ async function main() {
     return;
   }
 
-  const outPath = args.out ? path.resolve(args.out) : paths.highlightsVideoPath;
+  const outPath = args.out ? path.resolve(args.out) : args.preview ? path.join(cacheDir,'preview.mp4') : paths.highlightsVideoPath;
   const chaptersOutPath = args.chaptersOut ? path.resolve(args.chaptersOut) : null;
 
   await renderHighlightsVideo({
@@ -3374,6 +3554,7 @@ async function main() {
     project,
     outPath,
     chaptersOutPath,
+    previewId: args.preview,
     tempDir,
     cacheDir,
     apiKey: geminiKey,

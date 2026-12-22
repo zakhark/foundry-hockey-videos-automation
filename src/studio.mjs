@@ -68,6 +68,7 @@ import { readConfiguredAiProviders } from './ai-providers.mjs';
 import { tryResolveBinary } from './ffmpeg.mjs';
 import {
   buildInitialHighlightsProject,
+  estimateHighlights,
   designHockeyBroadcastVoices,
   ensureGoalHornWav,
   fetchLeagueStandingsContext,
@@ -78,6 +79,7 @@ import {
   syncMomentsFromPlan,
   synthesizeCommentarySegment,
 } from './highlights.mjs';
+import { scanHighlightAudio } from './highlight-suggestions.mjs';
 import { buildHighlightsHtml } from './highlights-ui.mjs';
 
 const ROOT_DIR = APP_ROOT_DIR;
@@ -785,7 +787,7 @@ export async function startStudioServer({
       }
       if (data.status === 'failed') onNotify?.('A task failed. Open Studio for details and next steps.');
       if (data.status === 'succeeded') {
-        const note = { analyze: 'Your game is ready to review.', render: 'Your final video is ready.', upload: 'Your YouTube upload is complete.', highlights: 'Your highlight reel is ready.' }[data.type];
+        const note = { analyze: 'Your game is ready to review.', render: 'Your final video is ready.', upload: 'Your YouTube upload is complete.', highlights: data.label?.startsWith('Clip preview') ? 'Clip preview ready.' : 'Your highlight reel is ready.' }[data.type];
         if (note) onNotify?.(note);
       }
       syncStatusAndIdle();
@@ -1350,8 +1352,16 @@ export async function startStudioServer({
       return;
     }
 
+    const previewMatch = pathname.match(/^\/api\/games\/([A-Za-z0-9_-]+)\/highlights\/preview$/);
+    if (req.method === 'GET' && previewMatch && isValidGameId(previewMatch[1])) {
+      const file = path.join(currentDownloadsDir, '.tmp-highlights', previewMatch[1], 'preview.mp4');
+      if (!fs.existsSync(file)) return sendText(res, 404, 'Preview unavailable.');
+      return streamVideoWithRanges(req, res, file);
+    }
+
     // Highlights GET APIs (project, horn WAV, preview TTS WAV)
     const hlGetMatch = pathname.match(/^\/api\/games\/([^/]+)\/highlights$/);
+
     if (req.method === 'GET' && hlGetMatch) {
       let id;
       try {
@@ -2162,6 +2172,64 @@ export async function startStudioServer({
       }
 
       // Highlights POST APIs
+      const productionMatch = pathname.match(/^\/api\/games\/([A-Za-z0-9_-]+)\/highlights\/(preview|estimate|suggest)$/);
+      if (productionMatch) {
+        const [, id, action] = productionMatch;
+        if (!isValidGameId(id)) return sendJson(res, 400, { error: 'Invalid game id' });
+        const loaded = loadOrInitHighlightsProject(id);
+        if (!loaded) return sendJson(res, 404, { error: 'Analyze the game first.' });
+        const videoPath = fs.existsSync(loaded.p.rawPath) ? loaded.p.rawPath : loaded.p.editedPath;
+        const cacheDir = path.join(currentDownloadsDir, '.tmp-highlights', id);
+        const project = mergeHighlightsProjectUpdate(loaded.project, body.project);
+        const momentId = String(body.momentId || '');
+        if (action === 'estimate') {
+          const google = readConfiguredAiProviders({ rootDir })[0]?.provider === 'google_ai_studio';
+          const estimate = estimateHighlights({ ...loaded, project, cacheDir, google, momentId });
+          return sendJson(res, 200, estimate);
+        }
+        if (!fs.existsSync(videoPath)) return sendJson(res, 404, { error: 'Game video missing.' });
+        if (action === 'suggest') {
+          const controller = new AbortController();
+          res.on('close', () => controller.abort());
+          try {
+            const peaks = await scanHighlightAudio(tryResolveBinary('ffmpeg') || 'ffmpeg', videoPath, loaded.plan, controller.signal);
+            const suggestions = peaks.filter(p => !project.moments.some(m => Math.abs(m.rawTime - p.rawTime) < 10));
+            return sendJson(res, 200, { suggestions });
+          } catch (err) {
+            if (!res.destroyed) sendJson(res, 400, { error: err.message });
+            return;
+          }
+        }
+        if (!ensureJobIdle(res)) return;
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(momentId)) return sendJson(res, 400, { error: 'Invalid moment id' });
+        fs.mkdirSync(cacheDir, { recursive: true });
+        const snapshot = path.join(cacheDir, 'preview-' + crypto.randomUUID() + '.json');
+        const staging = snapshot.replace(/\.json$/, '.mp4');
+        const dest = path.join(cacheDir, 'preview.mp4');
+        fs.writeFileSync(snapshot, JSON.stringify(project));
+        const cleanup = () => {
+          for (const file of [snapshot, staging]) fs.rmSync(file, { force: true });
+        };
+        try {
+          const job = jobManager.start({
+            type: 'highlights', gameId: id, label: 'Clip preview · ' + momentId,
+            scriptPath: path.join(SRC_DIR, 'highlights.mjs'), cwd: rootDir,
+            args: [videoPath, '--render-only', '--preview', momentId, '--project-file', snapshot, '--out', staging],
+            async onComplete(job) {
+              try {
+                if (job.status === 'succeeded') await replaceFileSafely(staging, dest);
+              } finally {
+                cleanup();
+              }
+            },
+          });
+          return sendJson(res, 200, { job });
+        } catch (err) {
+          cleanup();
+          return sendJson(res, err.statusCode || 500, { error: err.message });
+        }
+      }
+
       const hlSaveMatch = pathname.match(/^\/api\/games\/([^/]+)\/highlights$/);
       if (hlSaveMatch) {
         let id;
@@ -2252,8 +2320,12 @@ export async function startStudioServer({
         const analytics = readJsonSafe(loaded.p.analyticsJsonPath, null);
         const cacheDir = path.join(currentDownloadsDir, '.tmp-highlights', id);
         try {
+          const controller = new AbortController();
+          res.once('close', () => controller.abort());
+          const prior = getFileSig(loaded.p.highlightsJsonPath);
           const script = await generateCommentaryScript({
             project: updated,
+            signal: controller.signal,
             plan: loaded.plan,
             meta: loaded.meta,
             boxscore: loaded.boxscore,
@@ -2263,6 +2335,10 @@ export async function startStudioServer({
             rootDir,
             fetchImpl,
           });
+          if (controller.signal.aborted) return;
+          if (getFileSig(loaded.p.highlightsJsonPath) !== prior) {
+            return sendJson(res, 409, { error: 'The project changed during generation. Reload to review the saved version.' });
+          }
           updated.script = script;
           updated.updatedAt = new Date().toISOString();
           fs.mkdirSync(currentDownloadsDir, { recursive: true });
@@ -2307,7 +2383,11 @@ export async function startStudioServer({
         const analytics = readJsonSafe(loaded.p.analyticsJsonPath, null);
         const cacheDir = path.join(currentDownloadsDir, '.tmp-highlights', id);
         try {
+          const controller = new AbortController();
+          res.once('close', () => controller.abort());
+          const prior = getFileSig(loaded.p.highlightsJsonPath);
           const rewritten = await rewriteCommentarySegment({
+            signal: controller.signal,
             project: updated,
             plan: loaded.plan,
             meta: loaded.meta,
@@ -2320,6 +2400,10 @@ export async function startStudioServer({
             rootDir,
             fetchImpl,
           });
+          if (controller.signal.aborted) return;
+          if (getFileSig(loaded.p.highlightsJsonPath) !== prior) {
+            return sendJson(res, 409, { error: 'The project changed during the rewrite. Reload to review the saved version.' });
+          }
           if (!updated.script || typeof updated.script !== 'object') {
             updated.script = {
               generatedAt: new Date().toISOString(),
@@ -2333,6 +2417,10 @@ export async function startStudioServer({
           if (existingIdx >= 0) segs[existingIdx] = rewritten.segment;
           else segs.push(rewritten.segment);
           updated.script.segments = segs;
+          if (segs.length === 1) {
+            updated.script.provider = rewritten.provider;
+            updated.script.model = rewritten.model;
+          }
           updated.updatedAt = new Date().toISOString();
           fs.mkdirSync(currentDownloadsDir, { recursive: true });
           fs.writeFileSync(loaded.p.highlightsJsonPath, JSON.stringify(updated, null, 2) + '\n', 'utf8');
@@ -2420,6 +2508,7 @@ export async function startStudioServer({
             rootDir,
             sampleDir,
             apiKey: geminiKey,
+            personality: body.personality,
             ttsModel: body.ttsModel || 'gemini-3.8-flash-tts',
             fetchImpl,
           });

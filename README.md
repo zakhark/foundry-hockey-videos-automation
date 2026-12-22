@@ -140,6 +140,26 @@ Create `.auth/ai.json` with one or more providers ordered by `priority` (lowest 
 
 ---
 
+## Highlight reels
+
+Open **Highlights** on an analyzed game. Studio uses the raw game when available and translates the timestamps if only the edited video remains.
+
+1. Select **Local Only** for offline rink audio, horns and replays, or **AI Commentary** for a solo or two-person booth. Hiding a goal keeps the actual score and player milestones intact.
+2. Use **Find more moments** to scan rink audio locally. Preview each sound spike, choose a type and add or dismiss it. Loud sounds can be whistles or bench noise. You can also pause the source and add a moment manually.
+3. Turn on **Broadcast graphics** for optional scorer and score overlays. Open **Replay framing** and **Pick focus on frame** to select a player or the net. Set zoom to 1× to return to the full frame. This uses a fixed target, with no video sent for tracking.
+4. In AI mode choose a personality in **AI Booth & Voices**. Audition the voices, adjust them individually and generate the script. With Gemini clip analysis enabled, generation may send muted six-second video samples to Google. Turn it off for a text-only brief. Set **Voiceover** to **Off** to keep rink audio while working on a script. Review names, scores and descriptions before rendering.
+5. **Preview clip** renders the selected moment with your current settings without replacing the reel. Auto-sync estimates where the goal call falls in the recording and can delay the analyst until the replay. Uncheck it to set a manual offset. Custom offsets from existing projects stay manual.
+6. Save and render. Unchanged clips in `.tmp-highlights/<id>/rendered` are reused before the final stitch. Studio trims old clips over a 2 GiB per-game budget, retaining recent previews and the active render. Cached speech is stored separately.
+
+The estimate separates generating a new script from rendering the current script. It uses approximate token counts, speech length, cached audio and [Google's standard paid rates](https://ai.google.dev/gemini-api/docs/pricing) for Gemini 4 Hydrogen and Gemini 3.8 Flash or Flash-Lite TTS. Actual bills depend on provider, retries, reasoning and account tier. Voice design, auditions and rewrites are separate requests.
+
+```bash
+npm run highlights -- 110427 --mode none --graphics
+npm run highlights -- 110427 --mode duo --personality beer --script-only
+npm run highlights -- 110427 --preview goal-1 --out preview.mp4
+npm run highlights -- 110427 --render-only --no-graphics
+```
+
 ## Using Studio & CLI Workflow
 
 ### Foundry Hockey Studio — Interactive Web UI (recommended)

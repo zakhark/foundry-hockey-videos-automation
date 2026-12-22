@@ -2352,7 +2352,7 @@ function renderSetup(preserveEdits = false) {
   const aiConfiguredCount = (s.aiConfig?.providers || []).filter((p) => p.hasKey).length;
   const ytReady = s.youtubeClient?.ok;
   const ytSaved = ytReady && s.youtubeToken?.ok;
-  const appVer = appState.appVersion || s.appVersion || '0.3.1';
+  const appVer = appState.appVersion || s.appVersion || '0.4.0';
   const modeLabel = (appState.packaged || s.packaged) ? 'Windows Desktop App' : 'Local Studio';
   const dataPathDisplay = appState.dataDir || s.dataDir || s.rootDir || '';
   const videosPathDisplay = appState.downloadsDir || s.envFile?.resolvedVideosDir || '';
